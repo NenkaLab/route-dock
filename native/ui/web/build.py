@@ -1,8 +1,7 @@
-"""Builds the trial of the window in a browser into target/web: python web/build.py [--fast] [--serve [port]]
+"""Builds the window for a browser into target/web, gzipped: python web/build.py [--fast] [--serve [port]]
 
---fast skips the slow size optimisation. --serve then shows it on http://127.0.0.1:<port> (8970), gzipped as a real
-server would send it. Needs the wasm32-unknown-unknown target and wasm-bindgen in target/tools (the version in
-Cargo.lock): cargo install wasm-bindgen-cli --version <version> --locked --root target/tools
+--fast skips the slow size optimisation. --serve then shows it on http://127.0.0.1:<port> (8970). The first build
+installs what it needs: Rust's wasm32-unknown-unknown and, into target/tools, wasm-bindgen. Needs fonttools (fonts.py).
 """
 
 import gzip
@@ -13,6 +12,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tomllib
 
 import fonts
 
@@ -26,6 +26,20 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm":
 def hashed(name, data):
     stem, dot, ext = name.rpartition(".")
     return f"{stem}.{hashlib.sha256(data).hexdigest()[:8]}{dot}{ext}"
+
+
+def tools():
+    """The path of wasm-bindgen, in the version of Cargo.lock: it takes a wasm of its own version only."""
+    subprocess.run(["rustup", "target", "add", TARGET], cwd=UI, check=True)
+    packages = tomllib.loads((UI / "Cargo.lock").read_text("utf-8"))["package"]
+    version = next(p["version"] for p in packages if p["name"] == "wasm-bindgen")
+    root = UI / "target" / "tools"
+    bindgen = shutil.which("wasm-bindgen", path=root / "bin")
+    has = bindgen and subprocess.run([bindgen, "--version"], capture_output=True, text=True).stdout.split()[-1:]
+    if has != [version]:
+        install = ["cargo", "install", "wasm-bindgen-cli", "--version", version, "--locked", "--root", str(root)]
+        subprocess.run(install, cwd=UI, check=True)
+    return shutil.which("wasm-bindgen", path=root / "bin")
 
 
 def locales():
@@ -42,13 +56,13 @@ def locales():
 
 
 def build(profile):
+    bindgen = tools()
     fonts.make()
     names = locales()
     subprocess.run(["cargo", "build", "--target", TARGET, "--profile", profile, "--bin", "routedock-ui"], cwd=UI, check=True)
     shutil.rmtree(OUT, ignore_errors=True)
     wasm = UI / "target" / TARGET / profile / "routedock-ui.wasm"
-    bindgen = UI / "target" / "tools" / "bin" / "wasm-bindgen"
-    subprocess.run([str(bindgen), str(wasm), "--target", "web", "--no-typescript", "--out-dir", str(OUT)], check=True)
+    subprocess.run([bindgen, str(wasm), "--target", "web", "--no-typescript", "--out-dir", str(OUT)], check=True)
     files = {"languages": names, "size": (OUT / "routedock-ui_bg.wasm").stat().st_size}
     for kind, name in (("wasm", "routedock-ui_bg.wasm"), ("js", "routedock-ui.js")):
         files[kind] = hashed(name, (OUT / name).read_bytes())
@@ -60,8 +74,10 @@ def build(profile):
     shutil.copytree(LOCALES / "lang", OUT / "lang")
     for f in [f for f in OUT.rglob("*") if f.is_file()]:
         data = f.read_bytes()
-        packed = gzip.compress(data, 9)
+        # (no time in it: an update leaves a file that is the same)
+        packed = gzip.compress(data, 9, mtime=0)
         f.with_name(f.name + ".gz").write_bytes(packed)
+        f.unlink()
         if f.parent == OUT:
             print(f"{f.name}: {len(data) / 1e6:.2f} MB, gzip {len(packed) / 1e6:.2f} MB")
 

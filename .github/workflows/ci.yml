@@ -66,6 +66,41 @@ jobs:
         working-directory: native/ui
         run: cargo clippy --locked --all-targets -- -D warnings
 
+  # The window for a browser, the same for every system. Next to the lints, not after them: release-build waits for both.
+  web:
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'RouteDock ')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/ui
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # (wasm-bindgen: built once for each version)
+      - uses: actions/cache@v6
+        with:
+          path: native/ui/target/tools
+          key: web-tools-${{ runner.os }}-${{ hashFiles('native/ui/Cargo.lock') }}
+
+      - name: The window for a browser
+        run: |
+          pip install fonttools==4.69.1
+          python native/ui/web/build.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: native/ui/target/web
+          retention-days: 1
+          if-no-files-found: error
+
   # the app's tests on every system it builds for, next to its release build (below), once the lints pass
   # (no `name:` with ${{ matrix.name }}: a skipped job shows that text unexpanded; the default name lists
   # the matrix values when it runs and is plain "test" when skipped)
@@ -158,7 +193,7 @@ jobs:
   # the release build on its own runner, at the same time as the tests (on macOS the two together took over
   # an hour and a half one after the other); it shares no build output with the tests anyway
   release-build:
-    needs: lint
+    needs: [lint, web]
     strategy:
       fail-fast: false
       matrix:
@@ -233,6 +268,11 @@ jobs:
             native/ui/window.log
           if-no-files-found: warn
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: native/ui/target/web
+
       - uses: actions/upload-artifact@v7
         with:
           name: routedock-${{ matrix.name }}
@@ -240,4 +280,5 @@ jobs:
             native/target/release/routedock${{ runner.os == 'Windows' && '.exe' || '' }}
             native/ui/target/release/routedock-ui${{ runner.os == 'Windows' && '.exe' || '' }}
             native/target/release/routedock-ctl${{ runner.os == 'Windows' && '.exe' || '' }}
+            native/ui/target/web
           if-no-files-found: error

@@ -16,8 +16,40 @@ permissions:
   contents: write
 
 jobs:
+  # (the same for every system)
+  web:
+    name: build (window for a browser)
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      # (wasm-bindgen: built once for each version)
+      - uses: actions/cache@v6
+        with:
+          path: native/ui/target/tools
+          key: web-tools-${{ runner.os }}-${{ hashFiles('native/ui/Cargo.lock') }}
+
+      - name: The window for a browser
+        run: |
+          pip install fonttools==4.69.1
+          python native/ui/web/build.py
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: native/ui/target/web
+          retention-days: 1
+          if-no-files-found: error
+
   build:
     name: build (${{ matrix.name }})
+    needs: web
     runs-on: ${{ matrix.os }}
     # (Linux and macOS are not tried on real machines yet: the release goes out without them if they fail)
     continue-on-error: ${{ matrix.experimental }}
@@ -88,8 +120,13 @@ jobs:
           choco install innosetup --version=6.7.3 -y --no-progress --allow-downgrade
           if ($LASTEXITCODE -ne 0) { choco install innosetup -y --no-progress }
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: native/ui/target/web
+
       - name: Build, archive and installer (.exe / .AppImage / .dmg)
-        run: python tools/build_rust.py
+        run: python tools/build_rust.py --web-built
 
       - name: No app lock bypass in the release build
         run: python tools/check_release_bypass.py
@@ -158,14 +195,16 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, bypass-image, qemu]
-    if: startsWith(github.ref, 'refs/tags/v') && !cancelled()
+    needs: [web, build, bypass-image, qemu]
+    # (without the web build no system was built)
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.web.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: routedock-*
           path: release
           merge-multiple: true
 

@@ -2,7 +2,7 @@
 
     python native/tools/rust_licenses.py
 
-Only crates the app actually builds on Windows (normal dependencies of routedock, routedock-core and
+Only crates the app actually builds on Windows, and its window for a browser (normal dependencies of routedock, routedock-core and
 routedock-ui), not build or dev dependencies.
 Run it again when the dependencies change.
 """
@@ -16,13 +16,13 @@ OUT = os.path.join(ROOT, "licenses", "rust-crates.txt")
 
 
 # our own
-OURS = ("routedock", "routedock-core", "routedock-ui")
+OURS = ("routedock", "routedock-core", "routedock-ui", "routedock-web-core")
 
 
-def crates(workspace):
+def crates(workspace, target="x86_64-pc-windows-msvc"):
     """(name, version, licence, repository) of every crate the workspace's programs are built from"""
     meta = json.loads(subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"],
+        ["cargo", "metadata", "--format-version", "1", "--filter-platform", target],
         cwd=workspace, capture_output=True, check=True).stdout)
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
@@ -42,7 +42,8 @@ def crates(workspace):
 
 def main():
     # (two workspaces: the core with the tray, and the window)
-    rows = sorted(set(crates(NATIVE)) | set(crates(os.path.join(NATIVE, "ui"))))
+    ui = os.path.join(NATIVE, "ui")
+    rows = sorted({*crates(NATIVE), *crates(ui), *crates(ui, "wasm32-unknown-unknown")})
     lines = [
         "RouteDock (Rust app) is built from these Rust crates, each under the licence shown (SPDX).",
         "Their full texts are in each crate's source (crates.io) and repository.",

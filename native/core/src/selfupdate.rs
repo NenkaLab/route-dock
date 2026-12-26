@@ -90,9 +90,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The staged files that differ from the installed ones (or are new), relative to the folders.
+/// The staged files that differ from the installed ones (or are new), relative to the folders, and those of `web/` that
+/// the release no longer has: they are named by their content, so each version would leave its own.
 pub fn changed(staging: &Path, app_dir: &Path) -> Vec<PathBuf> {
-    files_in(staging).into_iter().filter(|rel| !same_file(&staging.join(rel), &app_dir.join(rel))).collect()
+    let mut files = files_in(staging);
+    files.retain(|rel| !same_file(&staging.join(rel), &app_dir.join(rel)));
+    let web = files_in(&app_dir.join("web")).into_iter().map(|f| Path::new("web").join(f));
+    files.extend(web.filter(|rel| !left_over(rel) && !staging.join(rel).exists()));
+    files
+}
+
+/// what an update left (`clean_old`)
+fn left_over(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == OLD || e == "old-new")
 }
 
 fn old_of(p: &Path) -> PathBuf {
@@ -127,7 +137,7 @@ pub struct Swapping<'a> {
     pub part: f32,
 }
 
-/// Put the staged `files` in place in `app_dir`. On an error the files already replaced are put back; also when `on`
+/// Put the staged `files` in place in `app_dir`; one that is not staged goes. On an error the files already replaced are put back; also when `on`
 /// (told before each file and at the end) says no: then the error is `CANCELLED`.
 pub fn swap(
     staging: &Path,
@@ -162,7 +172,8 @@ pub fn swap(
                 std::fs::rename(&target, &old)?;
                 delete_at_reboot(&old);
             }
-            std::fs::copy(staging.join(rel), &target).map(|_| ())
+            let new = staging.join(rel);
+            if new.exists() { std::fs::copy(new, &target).map(|_| ()) } else { Ok(()) }
         })();
         if let Err(e) = r {
             roll_back(app_dir, &files[..=i]);
@@ -199,8 +210,7 @@ pub fn roll_back(app_dir: &Path, files: &[PathBuf]) {
 /// ones still in use.
 pub fn clean_old(app_dir: &Path) {
     for rel in files_in(app_dir) {
-        let s = rel.to_string_lossy();
-        if s.ends_with(&format!(".{OLD}")) || s.ends_with(&format!(".{OLD}-new")) {
+        if left_over(&rel) {
             let _ = std::fs::remove_file(app_dir.join(&rel));
         }
     }
@@ -254,6 +264,26 @@ mod tests {
         clean_old(&app);
         assert!(!old_of(&app.join(exe)).exists());
         assert_eq!(engine_files(&[PathBuf::from("bin/windows-amd64/sing-box.exe")]).len(), 1);
+    }
+
+    #[test]
+    fn web_files_of_the_version_before_go() {
+        let (stage, app) = (dir("web-stage"), dir("web-app"));
+        put(&app, "web/app.1.js.gz", "v1");
+        put(&app, "web/fonts/a.gz", "same");
+        put(&app, "notes.txt", "not ours");
+        put(&stage, "web/app.2.js.gz", "v2");
+        put(&stage, "web/fonts/a.gz", "same");
+        let files = changed(&stage, &app);
+        assert_eq!(files, vec![Path::new("web").join("app.2.js.gz"), Path::new("web").join("app.1.js.gz")]);
+        swap(&stage, &app, &files, &mut |_| true).unwrap();
+        assert!(changed(&stage, &app).is_empty());
+        roll_back(&app, &files);
+        assert_eq!(files_in(&app.join("web")), [PathBuf::from("app.1.js.gz"), Path::new("fonts").join("a.gz")]);
+        swap(&stage, &app, &files, &mut |_| true).unwrap();
+        clean_old(&app);
+        assert_eq!(files_in(&app.join("web")), [PathBuf::from("app.2.js.gz"), Path::new("fonts").join("a.gz")]);
+        assert!(app.join("notes.txt").exists());
     }
 
     #[test]

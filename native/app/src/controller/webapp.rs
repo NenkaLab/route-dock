@@ -1105,14 +1105,16 @@ fn web_app_needs(what: &str) -> String {
     })
 }
 
-/// The built page, beside the program. (native/ui/web/build.py; debug builds: ROUTEDOCK_WEB names another folder)
+/// The built page, beside the program or in the app bundle's Resources. (native/ui/web/build.py; debug builds:
+/// ROUTEDOCK_WEB names another folder)
 fn web_folder() -> PathBuf {
     #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("ROUTEDOCK_WEB") {
         return dir.into();
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    exe.parent().map(|d| d.join("web")).unwrap_or_default()
+    let dir = exe.parent().unwrap_or(std::path::Path::new(""));
+    dir.join(if cfg!(target_os = "macos") { "../Resources/web" } else { "web" })
 }
 
 #[cfg(test)]

@@ -108,10 +108,12 @@ pub mod cli {
     }
 }
 
+// (not inside `canvas`: Linux would look for it through a folder src/canvas, which is not there)
+#[path = "../../core/src/canvas_view.rs"]
+mod canvas_view;
+
 pub mod canvas {
-    #[path = "../../../core/src/canvas_view.rs"]
-    mod view;
-    pub use view::{Link, Node, View, Way};
+    pub use crate::canvas_view::{Link, Node, View, Way};
 }
 
 #[path = "../../core/src/routines.rs"]

@@ -1,11 +1,12 @@
 """Build the Rust app (native/) for this computer's system: the program, an archive and the installer.
 
-    python tools/build_rust.py [--version X.Y.Z] [--no-installer] [--clean-over GB]
+    python tools/build_rust.py [--version X.Y.Z] [--no-installer] [--web-built] [--clean-over GB]
     python tools/build_rust.py --current           # print the version (native/Cargo.toml)
 
 Steps: cargo build --release (the version is built in through ROUTEDOCK_VERSION), then the program with the
 tray + core (routedock), the window (routedock-ui), the command line (routedock-ctl), the updater
-(routedock-update, Windows), bin/<os>-<arch> (sing-box, Hysteria; from bin/ - fetch them
+(routedock-update, Windows), web (the window for a browser, native/ui/web/build.py; needs fonttools),
+bin/<os>-<arch> (sing-box, Hysteria; from bin/ - fetch them
 with tools/fetch_singbox.py first) and licenses/, then into dist/release-rust, each with a .sha256:
 
   Windows  dist/rust/RouteDock          -> RouteDock-<version>-windows-x64.zip and -setup.exe (Inno Setup 6, 
@@ -130,6 +131,11 @@ def cargo(version):
     run(["cargo", "build", "--release", "--bin", "routedock-ui"], cwd=os.path.join(NATIVE, "ui"), env=env)
 
 
+def web():
+    say("1/4", "the window for a browser")
+    run([sys.executable, os.path.join("web", "build.py")], cwd=os.path.join(NATIVE, "ui"))
+
+
 def icon_pngs(folder, sizes):
     """the app icon as <size>.png files (drawn by the app's own code)"""
     run(["cargo", "run", "-q", "--release", "-p", "routedock", "--example", "make_png", "--", folder]
@@ -146,13 +152,17 @@ def clear(path):
         raise SystemExit(f"cannot replace {os.path.relpath(path, ROOT)} ({e.strerror}): is it running? Quit it first")
 
 
-def fill(app_dir, licenses_dir):
-    """the programs, the engines and the licences into a program folder"""
+def fill(app_dir, licenses_dir, web_dir):
+    """the programs, the engines, the browser's window and the licences into a program folder"""
     target = os.path.join(NATIVE, "target", "release")
     engines = os.path.join(ROOT, "bin", engines_dir())
     for exe in ("sing-box", "hysteria"):
         if not os.path.isfile(os.path.join(engines, exe + EXE)):
             raise SystemExit(f"{exe}{EXE} not in bin/{engines_dir()} - run: python tools/fetch_singbox.py")
+    built = os.path.join(NATIVE, "ui", "target", "web")
+    if not os.path.isfile(os.path.join(built, "index.html.gz")):
+        raise SystemExit("no native/ui/target/web - run: python native/ui/web/build.py")
+    shutil.copytree(built, web_dir)
     os.makedirs(os.path.join(app_dir, "bin", engines_dir()))
     os.makedirs(licenses_dir, exist_ok=True)
     # (Windows file names ignore case: RouteDock.exe is the program the app starts its window next to)
@@ -181,7 +191,9 @@ def folder(version):
         clear(app)
         contents = os.path.join(app, "Contents")
         # the programs and the engines in Contents/MacOS (the app looks for bin/ next to itself)
-        fill(os.path.join(contents, "MacOS"), os.path.join(contents, "Resources", "licenses"))
+        # (web/ among the resources: codesign takes every file in Contents/MacOS for a program)
+        resources = os.path.join(contents, "Resources")
+        fill(os.path.join(contents, "MacOS"), os.path.join(resources, "licenses"), os.path.join(resources, "web"))
         with open(os.path.join(contents, "Info.plist"), "w", encoding="utf-8") as f:
             f.write(INFO_PLIST.format(version=version.split("-")[0]))     # (macOS: numbers only)
         iconset = os.path.join(ROOT, "build", "rust", "RouteDock.iconset")
@@ -204,7 +216,7 @@ def folder(version):
     app = os.path.join(DIST, "RouteDock")
     say("2/4", f"program folder -> {os.path.relpath(app, ROOT)}")
     clear(app)
-    fill(app, os.path.join(app, "licenses"))
+    fill(app, os.path.join(app, "licenses"), os.path.join(app, "web"))
     return app
 
 
@@ -325,6 +337,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--version", default=None, help="the version to build in (default: native/Cargo.toml's)")
     ap.add_argument("--no-installer", action="store_true", help="no installer / .dmg / .AppImage")
+    ap.add_argument("--web-built", action="store_true", help="take native/ui/target/web as it is")
     ap.add_argument("--current", action="store_true", help="print the version in native/Cargo.toml and stop")
     ap.add_argument("--clean-over", type=float, default=30, metavar="GB",
                     help="afterwards clean native/target when it is bigger than this (30; 0 = never)")
@@ -336,6 +349,8 @@ def main():
     if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9a-z]+)?", version):
         raise SystemExit(f"not a version: {version}")
     cargo(version)
+    if not args.web_built:
+        web()
     app = folder(version)
     package(version, app)
     if not args.no_installer:

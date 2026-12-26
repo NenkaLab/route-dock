@@ -142,6 +142,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [InstallDelete]
 ; files of an older version that the new one no longer ships (2.x's runtime)
 Type: filesandordirs; Name: "{app}\_internal"
+; (its files are named by their content)
+Type: filesandordirs; Name: "{app}\web"
 ; the programs and shortcuts under the app's name up to 4.1.0 (the same AppId: setup installs over it)
 Type: files; Name: "{app}\ProxyDock.exe"
 Type: files; Name: "{app}\proxydock-ui.exe"
@@ -189,6 +191,7 @@ Type: files; Name: "{app}\*.old"
 Type: files; Name: "{app}\*.old-new"
 Type: files; Name: "{app}\bin\windows-amd64\*.old"
 Type: files; Name: "{app}\bin\windows-amd64\*.old-new"
+Type: filesandordirs; Name: "{app}\web"
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM RouteDock.exe"; Flags: runhidden; RunOnceId: "StopRouteDock"
