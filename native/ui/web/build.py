@@ -87,13 +87,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         name = self.path.split("?")[0].lstrip("/") or "index.html"
-        kind = TYPES.get(pathlib.PurePath(name).suffix)
-        f = (OUT / (name + ".gz")).resolve()
-        found = kind and f.is_relative_to(OUT) and f.is_file()
-        body = f.read_bytes() if found else b""
+        # (only what is there, by name: no request leads to another path)
+        found = next((f for f in OUT.rglob("*.gz") if f.relative_to(OUT).as_posix() == name + ".gz"), None)
+        body = found.read_bytes() if found else b""
         self.send_response(200 if found else 404)
         if found:
-            self.send_header("Content-Type", kind)
+            self.send_header("Content-Type", TYPES[found.with_suffix("").suffix])
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=31536000, immutable" if found and name != "index.html" else "no-store")
