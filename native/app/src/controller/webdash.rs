@@ -161,6 +161,7 @@ impl Controller {
     }
 
     pub(super) fn apply_webui(&mut self) {
+        self.apply_webapp();
         let ip: std::net::IpAddr =
             self.glob["web_ui_host"].as_str().and_then(|h| h.parse().ok()).unwrap_or([0, 0, 0, 0].into());
         let mut port = self.glob["web_ui_port"].as_u64().unwrap_or(8892) as u16;
@@ -172,11 +173,12 @@ impl Controller {
             && self.glob["web_ui_port_auto"] == json!(true)
             && self.webui.as_ref().map(|s| s.port) != Some(port)
             && (self.card_on_port(port).is_some()
+                || self.web_app_holds(port)
                 || std::net::TcpListener::bind((ip, port)).is_err()
                 || tls && std::net::UdpSocket::bind((ip, port)).is_err())
             && let Some(p) = (0..20)
                 .filter_map(|_| routedock_core::util::free_port_tcp_udp(ip).ok())
-                .find(|p| self.card_on_port(*p).is_none())
+                .find(|p| self.card_on_port(*p).is_none() && !self.web_app_holds(*p))
         {
             port = p;
             self.glob.insert("web_ui_port".into(), json!(p));
@@ -483,7 +485,7 @@ impl Controller {
         self.glob.insert("web_ui_sessions".into(), json!([]));
     }
 
-    fn glob_saved(&mut self) {
+    pub(super) fn glob_saved(&mut self) {
         *self.shared_glob.locked() = self.glob.clone();
         self.save();
     }

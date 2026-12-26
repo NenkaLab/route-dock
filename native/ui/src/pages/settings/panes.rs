@@ -76,6 +76,11 @@ impl Panes {
         }
     }
 
+    /// The keys go to the page when it is next drawn.
+    pub fn take_keys(&mut self) {
+        self.keys = true;
+    }
+
     /// How wide a category is.
     pub fn detail_width(&self, window: &Window) -> f32 {
         let width = content_width(window);
@@ -177,10 +182,16 @@ impl SettingsPage {
         let c = *Theme::colors(cx);
         let changed = self.settings.changed_tabs();
         let two = self.panes.two;
-        let rows = Tab::ALL.into_iter().map(|tab| {
-            let more = if changed.contains(&tab) { tr("Settings have unsaved changes") } else { tab.holds() };
+        let rows = self.settings.tabs().into_iter().map(|tab| {
+            let more = if changed.contains(&tab) {
+                tr("Settings have unsaved changes")
+            } else if self.settings.is_web() {
+                String::new()
+            } else {
+                tab.holds()
+            };
             let row = ListItem::new(format!("settings-tab-{}", tab as usize), tab.label())
-                .supporting(more)
+                .when(!more.is_empty(), |r| r.supporting(more))
                 .leading(tab.icon())
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(tab, cx)));
             if two {

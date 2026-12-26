@@ -71,7 +71,7 @@ impl SettingsPage {
     /// Ctrl+F.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (not behind a dialog)
-        if !self.settings.loaded() || self.asks(cx) {
+        if !self.settings.loaded() || self.settings.closed() || self.asks(cx) {
             return;
         }
         self.reading = None;
@@ -91,9 +91,11 @@ impl SettingsPage {
             self.find.hits.clear();
         } else {
             let mut all = self.settings.all();
-            all.extend(self.window_finds());
-            all.extend(self.lock.read(cx).finds());
-            all.extend(self.about_finds());
+            if !self.settings.is_web() {
+                all.extend(self.window_finds());
+                all.extend(self.lock.read(cx).finds());
+                all.extend(self.about_finds());
+            }
             all.sort_by_key(|h| h.tab as usize);
             self.find.hits = find(&typed, &all);
         }

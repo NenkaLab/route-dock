@@ -1,10 +1,8 @@
 //! Statistics: the figures of all cards or one, and the traffic as a graph, live or over a longer time.
 
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use web_time::Instant;
 
 use gpui::{
     AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, Hsla, IntoElement, MouseButton, MouseDownEvent,

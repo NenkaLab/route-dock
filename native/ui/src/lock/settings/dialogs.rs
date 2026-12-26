@@ -47,6 +47,7 @@ impl LockSettings {
             Open::Renew(_) => (tr("Recovery phrase"), tr("Make a new phrase")),
             Open::Otp { .. } => (tr("Two-step code"), tr("Turn on")),
             Open::Admin => (tr("Admin lock"), tr("Turn on")),
+            Open::Minutes(_, label) => (label.clone(), tr("Apply")),
             Open::Pause { .. } => (tr("Pause the lock"), tr("Pause")),
             Open::Off => (tr("Turn off the lock"), String::new()),
         };
@@ -227,6 +228,7 @@ impl LockSettings {
                 })
             }
             Open::Rename(_) => out.children(fields),
+            Open::Minutes(..) => out.children(fields).child(note(manage::own_range(), &c)),
             Open::Remove(_, title) => out.child(note(title.clone(), &c)),
             Open::Renew(n) => out
                 .child(note(
@@ -324,6 +326,7 @@ pub(super) fn labels(open: &Open) -> Vec<(usize, String, bool)> {
         }
         Open::Rename(_) => vec![name],
         Open::Otp { .. } => vec![(1, tr("Code"), false)],
+        Open::Minutes(..) => vec![(1, tr("Minutes"), false)],
         Open::Admin => vec![(1, tr("The admin's password"), true), (2, tr("Type it again"), true)],
         _ => Vec::new(),
     }

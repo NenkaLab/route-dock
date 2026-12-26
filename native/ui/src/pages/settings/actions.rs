@@ -127,6 +127,9 @@ impl SettingsPage {
                 window.focused(cx),
                 cx,
             ),
+            Do::WebAppOff => self.send(json!({"cmd": "web_app", "on": false})),
+            Do::WebAppInstead => self.send(json!({"cmd": "web_app_instead"})),
+            Do::WebAppSignOut => self.send(json!({"cmd": "web_app_sign_out"})),
             Do::AllowFirewall => self.send(json!({"cmd": "firewall_allow"})),
             Do::Restart => self.send(json!({"cmd": "restart", "app": true})),
             Do::DeleteLogs => self.ask(

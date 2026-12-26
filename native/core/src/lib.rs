@@ -72,6 +72,7 @@ pub mod trustnet;
 pub mod update;
 pub mod usage;
 pub mod util;
+pub mod webapp;
 pub mod webui;
 pub mod wg;
 pub mod wizard;

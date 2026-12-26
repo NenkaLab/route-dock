@@ -13,13 +13,15 @@ publish = false
 
 [dependencies]
 gpui = "0.3"
-gpui_platform = "0.3"
+# (its one default feature is threads in a browser, which stable Rust cannot build)
+gpui_platform = { version = "0.3", default-features = false }
+# std's Instant panics in a browser
+web-time = "1"
 # Google's material-color-utilities (HCT, tonal palettes, dynamic schemes incl. the 2025 Expressive spec)
 material-colors = "0.5"
 unicode-segmentation = "1"
 anyhow = "1"
 # the status panel: the core's strings (i18n) and sizes, and its line-JSON protocol
-routedock-core = { path = "../core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 raw-window-handle = "0.6"
 # the client QR code the core asks for
@@ -33,6 +35,21 @@ gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+routedock-core = { path = "../core" }
+
+# the window in a browser (web/build.py)
+[target.'cfg(target_family = "wasm")'.dependencies]
+# (its library is called routedock_core too)
+routedock-web-core = { path = "../web-core" }
+async-channel = "2"
+js-sys = "0.3"
+gpui_platform_web = { version = "0.3", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "Location", "MessageEvent", "Performance", "Response", "Storage", "WebSocket", "Window",
+    "console"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -62,3 +79,12 @@ lto = "thin"
 codegen-units = 16
 opt-level = 2
 strip = true
+
+# for a browser: small to download
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+# (stripping it all hides from wasm-bindgen which wasm features are used)
+strip = "debuginfo"

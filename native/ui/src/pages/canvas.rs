@@ -21,10 +21,9 @@ mod toolbar;
 mod unsaved;
 pub use unsaved::Waits;
 
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
+
+use web_time::Instant;
 
 use gpui::{
     Anchor, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Hitbox,

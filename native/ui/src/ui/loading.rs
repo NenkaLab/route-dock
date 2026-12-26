@@ -1,7 +1,8 @@
 //! M3 Expressive loading indicator: one shape turning into the next, for a short wait (up to about 5 seconds) of
 //! unknown length. A longer one shows a `LinearProgress`. Nothing is seen of a wait under 200 ms.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{
     App, IntoElement, PathBuilder, Pixels, RenderOnce, Role, SharedString, Styled, Window, canvas, div, prelude::*, px,

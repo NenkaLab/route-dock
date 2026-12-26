@@ -19,6 +19,7 @@ const LETS_ENCRYPT: u64 = 3;
 /// An address with a secret in it, and what makes a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Address {
+    WebApp,
     Dashboard,
     Subscription,
 }
@@ -27,6 +28,10 @@ impl Address {
     /// What is asked before a new one is made, and what is sent on "yes".
     pub fn renew(self) -> (String, Value) {
         match self {
+            Address::WebApp => (
+                tr("Make a new web app address? The old one stops working at once and every browser signs in again."),
+                json!({"cmd": "web_app_rotate"}),
+            ),
             Address::Dashboard => (
                 tr("Make a new dashboard address? The old one stops working at once and every device signs in again."),
                 json!({"cmd": "web_ui_rotate"}),
@@ -42,6 +47,7 @@ impl Address {
 
     pub fn title(self) -> String {
         match self {
+            Address::WebApp => tr("Web app"),
             Address::Dashboard => tr("Web dashboard"),
             Address::Subscription => tr("Subscription for other devices"),
         }
@@ -60,6 +66,60 @@ impl Settings {
     pub fn cert_to_read(&self) -> &str {
         let files = self.value("web_ui_tls") == &json!(FILES);
         self.value("web_ui_cert_file").as_str().filter(|_| files).unwrap_or("")
+    }
+
+    /// The web app: on and off at once, its port with the other settings.
+    fn web_app(&self) -> Vec<Row> {
+        let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();
+        let on = told("web_app") == "on";
+        let mut switch = row(
+            "web_app",
+            "Web app",
+            "RouteDock's window in a browser on this PC. You sign in with the app lock's password",
+            Kind::Now(on),
+        );
+        switch.enabled = on || self.core["values"]["web_app_can"] == json!(true);
+        let note = told("web_app_note");
+        if !note.is_empty() {
+            switch.desc += &format!("\n{note}");
+        }
+        let mut out = vec![switch];
+        if told("web_app") == "stopped" {
+            out.push(row(
+                "web_app_off",
+                "The web app is stopped",
+                "Its page only says so. Turn it off to take the page away too",
+                Kind::Do(Do::WebAppOff),
+            ));
+        }
+        if !on && self.core["values"]["web_app_dashboard"] == json!(true) {
+            let mut busy = row(
+                "web_app_instead",
+                "The web dashboard is using that port",
+                "Turns off the dashboard and turns on the web app",
+                Kind::Do(Do::WebAppInstead),
+            );
+            busy.enabled = self.core["values"]["web_app_can"] == json!(true);
+            out.push(busy);
+        }
+        let url = told("web_app_url");
+        if !url.is_empty() {
+            let what = Kind::Address(Address::WebApp);
+            out.push(Row { desc: url, ..row("web_app_url", "Web app address", "", what) });
+        }
+        out.push(row(
+            "web_app_port_own",
+            "Change the port",
+            "Off: 8892, which the web dashboard uses too",
+            Kind::Switch,
+        ));
+        if self.value("web_app_port_own") == &json!(true) {
+            out.push(row("web_app_port", "Web app port", "", PORT));
+        }
+        if self.core["values"]["web_app_sessions"].as_u64().unwrap_or(0) > 0 {
+            out.push(row("web_app_sign_out", "Sign out every browser", "", Kind::Do(Do::WebAppSignOut)));
+        }
+        out
     }
 
     pub(super) fn remote(&self) -> Vec<Section> {
@@ -150,6 +210,7 @@ impl Settings {
             out.push(section("Web dashboard", dash));
         }
 
+        out.push(section("Web app", self.web_app()));
         let mut sub = vec![row(
             "sub_serve",
             "Subscription for other devices",

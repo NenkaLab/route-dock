@@ -1,0 +1,95 @@
+"""Builds the trial of the window in a browser into target/web: python web/build.py [--fast] [--serve [port]]
+
+--fast skips the slow size optimisation. --serve then shows it on http://127.0.0.1:<port> (8970), gzipped as a real
+server would send it. Needs the wasm32-unknown-unknown target and wasm-bindgen in target/tools (the version in
+Cargo.lock): cargo install wasm-bindgen-cli --version <version> --locked --root target/tools
+"""
+
+import gzip
+import hashlib
+import http.server
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+
+import fonts
+
+UI = pathlib.Path(__file__).resolve().parent.parent
+OUT = UI / "target" / "web"
+LOCALES = UI / "target" / "web-locales"
+TARGET = "wasm32-unknown-unknown"
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".wasm": "application/wasm", ".ttf": "font/ttf", ".json": "application/json"}
+
+
+def hashed(name, data):
+    stem, dot, ext = name.rpartition(".")
+    return f"{stem}.{hashlib.sha256(data).hexdigest()[:8]}{dot}{ext}"
+
+
+def locales():
+    """The translations in LOCALES, named by content, and files.txt with the name of each language's. (minified)"""
+    shutil.rmtree(LOCALES, ignore_errors=True)
+    (LOCALES / "lang").mkdir(parents=True)
+    names = {"en": ""}
+    for f in sorted((UI.parents[1] / "locales").glob("*.json")):
+        data = json.dumps(json.loads(f.read_text("utf-8")), ensure_ascii=False, separators=(",", ":")).encode()
+        names[f.stem] = "lang/" + hashed(f.name, data)
+        (LOCALES / names[f.stem]).write_bytes(data)
+    (LOCALES / "files.txt").write_text("".join(f"{c}\t{n}\n" for c, n in names.items()), "utf-8", newline="\n")
+    return names
+
+
+def build(profile):
+    fonts.make()
+    names = locales()
+    subprocess.run(["cargo", "build", "--target", TARGET, "--profile", profile, "--bin", "routedock-ui"], cwd=UI, check=True)
+    shutil.rmtree(OUT, ignore_errors=True)
+    wasm = UI / "target" / TARGET / profile / "routedock-ui.wasm"
+    bindgen = UI / "target" / "tools" / "bin" / "wasm-bindgen"
+    subprocess.run([str(bindgen), str(wasm), "--target", "web", "--no-typescript", "--out-dir", str(OUT)], check=True)
+    files = {"languages": names, "size": (OUT / "routedock-ui_bg.wasm").stat().st_size}
+    for kind, name in (("wasm", "routedock-ui_bg.wasm"), ("js", "routedock-ui.js")):
+        files[kind] = hashed(name, (OUT / name).read_bytes())
+        (OUT / name).rename(OUT / files[kind])
+    page = (UI / "web" / "index.html").read_text("utf-8").replace("%FILES%", json.dumps(files))
+    page = page.replace("%ICON%", (UI.parents[1] / "icon.svg").read_text("utf-8").replace("<svg", '<svg aria-hidden="true"', 1))
+    (OUT / "index.html").write_text(page, "utf-8", newline="\n")
+    shutil.copytree(fonts.OUT / "pieces", OUT / "fonts")
+    shutil.copytree(LOCALES / "lang", OUT / "lang")
+    for f in [f for f in OUT.rglob("*") if f.is_file()]:
+        data = f.read_bytes()
+        packed = gzip.compress(data, 9)
+        f.with_name(f.name + ".gz").write_bytes(packed)
+        if f.parent == OUT:
+            print(f"{f.name}: {len(data) / 1e6:.2f} MB, gzip {len(packed) / 1e6:.2f} MB")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        name = self.path.split("?")[0].lstrip("/") or "index.html"
+        kind = TYPES.get(pathlib.PurePath(name).suffix)
+        f = (OUT / (name + ".gz")).resolve()
+        found = kind and f.is_relative_to(OUT) and f.is_file()
+        body = f.read_bytes() if found else b""
+        self.send_response(200 if found else 404)
+        if found:
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=31536000, immutable" if found and name != "index.html" else "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if "--serve-only" not in args:
+        build("release" if "--fast" in args else "web")
+    if "--serve" in args or "--serve-only" in args:
+        port = next((int(a) for a in args if a.isdigit()), 8970)
+        print(f"http://127.0.0.1:{port}", flush=True)
+        http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

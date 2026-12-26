@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 58] = [
+const CHANGE_CMDS: [&str; 62] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -69,6 +69,10 @@ const CHANGE_CMDS: [&str; 58] = [
     "update_download",
     "pc_restore",
     "sub_serve_rotate",
+    "web_app",
+    "web_app_instead",
+    "web_app_rotate",
+    "web_app_sign_out",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
@@ -100,10 +104,14 @@ pub(super) struct LockState {
     /// windows that locked over a change that was not made: they get everything as it is once unlocked
     owed: std::collections::HashSet<u64>,
     pass_once: bool,
-    policy: Policy,
-    admin_separate: bool,
+    pub policy: Policy,
+    pub admin_separate: bool,
     /// the lock file's policy was changed by hand (put back to the defaults when it opened)
     tampered: bool,
+    /// with the admin lock on: the settings page was unlocked, and last used then
+    settings_used: Option<Instant>,
+    /// the windows know that it is locked
+    closed_told: bool,
     /// the screen locks and the sleep: the last tick and the last look at the OS session
     last_tick: Option<Instant>,
     next_os_look: Option<Instant>,
@@ -121,6 +129,46 @@ pub(super) struct LockState {
     challenge: routedock_core::seckey::passkey::Challenge,
     /// the automatic locks are paused until then (Unix seconds; 0 = until turned back on)
     pause: Option<i64>,
+}
+
+/// What a window is drawn with, or shows elsewhere than on the settings page: it has these also while that is locked.
+const NOT_PAGE: [&str; 21] = [
+    "theme",
+    "theme_color",
+    "ui_scale",
+    "text_size",
+    "ui_font",
+    "mono_font",
+    "language",
+    "tech_terms",
+    "canvas_minimap",
+    "flow_fins",
+    "log_font_size",
+    "close_exits",
+    "routines",
+    "routines_active",
+    "routines_running",
+    "routines_problems",
+    "routine_targets",
+    "network_now",
+    "network_name",
+    "network_ip",
+    "network_gateway",
+];
+
+/// `v` for a window whose settings page is locked (None: nothing in it to leave out).
+pub(super) fn without_settings(v: &Value) -> Option<Value> {
+    let values = v["settings"]["values"].as_object()?;
+    let mut out = v.clone();
+    let kept: Map<String, Value> = (values.iter())
+        .filter(|(k, _)| NOT_PAGE.contains(&k.as_str()) || *k == "network_links")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let s = &v["settings"];
+    // (the home page shows the VMs)
+    out["settings"] = json!({"closed": true, "values": kept, "app_on": s["app_on"], "themes": s["themes"],
+        "windows": s["windows"], "bypass": s["bypass"]});
+    Some(out)
 }
 
 /// what waits for the second step's code
@@ -165,6 +213,17 @@ impl Controller {
 
     pub(super) fn ui_locked(&self) -> bool {
         self.lock_screens() && !(self.lock.data_open && self.lock.ui_open)
+    }
+
+    /// The settings page is locked: with the admin lock on, until the admin opens it.
+    pub(super) fn settings_closed(&self) -> bool {
+        self.lock_screens() && self.lock.admin_separate && self.lock.settings_used.is_none()
+    }
+
+    /// A settings page last used then locks again now.
+    pub(super) fn settings_over(&self, used: Instant) -> bool {
+        let minutes = u64::from(self.lock.policy.settings_minutes);
+        minutes > 0 && used.elapsed() >= Duration::from_secs(minutes * 60)
     }
 
     /// the tray (its panel, menu and hotkeys) is locked now: open with the window, or by itself
@@ -341,6 +400,11 @@ impl Controller {
     pub(super) fn lock_broadcast(&mut self) {
         let msg = json!({"ev": "lock", "lock": self.lock_json()});
         self.broadcast(&msg);
+        let closed = self.settings_closed();
+        if std::mem::replace(&mut self.lock.closed_told, closed) != closed {
+            self.send_settings();
+        }
+        self.web_app_look();
         // (the tray's menu and panel follow)
         self.publish_cards();
         self.send_panels();
@@ -356,6 +420,7 @@ impl Controller {
         self.lock.tray_open = false;
         self.lock.grace_until = None;
         self.lock.admin_keys = None;
+        self.lock.settings_used = None;
         let waited: Vec<u64> = self.lock.pending.keys().copied().collect();
         self.lock.otp_wait = None;
         self.lock.otp_draft = None;
@@ -433,6 +498,11 @@ impl Controller {
             }
             return false;
         }
+        // (it has not all of them to give back)
+        if cmd == "settings_save" && self.settings_closed() {
+            self.lock_refused(n);
+            return false;
+        }
         if !change || lock::dev_skip_screens() || (self.lock.may_change && self.lock.grace()) {
             return true;
         }
@@ -499,6 +569,10 @@ impl Controller {
         if self.lock.grace_until.is_some() && !self.lock.grace() {
             self.lock.grace_until = None;
             self.lock.admin_keys = None;
+        }
+        if self.lock.settings_used.is_some_and(|t| self.settings_over(t)) {
+            self.lock.settings_used = None;
+            self.lock_broadcast();
         }
         if !self.lock.data_open {
             self.lock_look_for_network();
@@ -719,6 +793,27 @@ impl Controller {
                 self.lock_pause_end(&tr("locked by the user"));
                 self.lock_now(&tr("by the user"));
             }
+            // the settings page, with the admin lock on: always asked for, also right after another confirmation
+            "lock_settings_open" => {
+                if self.ui_locked() || !self.lock.admin_separate || !self.settings_closed() {
+                    return self.send_settings();
+                }
+                if std::mem::take(&mut self.lock.pass_once) && self.lock.may_change {
+                    self.lock.settings_used = Some(Instant::now());
+                    return self.lock_broadcast();
+                }
+                let waiting = self.lock.pending.entry(n).or_default();
+                if !waiting.iter().any(|w| w["cmd"] == cmd) {
+                    waiting.push(v.clone());
+                }
+                let msg = json!({"ev": "lock_confirm", "admin": true, "page": true, "lock": self.lock_json()});
+                self.send_to(n, &msg);
+            }
+            "lock_settings_used" => {
+                if let Some(t) = &mut self.lock.settings_used {
+                    *t = Instant::now();
+                }
+            }
             "lock_resume" => self.lock_pause_end(&tr("turned back on by the user")),
             "lock_cancel" => {
                 if self.lock.otp_wait.as_ref().is_some_and(|w| w.n == n) {
@@ -910,7 +1005,9 @@ impl Controller {
                     self.lock.pass_once = false;
                 }
             } else {
-                self.send_to(n, &json!({"ev": "lock_confirm", "admin": true, "lock": self.lock_json()}));
+                let page = p.iter().any(|v| v["cmd"] == "lock_settings_open");
+                let msg = json!({"ev": "lock_confirm", "admin": true, "page": page, "lock": self.lock_json()});
+                self.send_to(n, &msg);
                 // (why it is asked again)
                 let msg = json!({"ev": "lock_error", "code": "admin_needed", "wait": 0, "left": null, "lock": self.lock_json()});
                 self.send_to(n, &msg);
@@ -1007,6 +1104,8 @@ impl Controller {
             self.send_to(n, &json!({"ev": "lock_confirm", "admin": admin, "lock": self.lock_json()}));
             return;
         }
+        // (whoever may do this may see the page it is done on)
+        self.lock.settings_used = Some(Instant::now());
         // (a pause asks like a settings change, but changes nothing in the lock file)
         if cmd == "lock_pause" {
             self.lock_pause_start(v);

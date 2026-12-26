@@ -1,10 +1,9 @@
 //! Connections: what is open through the cards now, filtered by words, one or all that are shown closed. The core
 //! is asked once a second while the page is drawn. The state is `work::conns`, this only draws it.
 
-use std::{
-    ops::Range,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{ops::Range, time::Duration};
+
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Role, SharedString, Styled,

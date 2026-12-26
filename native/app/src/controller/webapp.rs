@@ -1,0 +1,1087 @@
+//! The web app's side of the controller: when its server may run, and what each browser may see and do. A browser
+//! signs in with the app lock's password, for itself alone: this PC's lock, its grace and its count of wrong tries are
+//! neither used nor changed. Everything to a browser goes through `WebClient::send` and everything from it through
+//! `web_app_command`, and what neither names is left out.
+
+use super::*;
+use routedock_core::lock::{self, Keys, Kind, Secret, UnlockError, Vault};
+use routedock_core::webapp::{Event, Peer, Server};
+
+/// the dashboard's port too: one of them at a time, unless this one is given its own
+pub(super) const PORT: u16 = 8892;
+/// browsers that have not signed in
+const STRANGERS: usize = 8;
+const STRANGER_TIME: Duration = Duration::from_secs(10 * 60);
+/// a session ends then even if it is used, and after this long unused if the app lock says nothing
+const SESSION: Duration = Duration::from_secs(12 * 3600);
+const IDLE_MINUTES: u32 = 30;
+/// a right password waits this long for its code
+const CODE_TIME: Duration = Duration::from_secs(120);
+const MOST_WAIT: u64 = 60;
+/// changes that wait for one confirmation
+const WAITING: usize = 32;
+
+/// What a browser that signed in may send at once.
+const FREE: [&str; 26] = [
+    "start",
+    "stop",
+    "toggle",
+    "stop_all",
+    "set_switch",
+    "set_flag",
+    "select_member",
+    "home_power",
+    "latency",
+    "conn_test",
+    "conn_pings",
+    "speed_test",
+    "speed_settings",
+    "close_connections",
+    "connections",
+    "usage_series",
+    "route_of",
+    "rule_test",
+    "link_check",
+    "canvas_minimap",
+    "move",
+    "group_collapse",
+    // (nothing to do for them here, and the window sends them by itself)
+    "log_clear",
+    "edit_close",
+    "file_close",
+    "bypass_refresh",
+];
+const UNHEARD: [&str; 4] = ["log_clear", "edit_close", "file_close", "bypass_refresh"];
+
+/// What it may send once the password is confirmed.
+const CHANGES: [&str; 32] = [
+    "profile_save",
+    "profile_load",
+    "profile_delete",
+    "undo",
+    "redo",
+    "add",
+    "connect",
+    "disconnect",
+    "lane_map",
+    "line",
+    "line_shape",
+    "delete",
+    "duplicate",
+    "rename",
+    "color",
+    "fill",
+    "note",
+    "group",
+    "ungroup",
+    "group_delete",
+    "group_color",
+    "group_add",
+    "group_remove",
+    "group_port_add",
+    "conn_method",
+    "test_site_add",
+    "test_site_remove",
+    "speed_server_add",
+    "speed_server_remove",
+    "node_action",
+    "settings_save",
+    "lock_settings_open",
+];
+
+/// A block's menu: what runs, and what changes the board.
+const RUNS: [&str; 5] = ["toggle", "latency", "speed", "exit_ip", "fill"];
+const EDITS: [&str; 8] =
+    ["duplicate", "delete", "disconnect", "cut", "wireless.repair", "relay.fold", "relay.open", "rename"];
+const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
+
+/// What is sent to a browser that signed in; what is not here is not sent.
+const SENT: [&str; 28] = [
+    "hello",
+    "graph",
+    "card",
+    "stats",
+    "log",
+    "profiles",
+    "connections",
+    "usage_series",
+    "flow",
+    "latency",
+    "undo",
+    "route",
+    "rule_test",
+    "link_check",
+    "info",
+    "error",
+    "warn",
+    "notice",
+    "language",
+    "settings",
+    "conn_sites",
+    "conn_start",
+    "conn_result",
+    "conn_done",
+    "speed_info",
+    "speed_start",
+    "speed_progress",
+    "speed_result",
+];
+
+/// Of "hello" and "graph", these parts.
+const PARTS: [&str; 16] = [
+    "ev",
+    "language",
+    "tech_terms",
+    "cards",
+    "logs",
+    "stats",
+    "stat_meta",
+    "canvas",
+    "undo",
+    "redo",
+    "add_menu",
+    "profiles",
+    "latency",
+    "history",
+    "conn",
+    "settings",
+];
+
+/// Settings a page is drawn with: anybody who signed in has them.
+const LOOKS: [&str; 6] = ["theme", "theme_color", "canvas_minimap", "flow_fins", "log_font_size", "tech_terms"];
+
+/// Settings the admin sees and changes in a browser. No folders, programs, addresses, passwords, nor anything of the
+/// lock, the web app or the dashboard.
+const SETTINGS: [&str; 20] = [
+    "allowed_domains",
+    "timeout",
+    "block_private",
+    "log_connections",
+    "log_close",
+    "dns_server",
+    "dns_via_outbound",
+    "watch_exits",
+    "watch_minutes",
+    "log_to_file",
+    "log_mask",
+    "log_backup",
+    "log_backup_keep",
+    "log_backup_unit",
+    "log_backup_prune",
+    "settings_backup",
+    "settings_backup_every",
+    "settings_backup_keep",
+    "settings_backup_unit",
+    "settings_backup_prune",
+];
+
+/// One browser.
+pub(super) struct WebClient {
+    peer: Peer,
+    since: Instant,
+    /// signed in: the SHA-256 of its token
+    session: Option<String>,
+    /// the settings are open in it
+    admin: bool,
+    /// the last command was its own (what is said to everybody about it is said to it too)
+    acting: bool,
+    /// what it asked for and has not confirmed
+    waiting: Vec<Value>,
+    /// the password was right, the code is asked: since when
+    code: Option<(Keys, Instant)>,
+}
+
+impl WebClient {
+    /// `v` as this browser may have it; nothing before it signed in.
+    pub fn send(&self, v: &Value) -> std::io::Result<()> {
+        match self.session.as_ref().and_then(|_| shown(v, self.admin, self.acting)) {
+            Some(v) => self.peer.send(&v),
+            None => Ok(()),
+        }
+    }
+}
+
+struct Session {
+    since: Instant,
+    used: Instant,
+    /// changes pass until then
+    grace: Option<Instant>,
+    /// the settings are open, and were last used then
+    admin: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(super) struct WebApp {
+    server: Option<Server>,
+    sessions: HashMap<String, Session>,
+    /// a password is being tried (it takes a while and much memory: one at a time)
+    trying: bool,
+    fails: u32,
+    not_before: Option<Instant>,
+    /// what the lock was when the sessions began: another password or code ends them
+    lock_was: String,
+    /// why the port could not be opened
+    failed: String,
+    /// what the settings page was last told: (can be on, state, how many signed in)
+    told: (bool, String, usize),
+}
+
+fn hash(token: &str) -> String {
+    routedock_core::util::sha256_hex(token.as_bytes())
+}
+
+fn pick(v: &Value, keys: &[&str]) -> Value {
+    let all = v.as_object().into_iter().flatten();
+    Value::Object(all.filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+fn web_settings(v: &Value, admin: bool) -> Value {
+    let closed = !admin;
+    let mut out = pick(v, if admin { &["app_on", "themes", "backup_busy"] } else { &["app_on", "themes"] });
+    let mut keys = LOOKS.to_vec();
+    if admin {
+        keys.extend(SETTINGS);
+    }
+    out["values"] = pick(&v["values"], &keys);
+    (out["closed"], out["web"]) = (json!(closed), json!(SETTINGS));
+    out
+}
+
+fn menu_allows(action: &str) -> bool {
+    RUNS.contains(&action) || EDITS.contains(&action) || EDITS_OF.iter().any(|p| action.starts_with(p))
+}
+
+fn web_canvas(v: &Value) -> Value {
+    let mut out = v.clone();
+    for n in out["nodes"].as_array_mut().into_iter().flatten() {
+        for part in ["head", "sub"] {
+            if let Some(items) = n["menu"][part].as_array_mut() {
+                items.retain(|i| menu_allows(i[0].as_str().or(i["key"].as_str()).unwrap_or("")));
+            }
+        }
+    }
+    out
+}
+
+/// What of `v` a browser gets (None: nothing).
+fn shown(v: &Value, admin: bool, acting: bool) -> Option<Value> {
+    let ev = v["ev"].as_str().filter(|e| SENT.contains(e))?;
+    Some(match ev {
+        "hello" | "graph" => {
+            let mut out = pick(v, &PARTS);
+            if v["settings"].is_object() {
+                out["settings"] = web_settings(&v["settings"], admin);
+            }
+            if v["canvas"].is_object() {
+                out["canvas"] = web_canvas(&v["canvas"]);
+            }
+            // (blocks kept for later can hold servers; they are made and used on the PC)
+            for k in ["snippets", "prefabs"] {
+                if out["add_menu"][k].is_array() {
+                    out["add_menu"][k] = json!([]);
+                }
+            }
+            if ev == "hello" {
+                out["web"] = json!({});
+            }
+            out
+        }
+        "settings" => json!({"ev": "settings", "settings": web_settings(&v["settings"], admin)}),
+        // (a program's folder names this PC's user)
+        "connections" => {
+            let mut out = v.clone();
+            for c in out["list"].as_array_mut().into_iter().flatten() {
+                if let Some(path) = c["process"].as_str() {
+                    c["process"] = json!(path.rsplit(['\\', '/']).next().unwrap_or(""));
+                }
+            }
+            out
+        }
+        // (told to every window about what another did: it can name files of this PC)
+        "info" | "error" | "warn" | "notice" if !acting => return None,
+        _ => v.clone(),
+    })
+}
+
+/// "pc" anywhere in a command: the system proxy hangs on that block.
+fn names_pc(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s == "pc" || s.starts_with("pc/"),
+        Value::Array(a) => a.iter().any(names_pc),
+        Value::Object(o) => o.values().any(names_pc),
+        _ => false,
+    }
+}
+
+/// What the ways to sign in are made of, without their names and order.
+fn lock_mark(vault: &Vault) -> String {
+    let mut slots: Vec<String> = (serde_json::to_value(&vault.slots).unwrap_or_default().as_array_mut())
+        .into_iter()
+        .flatten()
+        .map(|s| {
+            if let Some(s) = s.as_object_mut() {
+                s.remove("label");
+            }
+            s.to_string()
+        })
+        .collect();
+    slots.sort();
+    hash(&format!("{slots:?}{}{}", vault.admin_separate, vault.otp))
+}
+
+impl Controller {
+    fn web_app_state(&self) -> &str {
+        self.glob["web_app"].as_str().unwrap_or("off")
+    }
+
+    pub(super) fn web_app_port(&self) -> u16 {
+        let own = self.glob["web_app_port_own"] == json!(true);
+        self.glob["web_app_port"].as_u64().filter(|_| own).map_or(PORT, |p| p as u16)
+    }
+
+    /// The web app has `port`, or will when the settings open. (Its notice needs it too.)
+    pub(super) fn web_app_holds(&self, port: u16) -> bool {
+        self.web_app_state() != "off" && self.web_app_port() == port
+    }
+
+    /// What is missing for anybody to sign in: "lock", "password".
+    fn web_app_lacks(&self) -> Option<&'static str> {
+        if !self.lock.enabled || !lock::enabled_in(&self.lock_dir()) {
+            return Some("lock");
+        }
+        let password = Vault::load(&self.lock_dir()).is_ok_and(|v| v.has(Kind::Password));
+        (!password).then_some("password")
+    }
+
+    /// The server as the settings say. Called before the dashboard's, which gives way on the same port.
+    pub(super) fn apply_webapp(&mut self) {
+        self.webapp.failed.clear();
+        if self.web_app_state() == "off" || !self.lock.data_open {
+            self.web_app_sign_out_all();
+            self.webapp.server = None;
+            return;
+        }
+        let port = self.web_app_port();
+        if self.glob["web_ui"] == json!(true) && self.glob["web_ui_port"].as_u64() == Some(u64::from(port)) {
+            if self.glob["web_ui_port_auto"] != json!(true) {
+                self.glob.insert("web_ui".into(), json!(false));
+                self.glob_saved();
+                self.app_log(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
+            }
+            self.webui = None;
+        }
+        if self.glob["web_app_secret"].as_str().unwrap_or("").is_empty() {
+            self.glob.insert("web_app_secret".into(), json!(routedock_core::util::random_hex(16)));
+            self.glob_saved();
+        }
+        let secret = self.glob["web_app_secret"].as_str().unwrap_or("").to_string();
+        let same = |s: &Server| s.port == port && s.secret() == secret;
+        if !self.webapp.server.as_ref().is_some_and(same) {
+            self.web_app_sign_out_all();
+            self.webapp.server = None;
+            let tx = std::sync::Mutex::new(self.tx.clone());
+            let on = Arc::new(move |e: Event| {
+                let _ = tx.locked().send(match e {
+                    Event::Open(n, peer) => Msg::Work(Box::new(move |c: &mut Controller| c.web_app_open(n, peer))),
+                    Event::Text(n, v) => Msg::Command(n, v),
+                    Event::Closed(n) => Msg::ClientGone(n),
+                });
+            });
+            match Server::start(port, &secret, &web_folder(), on) {
+                Ok(s) => {
+                    let url = self.address_for_log(&s.url(), "web_app_secret");
+                    self.webapp.server = Some(s);
+                    self.app_log(Level::Setting, &tr("Web app: {url}").replace("{url}", &url));
+                }
+                Err(e) => {
+                    let why = routedock_core::probe::describe_error(&e);
+                    self.webapp.failed = format!("{}: {why}", tr("The web app could not start"));
+                    let msg = self.webapp.failed.clone();
+                    self.app_log(Level::Warn, &msg);
+                }
+            }
+        }
+        self.web_app_look();
+    }
+
+    /// Whether anybody may still sign in, and whether those who did still may. Asked each second and whenever the lock
+    /// changes: a notice that got lost must not leave the door open.
+    pub(super) fn web_app_look(&mut self) {
+        if !self.lock.data_open {
+            if self.webapp.server.is_some() {
+                self.web_app_sign_out_all();
+                self.webapp.server = None;
+            }
+            return;
+        }
+        let lacks = self.web_app_lacks();
+        if self.web_app_state() == "on" {
+            if lacks.is_some() {
+                self.glob.insert("web_app".into(), json!("stopped"));
+                self.glob_saved();
+                self.app_log(Level::Warn, &tr("The web app stopped: the app lock was turned off or has no password"));
+            } else if let Ok(vault) = Vault::load(&self.lock_dir()) {
+                let mark = lock_mark(&vault);
+                if mark != self.webapp.lock_was {
+                    self.webapp.lock_was = mark;
+                    if !self.webapp.sessions.is_empty() {
+                        self.web_app_sign_out_all();
+                        self.app_log(Level::Info, &tr("Web app: everyone was signed out, as the app lock changed"));
+                    }
+                }
+            }
+        }
+        if self.web_app_state() == "stopped" {
+            self.web_app_close_all();
+            let title = tr("The web app is stopped");
+            // (put back since: it still takes this PC to turn it on)
+            let text = match lacks {
+                Some("lock") => tr(
+                    "The app lock is off, so nobody can sign in. Turn on the app lock in RouteDock on the PC, then turn the web app on again.",
+                ),
+                Some(_) => tr(
+                    "The app lock has no password, so nobody can sign in. Add one in RouteDock on the PC, then turn the web app on again.",
+                ),
+                None => tr("Turn the web app on again in RouteDock on the PC."),
+            };
+            if let Some(s) = &self.webapp.server {
+                s.set_notice(Some((title, text)));
+            }
+        } else if let Some(s) = &self.webapp.server {
+            s.set_notice(None);
+        }
+        let told = (lacks.is_none(), self.web_app_state().to_string(), self.webapp.sessions.len());
+        if told != self.webapp.told {
+            self.webapp.told = told;
+            self.send_settings();
+        }
+    }
+
+    pub(super) fn web_app_tick(&mut self) {
+        self.web_app_look();
+        let minutes = self.lock.policy.settings_minutes;
+        let settings = Duration::from_secs(u64::from(minutes) * 60);
+        let (now, idle) = (Instant::now(), self.web_app_idle());
+        let over: Vec<String> = (self.webapp.sessions.iter())
+            .filter(|(_, s)| now - s.since >= SESSION || now - s.used >= idle)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in over {
+            self.web_app_sign_out(&k);
+        }
+        let mut shut = vec![];
+        for (k, s) in &mut self.webapp.sessions {
+            if minutes > 0 && s.admin.is_some_and(|t| now - t >= settings) {
+                s.admin = None;
+                shut.push(k.clone());
+            }
+        }
+        for k in shut {
+            self.web_app_settings_to(&k);
+        }
+        self.clients.retain(|_, c| match &c.line {
+            Line::Web(w) => w.session.is_some() || now - w.since < STRANGER_TIME,
+            Line::Window(_) => true,
+        });
+    }
+
+    fn web_app_idle(&self) -> Duration {
+        let minutes = Some(self.lock.policy.idle_minutes).filter(|m| *m > 0).unwrap_or(IDLE_MINUTES);
+        Duration::from_secs(u64::from(minutes) * 60)
+    }
+
+    fn web_app_grace(&self) -> Duration {
+        Duration::from_secs(u64::from(self.lock.policy.grace_minutes) * 60)
+    }
+
+    fn web(&self, n: u64) -> Option<&WebClient> {
+        match &self.clients.get(&n)?.line {
+            Line::Web(w) => Some(w),
+            Line::Window(_) => None,
+        }
+    }
+
+    fn web_mut(&mut self, n: u64) -> Option<&mut WebClient> {
+        match &mut self.clients.get_mut(&n)?.line {
+            Line::Web(w) => Some(w),
+            Line::Window(_) => None,
+        }
+    }
+
+    pub(super) fn is_web(&self, n: u64) -> bool {
+        self.web(n).is_some()
+    }
+
+    fn web_session(&mut self, n: u64) -> Option<&mut Session> {
+        let key = self.web(n)?.session.clone()?;
+        self.webapp.sessions.get_mut(&key)
+    }
+
+    /// Straight to the browser, past the filter: only what this file makes for it.
+    fn web_tell(&self, n: u64, v: Value) {
+        if let Some(w) = self.web(n) {
+            let _ = w.peer.send(&v);
+        }
+    }
+
+    fn web_app_open(&mut self, n: u64, peer: Peer) {
+        let strangers = self.clients.values().filter(|c| matches!(&c.line, Line::Web(w) if w.session.is_none()));
+        if strangers.count() >= STRANGERS || self.web_app_state() != "on" {
+            return;
+        }
+        let web = WebClient {
+            peer,
+            since: Instant::now(),
+            session: None,
+            admin: false,
+            acting: false,
+            waiting: vec![],
+            code: None,
+        };
+        self.clients.insert(n, Client { line: Line::Web(web), ready: false, panel: false, ask: false });
+    }
+
+    /// The lock as this browser is told: its own, and the one way it can be opened from here.
+    fn web_lock(&self, locked: bool) -> Value {
+        json!({"enabled": true, "locked": locked, "wait": self.web_wait(),
+            "slots": [{"id": "password", "kind": "password", "label": ""}]})
+    }
+
+    fn web_wait(&self) -> u64 {
+        let left = self.webapp.not_before.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
+        left.as_secs() + u64::from(left.subsec_nanos() > 0)
+    }
+
+    fn web_locked(&self, n: u64) {
+        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(true)}));
+    }
+
+    fn web_error(&self, n: u64, code: &str) {
+        let locked = self.web(n).is_some_and(|w| w.session.is_none());
+        let wait = self.web_wait();
+        let msg = json!({"ev": "lock_error", "code": code, "wait": wait, "left": null, "lock": self.web_lock(locked)});
+        self.web_tell(n, msg);
+    }
+
+    /// The settings tab: "off" (no admin lock: no tab), "locked", "open".
+    fn web_admin(&self, n: u64) -> &'static str {
+        match self.web(n) {
+            _ if !self.lock.admin_separate => "off",
+            Some(w) if w.admin => "open",
+            _ => "locked",
+        }
+    }
+
+    /// The settings as every browser of session `key` may have them now.
+    fn web_app_settings_to(&mut self, key: &str) {
+        let open = self.lock.admin_separate && self.webapp.sessions.get(key).is_some_and(|s| s.admin.is_some());
+        let of = |c: &Client| matches!(&c.line, Line::Web(w) if w.session.as_deref() == Some(key));
+        let all: Vec<u64> = self.clients.iter().filter(|(_, c)| of(c)).map(|(n, _)| *n).collect();
+        for n in all {
+            if let Some(w) = self.web_mut(n) {
+                w.admin = open;
+            }
+            self.web_tell(n, json!({"ev": "web", "admin": self.web_admin(n)}));
+            let settings = json!({"ev": "settings", "settings": self.settings_json()});
+            self.send_to(n, &settings);
+        }
+    }
+
+    /// `n` belongs to session `key` from now on, and gets everything.
+    fn web_app_enter(&mut self, n: u64, key: String) {
+        let admin = self.lock.admin_separate && self.webapp.sessions.get(&key).is_some_and(|s| s.admin.is_some());
+        if let Some(c) = self.clients.get_mut(&n) {
+            c.ready = true;
+            if let Line::Web(w) = &mut c.line {
+                w.session = Some(key);
+                w.admin = admin;
+                w.peer.known(true);
+            }
+        }
+        let hello = self.window_hello(true);
+        let Some(w) = self.web(n) else { return };
+        let Some(mut hello) = shown(&hello, admin, false) else { return };
+        hello["web"] = json!({"admin": self.web_admin(n)});
+        hello["lock"] = self.web_lock(false);
+        let _ = w.peer.send(&hello);
+    }
+
+    fn web_app_sign_out(&mut self, key: &str) {
+        self.webapp.sessions.remove(key);
+        let of = |c: &Client| matches!(&c.line, Line::Web(w) if w.session.as_deref() == Some(key));
+        let all: Vec<u64> = self.clients.iter().filter(|(_, c)| of(c)).map(|(n, _)| *n).collect();
+        for n in all {
+            if let Some(c) = self.clients.get_mut(&n) {
+                c.ready = false;
+                if let Line::Web(w) = &mut c.line {
+                    w.peer.known(false);
+                    (w.session, w.admin, w.code, w.since) = (None, false, None, Instant::now());
+                    w.waiting.clear();
+                }
+            }
+            self.web_tell(n, json!({"ev": "web_session", "session": ""}));
+            self.web_locked(n);
+        }
+    }
+
+    pub(super) fn web_app_sign_out_all(&mut self) {
+        for k in self.webapp.sessions.keys().cloned().collect::<Vec<_>>() {
+            self.web_app_sign_out(&k);
+        }
+        // (a password that was right a moment ago, with its code still to come)
+        for c in self.clients.values_mut() {
+            if let Line::Web(w) = &mut c.line {
+                w.code = None;
+            }
+        }
+    }
+
+    /// Every browser is let go: its page asks again and gets the notice.
+    fn web_app_close_all(&mut self) {
+        self.web_app_sign_out_all();
+        self.clients.retain(|_, c| match &c.line {
+            Line::Web(w) => {
+                let _ = w.peer.send(&json!({"ev": "web_closed"}));
+                false
+            }
+            Line::Window(_) => true,
+        });
+    }
+
+    /// Everything a browser sends.
+    pub(super) fn web_app_command(&mut self, n: u64, v: &Value) {
+        let cmd = v["cmd"].as_str().unwrap_or("");
+        if self.web_app_state() != "on" || !self.lock.enabled {
+            self.web_app_look();
+            return;
+        }
+        let signed_in = self.web(n).is_some_and(|w| w.session.is_some());
+        match cmd {
+            "hello" if !signed_in => return self.web_hello(n, v["session"].as_str().unwrap_or("")),
+            "lock_unlock" => {
+                return if v["kind"] == "password" {
+                    self.web_password(n, v["text"].as_str().unwrap_or(""));
+                } else {
+                    self.web_error(n, "no_slot");
+                };
+            }
+            "lock_otp" => return self.web_code(n, v["text"].as_str().unwrap_or("")),
+            "lock_cancel" => return self.web_cancel(n),
+            _ if !signed_in => return self.web_locked(n),
+            "lock_now" => {
+                if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
+                    self.web_app_sign_out(&key);
+                }
+                return;
+            }
+            "web_touch" => {
+                if let Some(s) = self.web_session(n) {
+                    s.used = Instant::now();
+                }
+                return;
+            }
+            "lock_settings_used" => {
+                if let Some(s) = self.web_session(n) {
+                    (s.used, s.admin) = (Instant::now(), s.admin.map(|_| Instant::now()));
+                }
+                return;
+            }
+            _ => {}
+        }
+        if UNHEARD.contains(&cmd) {
+            return;
+        }
+        let action = v["action"].as_str().unwrap_or("");
+        let free = FREE.contains(&cmd) || cmd == "node_action" && RUNS.contains(&action);
+        let change = CHANGES.contains(&cmd) && (cmd != "node_action" || menu_allows(action));
+        if !(free || change) || names_pc(v) || matches!(cmd, "undo" | "redo") && self.undo_moves_pc(cmd == "redo") {
+            // (what was drawn already is taken back)
+            self.web_tell(n, json!({"ev": "error", "message": tr("This can only be done in RouteDock on the PC")}));
+            return self.web_refused(n);
+        }
+        let open = self.web(n).is_some_and(|w| w.admin);
+        if cmd == "settings_save" && !open || cmd == "lock_settings_open" && !self.lock.admin_separate {
+            return self.web_refused(n);
+        }
+        // (the settings page is always asked for, also right after another confirmation)
+        let may = if cmd == "lock_settings_open" { open } else { free || self.web_grace(n) };
+        if !may {
+            let Some(w) = self.web_mut(n) else { return };
+            if w.waiting.len() < WAITING {
+                w.waiting.push(v.clone());
+            }
+            let admin = self.lock.admin_separate;
+            let page = cmd == "lock_settings_open";
+            let msg = json!({"ev": "lock_confirm", "admin": admin, "page": page, "lock": self.web_lock(false)});
+            self.web_tell(n, msg);
+            return;
+        }
+        self.web_do(n, v);
+    }
+
+    fn web_grace(&mut self, n: u64) -> bool {
+        self.web_session(n).and_then(|s| s.grace).is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Runs what was allowed.
+    fn web_do(&mut self, n: u64, v: &Value) {
+        if let Some(w) = self.web_mut(n) {
+            w.acting = true;
+        }
+        match v["cmd"].as_str().unwrap_or("") {
+            "lock_settings_open" => {
+                if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
+                    self.web_app_settings_to(&key);
+                }
+            }
+            // (it only has some of them: the others stay as they are)
+            "settings_save" => {
+                let mut all = self.settings_json()["values"].take();
+                for k in SETTINGS {
+                    if let Some(new) = v["values"].get(k) {
+                        all[k] = new.clone();
+                    }
+                }
+                self.save_settings(&json!({"cmd": "settings_save", "values": all}));
+            }
+            _ => self.do_command(n, v),
+        }
+        if let Some(w) = self.web_mut(n) {
+            w.acting = false;
+        }
+    }
+
+    fn undo_moves_pc(&self, redo: bool) -> bool {
+        let step = if redo { self.redo.last() } else { self.undo.last() };
+        step.is_some_and(|s| s.graph["pc"]["inbound"] != self.graph["pc"]["inbound"])
+    }
+
+    /// What it showed already is not so: everything as it is.
+    fn web_refused(&mut self, n: u64) {
+        self.web_tell(n, json!({"ev": "lock_refused"}));
+        let graph = self.graph_json();
+        self.send_to(n, &graph);
+        let settings = json!({"ev": "settings", "settings": self.settings_json()});
+        self.send_to(n, &settings);
+    }
+
+    fn web_hello(&mut self, n: u64, token: &str) {
+        let key = hash(token);
+        if !token.is_empty()
+            && let Some(s) = self.webapp.sessions.get(&key)
+            && s.used.elapsed() < self.web_app_idle()
+            && s.since.elapsed() < SESSION
+        {
+            return self.web_app_enter(n, key);
+        }
+        let looks = pick(&self.settings_json()["values"], &["theme", "theme_color"]);
+        let hello = json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"],
+            "settings": {"values": looks}, "web": {"admin": "off"}, "lock": self.web_lock(true)});
+        self.web_tell(n, hello);
+    }
+
+    fn web_failed(&mut self, n: u64) {
+        let a = &mut self.webapp;
+        a.fails = a.fails.saturating_add(1);
+        let wait = 1u64.checked_shl(a.fails - 1).map_or(MOST_WAIT, |s| s.min(MOST_WAIT));
+        a.not_before = Some(Instant::now() + Duration::from_secs(wait));
+        self.app_log(Level::Warn, &tr("Web app: a wrong password or code"));
+        self.web_error(n, "wrong");
+    }
+
+    /// Off this thread: a try takes a while on purpose.
+    fn web_password(&mut self, n: u64, text: &str) {
+        if self.webapp.trying || self.web_wait() > 0 {
+            return self.web_error(n, "wait");
+        }
+        let Some(secret) = Secret::of("password", text).filter(|_| text.len() <= 1024) else {
+            return self.web_error(n, "bad_input");
+        };
+        if let Some(w) = self.web_mut(n) {
+            w.code = None;
+        }
+        self.webapp.trying = true;
+        let (dir, tx) = (self.lock_dir(), self.tx.clone());
+        std::thread::spawn(move || {
+            // (`lock::attempt` counts this PC's wrong tries, which can lock its user out and wipe the settings)
+            let r = Vault::load(&dir).map_err(UnlockError::File).and_then(|v| v.open(&secret).map(|k| (v, k)));
+            let _ = tx.send(Msg::Work(Box::new(move |c: &mut Controller| {
+                c.webapp.trying = false;
+                if c.web_app_state() != "on" || !c.is_web(n) {
+                    return;
+                }
+                match r {
+                    // (the lock was changed while it was tried)
+                    Ok((v, _)) if lock_mark(&v) != c.webapp.lock_was => c.web_error(n, "wrong"),
+                    Ok((v, keys)) => c.web_opened(n, &v, keys),
+                    Err(UnlockError::File(_)) => c.web_error(n, "file"),
+                    Err(_) => c.web_failed(n),
+                }
+            })));
+        });
+    }
+
+    fn web_opened(&mut self, n: u64, vault: &Vault, keys: Keys) {
+        let Some(w) = self.web_mut(n) else { return };
+        // (to sign in, the code is always asked where there is one, whatever this PC asks)
+        let asked = if w.session.is_some() { vault.otp_needed(&keys, true) } else { !vault.otp.is_empty() };
+        if asked || vault.otp_needed(&keys, false) {
+            w.code = Some((keys, Instant::now()));
+            let lock = self.web_lock(self.web(n).is_some_and(|w| w.session.is_none()));
+            return self.web_tell(n, json!({"ev": "lock_otp", "lock": lock}));
+        }
+        self.web_allowed(n, vault.may_change(&keys));
+    }
+
+    fn web_code(&mut self, n: u64, text: &str) {
+        if self.web_wait() > 0 {
+            return self.web_error(n, "wait");
+        }
+        let Some((keys, since)) = self.web_mut(n).and_then(|w| w.code.take()) else { return };
+        let Ok(mut vault) = Vault::load(&self.lock_dir()) else { return self.web_error(n, "file") };
+        if since.elapsed() > CODE_TIME {
+            return self.web_cancel(n);
+        }
+        let Some(secret) = vault.otp_secret(&keys) else { return self.web_error(n, "otp_missing") };
+        match routedock_core::totp::verify(&secret, text, lock::now(), vault.otp_last) {
+            Some(step) => {
+                // (a code is good once, here and on this PC)
+                vault.otp_last = step;
+                if vault.save(&self.lock_dir()).is_err() {
+                    return self.web_error(n, "file");
+                }
+                self.web_allowed(n, vault.may_change(&keys));
+            }
+            None => {
+                if let Some(w) = self.web_mut(n) {
+                    w.code = Some((keys, since));
+                }
+                self.web_failed(n);
+                let lock = self.web_lock(self.web(n).is_some_and(|w| w.session.is_none()));
+                self.web_tell(n, json!({"ev": "lock_otp", "lock": lock}));
+            }
+        }
+    }
+
+    /// A browser gave up: what waited is not done.
+    fn web_cancel(&mut self, n: u64) {
+        let Some(w) = self.web_mut(n) else { return };
+        w.code = None;
+        let waited = !std::mem::take(&mut w.waiting).is_empty();
+        if w.session.is_none() {
+            self.web_locked(n);
+        } else if waited {
+            self.web_refused(n);
+        }
+    }
+
+    /// The password (and code) was right: it is signed in, or what waited is done.
+    fn web_allowed(&mut self, n: u64, may_change: bool) {
+        (self.webapp.fails, self.webapp.not_before) = (0, None);
+        let now = Instant::now();
+        let grace = may_change.then(|| now + self.web_app_grace());
+        let Some(w) = self.web(n) else { return };
+        if w.session.is_none() {
+            let token = routedock_core::util::random_hex(32);
+            let key = hash(&token);
+            self.webapp.sessions.insert(key.clone(), Session { since: now, used: now, grace, admin: None });
+            self.app_log(Level::Info, &tr("Web app: a browser signed in"));
+            self.web_tell(n, json!({"ev": "web_session", "session": token}));
+            return self.web_app_enter(n, key);
+        }
+        if !may_change {
+            let page = self.web(n).is_some_and(|w| w.waiting.iter().any(|v| v["cmd"] == "lock_settings_open"));
+            let msg = json!({"ev": "lock_confirm", "admin": true, "page": page, "lock": self.web_lock(false)});
+            self.web_tell(n, msg);
+            return self.web_error(n, "admin_needed");
+        }
+        let separate = self.lock.admin_separate;
+        let Some(s) = self.web_session(n) else { return };
+        (s.used, s.grace) = (now, grace);
+        let waited = self.web_mut(n).map(|w| std::mem::take(&mut w.waiting)).unwrap_or_default();
+        if separate
+            && waited.iter().any(|v| v["cmd"] == "lock_settings_open")
+            && let Some(s) = self.web_session(n)
+        {
+            s.admin = Some(now);
+        }
+        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(false)}));
+        for v in &waited {
+            self.web_do(n, v);
+        }
+    }
+
+    /// The settings page of this PC's window: "web_app" {on}, "web_app_instead" (of the dashboard), a new address,
+    /// everybody signed out.
+    pub(super) fn web_app_set(&mut self, n: u64, cmd: &str, v: &Value) {
+        match cmd {
+            "web_app" | "web_app_instead" => {
+                if v["on"] == json!(false) && cmd == "web_app" {
+                    self.glob.insert("web_app".into(), json!("off"));
+                } else if let Err(e) = self.web_app_can(cmd == "web_app_instead") {
+                    self.send_to(n, &json!({"ev": "error", "message": e}));
+                    return self.send_settings();
+                } else {
+                    if cmd == "web_app_instead" {
+                        self.glob.insert("web_ui".into(), json!(false));
+                    }
+                    self.glob.insert("web_app".into(), json!("on"));
+                }
+                self.glob_saved();
+                let on = self.web_app_state() == "on";
+                self.app_log(Level::Setting, &tr(if on { "Web app turned on" } else { "Web app turned off" }));
+            }
+            "web_app_rotate" => {
+                self.glob.insert("web_app_secret".into(), json!(""));
+                self.app_log(Level::Setting, &tr("Web app: a new address was made; the old one no longer works"));
+            }
+            "web_app_sign_out" => self.web_app_sign_out_all(),
+            _ => return,
+        }
+        self.apply_webui();
+        self.send_settings();
+    }
+
+    /// Why it cannot be turned on now.
+    fn web_app_can(&self, instead: bool) -> Result<(), String> {
+        let port = self.web_app_port();
+        if let Some(what) = self.web_app_lacks() {
+            return Err(web_app_needs(what));
+        }
+        if !instead && self.webui.as_ref().is_some_and(|s| s.port == port) {
+            return Err(tr("The web dashboard is using that port"));
+        }
+        self.web_app_port_free(port)
+    }
+
+    pub(super) fn web_app_port_free(&self, port: u16) -> Result<(), String> {
+        let ours = self.webapp.server.as_ref().is_some_and(|s| s.port == port)
+            || self.webui.as_ref().is_some_and(|s| s.port == port);
+        if let Some(card) = self.card_on_port(port) {
+            let msg = tr("The card '{name}' uses port {port}");
+            return Err(msg.replace("{name}", &card).replace("{port}", &port.to_string()));
+        }
+        if !ours && routedock_core::webapp::port_taken(port) {
+            return Err(tr("Another program uses port {port}").replace("{port}", &port.to_string()));
+        }
+        Ok(())
+    }
+
+    /// What this PC's settings page shows of it.
+    pub(super) fn web_app_values(&self) -> Map<String, Value> {
+        let lacks = self.web_app_lacks();
+        let port = self.web_app_port();
+        let busy = self.webapp.server.is_none() && self.webui.as_ref().is_some_and(|s| s.port == port);
+        let note = match (self.web_app_state(), lacks) {
+            ("stopped", None) => {
+                tr("Stopped, as the app lock was turned off or had no password. Turn it on again to use it")
+            }
+            (_, Some(what)) => web_app_needs(what),
+            _ => self.webapp.failed.clone(),
+        };
+        let url = self.webapp.server.as_ref().filter(|_| self.web_app_state() == "on").map(Server::url);
+        let v = json!({
+            "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
+            "web_app_url": url.unwrap_or_default(), "web_app_dashboard": busy,
+            "web_app_sessions": self.webapp.sessions.len(),
+            "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
+        });
+        v.as_object().cloned().unwrap_or_default()
+    }
+}
+
+fn web_app_needs(what: &str) -> String {
+    tr(match what {
+        "lock" => "Turn on the app lock with a password first: it is what a browser signs in with",
+        _ => "Add a password to the app lock first: it is what a browser signs in with",
+    })
+}
+
+/// The built page, beside the program. (native/ui/web/build.py; debug builds: ROUTEDOCK_WEB names another folder)
+fn web_folder() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("ROUTEDOCK_WEB") {
+        return dir.into();
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.parent().map(|d| d.join("web")).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_nobody_named_is_not_sent() {
+        for ev in [
+            "show_text",
+            "show_qr",
+            "save_file",
+            "form",
+            "snippets",
+            "prefabs",
+            "lock",
+            "lock_phrase",
+            "about",
+            "update",
+            "web_acme",
+            "file",
+            "anything new",
+        ] {
+            assert!(shown(&json!({"ev": ev, "text": "x"}), true, true).is_none(), "{ev}");
+        }
+        // (what another window did)
+        assert!(shown(&json!({"ev": "error", "message": "C:\\Users\\me"}), true, false).is_none());
+    }
+
+    #[test]
+    fn settings_only_for_the_admin_and_never_all() {
+        let v = json!({"ev": "settings", "settings": {"app_on": true, "data_dir": "C:\\x", "values": {
+            "theme": 1, "timeout": 60, "web_ui_url": "http://secret", "sub_serve_url": "x", "log_dir": "C:\\x"}}});
+        let plain = shown(&v, false, false).unwrap();
+        assert_eq!(plain["settings"], json!({"app_on": true, "values": {"theme": 1}, "closed": true, "web": SETTINGS}));
+        let admin = shown(&v, true, false).unwrap();
+        assert_eq!(
+            admin["settings"],
+            json!({"app_on": true, "values": {"theme": 1, "timeout": 60}, "closed": false, "web": SETTINGS})
+        );
+    }
+
+    #[test]
+    fn a_program_goes_by_its_name_alone() {
+        let v = json!({"ev": "connections", "list": [{"process": "C:\\Users\\me\\a.exe"}, {"process": "/home/me/b"}]});
+        let list = shown(&v, false, false).unwrap()["list"].clone();
+        assert_eq!(list, json!([{"process": "a.exe"}, {"process": "b"}]));
+    }
+
+    #[test]
+    fn the_pc_block_is_found_wherever_it_is_named() {
+        assert!(names_pc(&json!({"cmd": "connect", "from": "pc", "to": "a"})));
+        assert!(names_pc(&json!({"cmd": "delete", "keys": ["a", "pc"]})));
+        assert!(!names_pc(&json!({"cmd": "delete", "keys": ["pcx"]})));
+    }
+
+    #[test]
+    fn nothing_is_both_free_and_a_change() {
+        assert!(FREE.iter().all(|c| !CHANGES.contains(c)));
+        for c in [
+            "edit_open",
+            "edit_save",
+            "edit_action",
+            "ctl",
+            "copy_client",
+            "quit",
+            "restart",
+            "routines_save",
+            "file_open",
+            "update_install",
+            "web_app",
+            "web_ui_rotate",
+            "bypass_enable",
+            "startup",
+            "open_window",
+        ] {
+            assert!(!FREE.contains(&c) && !CHANGES.contains(&c), "{c}");
+        }
+    }
+}

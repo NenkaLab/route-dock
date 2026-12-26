@@ -479,6 +479,16 @@ pub struct Policy {
     /// the way the tray's panel offers first (a slot's id; "" or a slot gone: the first in the list)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tray_slot: String,
+    /// with the admin lock on: the settings page locks again after this many minutes unused (0 = only with the rest)
+    // (left out while it is the default: as with `otp`)
+    #[serde(skip_serializing_if = "is_settings_default")]
+    pub settings_minutes: u32,
+}
+
+pub const SETTINGS_MINUTES: u32 = 5;
+
+fn is_settings_default(n: &u32) -> bool {
+    *n == SETTINGS_MINUTES
 }
 
 impl Default for Policy {
@@ -492,6 +502,7 @@ impl Default for Policy {
             autostart: "prompt".into(),
             otp: String::new(),
             tray_slot: String::new(),
+            settings_minutes: SETTINGS_MINUTES,
         }
     }
 }
@@ -504,6 +515,7 @@ impl Policy {
     pub fn clean(mut self) -> Policy {
         self.idle_minutes = self.idle_minutes.min(24 * 60);
         self.grace_minutes = self.grace_minutes.min(60);
+        self.settings_minutes = self.settings_minutes.min(24 * 60);
         if self.wipe_after != 0 {
             self.wipe_after = self.wipe_after.clamp(3, 100);
         }

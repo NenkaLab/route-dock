@@ -18,6 +18,7 @@ use gpui::{
 };
 use routedock_core::i18n::tr;
 use serde_json::{Value, json};
+use web_time::Instant;
 
 use super::{MAX_CONTENT, content_width};
 use crate::{
@@ -77,7 +78,12 @@ pub struct SettingsPage {
     about: About,
     /// the how-to or a licence is read, in the settings' place
     reading: Option<about::Reading>,
+    /// with the admin lock on: the core was told then that the page is used
+    used: Option<Instant>,
 }
+
+/// the core hears at most this often that the page is used
+const USED: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl SettingsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -99,6 +105,7 @@ impl SettingsPage {
             panes: panes::Panes::new(cx),
             about: About::default(),
             reading: None,
+            used: None,
         }
     }
 
@@ -110,11 +117,68 @@ impl SettingsPage {
 
     /// The core's settings (its "hello" and "settings").
     pub fn core_settings(&mut self, v: &Value, cx: &mut Context<Self>) {
+        if v["closed"] == json!(true) && !self.settings.closed() {
+            self.put_away(cx);
+        } else if self.settings.closed() && v["closed"] != json!(true) {
+            // (the button that opened it is gone: the keys go to the page)
+            self.panes.take_keys();
+        }
         self.settings.read(v);
         self.refill(cx);
         self.vm_news(cx);
         self.found(cx);
         self.edited(cx);
+    }
+
+    /// The page locks: what was typed, opened or asked on it goes.
+    fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.settings.revert();
+        self.fields.clear();
+        (self.own_colour, self.picking, self.reading) = (false, None, None);
+        self.find.field.update(cx, |f, cx| f.set_text("", cx));
+        self.answer(false, None, cx);
+        self.lock.update(cx, |l, cx| l.put_away(cx));
+    }
+
+    /// The page is used: it stays open for that much longer.
+    fn touch(&mut self, cx: &mut Context<Self>) {
+        let locks = self.settings.is_web() || self.lock.read(cx).admin_separate();
+        if locks && !self.settings.closed() && self.used.is_none_or(|t| t.elapsed() >= USED) {
+            self.used = Some(Instant::now());
+            self.send(json!({"cmd": "lock_settings_used"}));
+        }
+    }
+
+    /// The page while only the admin may see it.
+    fn closed_page(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let c = *Theme::colors(cx);
+        div().size_full().flex().flex_col().items_center().justify_center().gap(px(16.)).p(px(24.)).children([
+            crate::ui::badge("lock", 72., &c).into_any_element(),
+            div()
+                .id("settings-closed")
+                .role(Role::Heading)
+                .aria_level(1)
+                .aria_label(tr("The settings are locked"))
+                .type_style(typescale::HEADLINE_SMALL)
+                .text_center()
+                .child(tr("The settings are locked"))
+                .into_any_element(),
+            div()
+                .type_style(typescale::BODY_MEDIUM)
+                .text_color(c.on_surface_variant)
+                .text_center()
+                .child(tr("Only the admin can see and change them"))
+                .into_any_element(),
+            div()
+                .debug_selector(|| "settings-open".into())
+                .child(Button::new("settings-open", tr("Unlock")).style(ButtonStyle::Filled).icon("key").on_click(
+                    cx.listener(|this, _, _, _| {
+                        this.used = None;
+                        this.send(json!({"cmd": "lock_settings_open"}));
+                    }),
+                ))
+                .into_any_element(),
+        ])
     }
 
     /// The core's "about" (also in its "hello").
@@ -561,7 +625,7 @@ impl SettingsPage {
             tab => {
                 let sections = self.settings.sections(tab);
                 let mut groups: Vec<_> = sections.into_iter().map(|s| self.group(s, window, cx)).collect();
-                if tab == Tab::Display {
+                if tab == Tab::Display && !self.settings.is_web() {
                     groups.extend(self.window_group(window, cx));
                 }
                 groups
@@ -630,12 +694,25 @@ impl Render for SettingsPage {
                     .into_any_element(),
             ]);
         }
+        if self.settings.closed() {
+            return self.closed_page(cx);
+        }
+        let used = cx.weak_entity();
+        let touch = move |cx: &mut gpui::App| {
+            let _ = used.update(cx, |p, cx| p.touch(cx));
+        };
+        let (pressed, typed, scrolled) = (touch.clone(), touch.clone(), touch);
+        let touched = move |page: gpui::Div| {
+            page.capture_any_mouse_down(move |_, _, cx| pressed(cx))
+                .capture_key_down(move |_, _, cx| typed(cx))
+                .on_scroll(move |_, _, cx| scrolled(cx))
+        };
         if let Some(page) = self.reading_page(width, window, cx) {
-            return self.ways_back(div().size_full().child(page), cx);
+            return touched(self.ways_back(div().size_full().child(page), cx));
         }
 
         let page = self.panes(window, cx);
-        self.ways_back(page, cx)
+        touched(self.ways_back(page, cx))
             .when_some(self.bar, |d, shown| d.child(self.bar(shown, width < 480., cx)))
             .children(self.picking.as_ref().map(|(p, _)| p.clone()))
     }
@@ -678,6 +755,44 @@ mod tests {
             p.revert(cx);
             assert_eq!(p.fields["timeout"].0.read(cx).text(), "300");
             assert_eq!(p.bar, Some(false));
+        });
+    }
+
+    #[gpui::test]
+    fn locked_it_shows_nothing_and_forgets_what_was_typed(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let to = sent.clone();
+        page.update_in(cx, |p, window, cx| {
+            p.core = Some(std::rc::Rc::new(move |v| to.borrow_mut().push(v)));
+            let row = p.settings.row(Tab::Proxy, "allowed_domains").unwrap();
+            let field = p.field(&row, cx);
+            window.focus(&field.focus_handle(cx), cx);
+        });
+        cx.simulate_input("a.com");
+        page.update(cx, |p, cx| {
+            assert!(p.settings.changed());
+            p.core_settings(&json!({"closed": true, "values": {"theme": 0}}), cx);
+            assert!(!p.settings.changed() && p.fields.is_empty());
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-list").is_none());
+        let button = cx.debug_bounds("settings-open").expect("its button").center();
+        cx.simulate_click(button, Default::default());
+        assert_eq!(*sent.borrow(), [json!({"cmd": "lock_settings_open"})]);
+    }
+
+    #[gpui::test]
+    fn a_browser_has_only_what_can_be_set_there(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        page.update(cx, |p, cx| {
+            let core = json!({"closed": false, "web": ["timeout", "log_mask"],
+                "values": {"timeout": 300, "log_mask": true, "theme": 0}});
+            p.core_settings(&core, cx);
+            assert_eq!(p.settings.tabs(), [Tab::Proxy, Tab::Logs]);
+            let keys = |t| p.settings.sections(t).into_iter().flat_map(|s| s.rows).map(|r| r.key).collect::<Vec<_>>();
+            assert_eq!((keys(Tab::Proxy), keys(Tab::Logs)), (vec!["timeout"], vec!["log_mask"]));
+            assert!(p.settings.all().iter().all(|h| ["timeout", "log_mask"].contains(&h.key.as_str())));
         });
     }
 

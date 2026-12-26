@@ -137,6 +137,11 @@ pub enum Do {
     SignOutAll,
     GetCert,
     ReadCert,
+    /// the web app that stopped by itself: its page goes too
+    WebAppOff,
+    /// the web app on, and the dashboard, which has its port, off
+    WebAppInstead,
+    WebAppSignOut,
 }
 
 impl Do {
@@ -151,7 +156,9 @@ impl Do {
             Do::AllowFirewall => "Allow",
             Do::CheckUpdate => "Check now",
             Do::ShowUpdate => "Details",
-            Do::SignOutAll => "Sign out",
+            Do::SignOutAll | Do::WebAppSignOut => "Sign out",
+            Do::WebAppOff => "Turn off",
+            Do::WebAppInstead => "Turn off the dashboard",
             Do::GetCert => "Get certificate now",
             Do::ReadCert => "Read certificate",
         }
@@ -164,7 +171,8 @@ impl Do {
             Do::Restore => "history",
             Do::Restart | Do::CheckUpdate => "sync",
             Do::ShowUpdate => "info",
-            Do::SignOutAll => "logout",
+            Do::SignOutAll | Do::WebAppSignOut => "logout",
+            Do::WebAppOff | Do::WebAppInstead => "power_settings_new",
             Do::GetCert | Do::AllowFirewall => "shield",
             Do::ReadCert => "description",
         }
@@ -442,7 +450,37 @@ impl Settings {
         Kind::Font([builtin].into_iter().chain(gone).chain(found.iter().cloned()).collect())
     }
 
+    /// The core keeps the page locked: only the admin opens it.
+    pub fn closed(&self) -> bool {
+        self.core["closed"] == json!(true)
+    }
+
+    /// In a browser: what can be set from there.
+    fn web(&self) -> Option<Vec<&str>> {
+        Some(self.core["web"].as_array()?.iter().filter_map(Value::as_str).collect())
+    }
+
+    pub fn is_web(&self) -> bool {
+        self.core["web"].is_array()
+    }
+
+    /// The categories there is something in.
+    pub fn tabs(&self) -> Vec<Tab> {
+        Tab::ALL.into_iter().filter(|t| !self.is_web() || !self.sections(*t).is_empty()).collect()
+    }
+
     pub fn sections(&self, tab: Tab) -> Vec<Section> {
+        let mut all = self.every_section(tab);
+        if let Some(keys) = self.web() {
+            for s in &mut all {
+                s.rows.retain(|r| keys.contains(&r.key));
+            }
+            all.retain(|s| !s.rows.is_empty());
+        }
+        all
+    }
+
+    fn every_section(&self, tab: Tab) -> Vec<Section> {
         let row = |key, label: &str, desc: &str, kind| Row {
             key,
             label: tr(label),

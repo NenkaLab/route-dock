@@ -4,7 +4,9 @@
 //! painted again on the box, soft (blocks as blurred boxes, links as wide faint lines), and dimmed. So is a link of the
 //! group's own from where it has left the box (`Board::link_behind`).
 
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{collections::HashMap, rc::Rc};
+
+use web_time::Instant;
 
 use gpui::{
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Hsla, PathBuilder, Pixels, TransformationMatrix, Window, point,

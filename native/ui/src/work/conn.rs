@@ -2,7 +2,9 @@
 //! `conn_test`: ev "conn_sites", "conn_start", "conn_result", "conn_done"), their order, and each one's bar in the
 //! waterfall (when it was asked, and how long each step took).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use routedock_core::i18n::tr;
 use serde_json::Value;

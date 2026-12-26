@@ -8,8 +8,17 @@ use routedock_core::setfile::{self, Content, Error, Meta, Named, Payload};
 use std::io::Read;
 
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
-/// somebody else could name any), and who is signed in to this PC's dashboard.
-const KEPT: [&str; 3] = ["singbox_path", "hysteria_path", "web_ui_sessions"];
+/// somebody else could name any), who is signed in to this PC's dashboard, and whether this PC can be reached by the web
+/// app.
+const KEPT: [&str; 7] = [
+    "singbox_path",
+    "hysteria_path",
+    "web_ui_sessions",
+    "web_app",
+    "web_app_secret",
+    "web_app_port",
+    "web_app_port_own",
+];
 
 /// how many names a line of the preview lists
 const NAMES: usize = 5;

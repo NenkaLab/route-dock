@@ -8,6 +8,9 @@ use super::state::{kind_icon, kind_title};
 
 pub const WORDS: [u32; 3] = [12, 18, 24];
 const IDLE: [u32; 5] = [0, 5, 10, 15, 30];
+const SETTINGS: [u32; 6] = [0, 1, 5, 15, 30, 60];
+/// a length of one's own, in minutes
+pub const OWN: std::ops::RangeInclusive<u32> = 1..=1440;
 const GRACE: [u32; 5] = [0, 1, 5, 15, 30];
 const WIPE: [u32; 4] = [0, 5, 10, 20];
 /// the lengths of a pause (minutes): those chosen add up
@@ -40,6 +43,8 @@ pub struct Choice {
     pub items: Vec<String>,
     values: Vec<Value>,
     pub now: usize,
+    /// the last item asks for minutes of one's own
+    pub own: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +55,10 @@ pub struct Manage {
 
 fn minutes(n: u32) -> String {
     if n == 1 { tr("1 minute") } else { tr("{n} minutes").replace("{n}", &n.to_string()) }
+}
+
+pub fn own_range() -> String {
+    format!("{} – {}", OWN.start(), minutes(*OWN.end()))
 }
 
 pub fn words(n: u32) -> String {
@@ -150,6 +159,7 @@ impl Manage {
             items: list.iter().map(|n| name(*n)).collect(),
             values: list.iter().map(|n| json!(n)).collect(),
             now: list.iter().position(|n| p[key] == json!(n)).unwrap_or(or),
+            own: false,
         };
         let texts = |key, label: &str, desc: &str, items: Vec<(String, String)>| Choice {
             key,
@@ -158,6 +168,7 @@ impl Manage {
             now: items.iter().position(|i| p[key].as_str() == Some(&i.0)).unwrap_or(0),
             values: items.iter().map(|i| json!(i.0)).collect(),
             items: items.into_iter().map(|i| i.1).collect(),
+            own: false,
         };
         let idle = if self.core["idle_known"] == json!(false) {
             "After this long without using RouteDock's window"
@@ -168,9 +179,7 @@ impl Manage {
         let mut tray = vec![(String::new(), tr("The first in the list"))];
         tray.extend(self.slots.iter().filter(typed).map(|s| (s.id.clone(), s.title.clone())));
         vec![
-            numbers("idle_minutes", "Lock when idle", idle, &IDLE, 2, &|n| {
-                if n == 0 { tr("Never") } else { minutes(n) }
-            }),
+            self.length("idle_minutes", "Lock when idle", idle, &IDLE, 10, "Never"),
             numbers(
                 "grace_minutes",
                 "Confirm changes again after",
@@ -202,6 +211,41 @@ impl Manage {
         ]
     }
 
+    /// How long the settings stay open, with the admin lock on.
+    pub fn settings_choice(&self) -> Choice {
+        self.length(
+            "settings_minutes",
+            "Lock the settings again",
+            "After this long without using the settings page",
+            &SETTINGS,
+            lock::SETTINGS_MINUTES,
+            "When RouteDock locks",
+        )
+    }
+
+    /// Minutes to choose from (0: `none`), the one there is among them, or one's own. `or`: while the core tells none.
+    fn length(&self, key: &'static str, label: &str, desc: &str, list: &[u32], or: u32, none: &str) -> Choice {
+        let now = self.minutes_now(key).unwrap_or(or);
+        let mut list = list.to_vec();
+        if let Err(at) = list.binary_search(&now) {
+            list.insert(at, now);
+        }
+        let name = |n: &u32| if *n == 0 { tr(none) } else { minutes(*n) };
+        Choice {
+            key,
+            label: tr(label),
+            desc: tr(desc),
+            items: list.iter().map(name).chain([tr("Custom")]).collect(),
+            now: list.iter().position(|n| *n == now).unwrap_or(0),
+            values: list.into_iter().map(|n| json!(n)).collect(),
+            own: true,
+        }
+    }
+
+    pub fn minutes_now(&self, key: &str) -> Option<u32> {
+        self.core["policy"][key].as_u64().and_then(|n| u32::try_from(n).ok())
+    }
+
     /// When the two-step code is asked for.
     pub fn otp_choice(&self) -> Choice {
         Choice {
@@ -211,6 +255,7 @@ impl Manage {
             items: otp_times(),
             values: vec![json!("unlock"), json!("change")],
             now: usize::from(self.otp() == "change"),
+            own: false,
         }
     }
 }

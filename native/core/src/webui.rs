@@ -11,6 +11,7 @@
 //! sent there; only clients that cannot get plain HTTP.
 
 use crate::dashcert::{self, Pem};
+use crate::util::sha256_hex;
 use bytes::{Buf, Bytes};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -94,11 +95,6 @@ pub struct Shared {
 
 fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-fn sha256_hex(b: &[u8]) -> String {
-    use sha2::Digest;
-    crate::util::hex(&sha2::Sha256::digest(b))
 }
 
 impl Shared {
