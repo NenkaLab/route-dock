@@ -75,7 +75,7 @@ impl Settings {
         let mut switch = row(
             "web_app",
             "Web app",
-            "RouteDock's window in a browser on this PC. You sign in with the app lock's password",
+            "RouteDock's window in a browser. You sign in with the app lock's password",
             Kind::Now(on),
         );
         switch.enabled = on || self.core["values"]["web_app_can"] == json!(true);
@@ -106,6 +106,22 @@ impl Settings {
         if !url.is_empty() {
             let what = Kind::Address(Address::WebApp);
             out.push(Row { desc: url, ..row("web_app_url", "Web app address", "", what) });
+        }
+        let mut remote = row(
+            "web_app_remote",
+            "Other devices",
+            "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended",
+            Kind::Switch,
+        );
+        let shut = told("web_app_shut");
+        if on && !shut.is_empty() && self.value("web_app_remote") == &json!(true) {
+            remote.desc += &format!("\n{shut}");
+        }
+        out.push(remote);
+        let url = told("web_app_url_far");
+        if !url.is_empty() {
+            let what = Kind::Address(Address::WebApp);
+            out.push(Row { desc: url, ..row("web_app_url_far", "Web app address for other devices", "", what) });
         }
         out.push(row(
             "web_app_port_own",
@@ -211,6 +227,10 @@ impl Settings {
         }
 
         out.push(section("Web app", self.web_app()));
+        // (one certificate for both)
+        if on("web_app_remote") && !on("web_ui") {
+            out.push(section("HTTPS", self.https()));
+        }
         let mut sub = vec![row(
             "sub_serve",
             "Subscription for other devices",
@@ -235,7 +255,7 @@ impl Settings {
         let mut rows = vec![row(
             "web_ui_tls",
             "HTTPS",
-            "Encrypts the dashboard. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. With HTTPS on, browsers that can use it are sent there; HTTP/3 is used with a certificate browsers trust",
+            "Encrypts the dashboard and the web app. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. With HTTPS on, browsers that can use it are sent there; HTTP/3 is used with a certificate browsers trust",
             Kind::Choice(["Off", "Self-signed", "Certificate files", "Let's Encrypt"].map(tr).to_vec()),
         )];
         let tls = self.value("web_ui_tls").as_u64().unwrap_or(0);
@@ -371,6 +391,27 @@ mod tests {
         s.set("web_ui", json!(false));
         assert!(!has(&s, "web_ui_tls") && !has(&s, "web_ui_login") && has(&s, "sub_serve"));
         assert!(Settings::default().sections(Tab::Remote).is_empty());
+    }
+
+    #[test]
+    fn the_web_app_for_others_brings_the_certificate() {
+        let mut s = from_core();
+        s.set("web_ui", json!(false));
+        assert!(!has(&s, "web_ui_tls"));
+        s.set("web_app_remote", json!(true));
+        assert!(has(&s, "web_ui_tls") && !has(&s, "web_app_url_far"));
+        s.set("web_ui", json!(true));
+        let rows = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows);
+        assert_eq!(rows.filter(|r| r.key == "web_ui_tls").count(), 1);
+        let mut told = core();
+        for (k, v) in [("web_app", "on"), ("web_app_shut", "no certificate"), ("web_app_url_far", "https://a/")] {
+            told["values"][k] = json!(v);
+        }
+        told["values"]["web_app_remote"] = json!(true);
+        s.read(&told);
+        s.revert();
+        assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
+        assert_eq!(s.row(Tab::Remote, "web_app_url_far").unwrap().desc, "https://a/");
     }
 
     #[test]

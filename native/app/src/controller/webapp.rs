@@ -4,13 +4,16 @@
 //! `web_app_command`, and what neither names is left out.
 
 use super::*;
+use routedock_core::dashcert::{self, CertInfo, Pem};
 use routedock_core::lock::{self, Keys, Kind, Secret, UnlockError, Vault};
 use routedock_core::webapp::{Event, Peer, Server};
+use std::net::IpAddr;
 
 /// the dashboard's port too: one of them at a time, unless this one is given its own
 pub(super) const PORT: u16 = 8892;
-/// browsers that have not signed in
-const STRANGERS: usize = 8;
+/// browsers that have not signed in: all of them, and at one address
+const STRANGERS: usize = 32;
+const STRANGERS_OF_ONE: usize = 8;
 const STRANGER_TIME: Duration = Duration::from_secs(10 * 60);
 /// a session ends then even if it is used, and after this long unused if the app lock says nothing
 const SESSION: Duration = Duration::from_secs(12 * 3600);
@@ -18,6 +21,9 @@ const IDLE_MINUTES: u32 = 30;
 /// a right password waits this long for its code
 const CODE_TIME: Duration = Duration::from_secs(120);
 const MOST_WAIT: u64 = 60;
+/// addresses whose wrong tries are remembered, and for how long
+const TRIERS: usize = 1000;
+const TRIER_TIME: Duration = Duration::from_secs(3600);
 /// changes that wait for one confirmation
 const WAITING: usize = 32;
 
@@ -216,14 +222,24 @@ pub(super) struct WebApp {
     sessions: HashMap<String, Session>,
     /// a password is being tried (it takes a while and much memory: one at a time)
     trying: bool,
-    fails: u32,
-    not_before: Option<Instant>,
+    /// wrong tries by address: how many in a row, and when the next may be
+    fails: HashMap<IpAddr, (u32, Instant)>,
     /// what the lock was when the sessions began: another password or code ends them
     lock_was: String,
     /// why the port could not be opened
     failed: String,
+    /// the certificate other devices get, as it is and what it says
+    pem: Option<Pem>,
+    cert: Option<CertInfo>,
+    /// why other devices are not let in, though the settings say so
+    shut: String,
     /// what the settings page was last told: (can be on, state, how many signed in)
     told: (bool, String, usize),
+}
+
+pub(super) fn port_in(glob: &Map<String, Value>) -> u16 {
+    let own = glob["web_app_port_own"] == json!(true);
+    glob["web_app_port"].as_u64().filter(|_| own).map_or(PORT, |p| p as u16)
 }
 
 fn hash(token: &str) -> String {
@@ -335,8 +351,7 @@ impl Controller {
     }
 
     pub(super) fn web_app_port(&self) -> u16 {
-        let own = self.glob["web_app_port_own"] == json!(true);
-        self.glob["web_app_port"].as_u64().filter(|_| own).map_or(PORT, |p| p as u16)
+        port_in(&self.glob)
     }
 
     /// The web app has `port`, or will when the settings open. (Its notice needs it too.)
@@ -375,7 +390,8 @@ impl Controller {
             self.glob_saved();
         }
         let secret = self.glob["web_app_secret"].as_str().unwrap_or("").to_string();
-        let same = |s: &Server| s.port == port && s.secret() == secret;
+        let pem = self.web_app_cert();
+        let same = |s: &Server| s.port == port && s.secret() == secret && s.open_to_others() == pem.is_some();
         if !self.webapp.server.as_ref().is_some_and(same) {
             self.web_app_sign_out_all();
             self.webapp.server = None;
@@ -387,10 +403,12 @@ impl Controller {
                     Event::Closed(n) => Msg::ClientGone(n),
                 });
             });
-            match Server::start(port, &secret, &web_folder(), on) {
+            match Server::start(port, &secret, &web_folder(), pem.as_ref(), on) {
                 Ok(s) => {
-                    let url = self.address_for_log(&s.url(), "web_app_secret");
                     self.webapp.server = Some(s);
+                    let far = Some(self.web_app_url_far()).filter(|u| !u.is_empty());
+                    let url = far.unwrap_or_else(|| self.web_app_url());
+                    let url = self.address_for_log(&url, "web_app_secret");
                     self.app_log(Level::Setting, &tr("Web app: {url}").replace("{url}", &url));
                 }
                 Err(e) => {
@@ -400,8 +418,64 @@ impl Controller {
                     self.app_log(Level::Warn, &msg);
                 }
             }
+        } else if let (Some(s), Some(p)) = (&self.webapp.server, pem.as_ref().filter(|_| pem != self.webapp.pem)) {
+            match s.set_cert(p) {
+                Ok(()) => self.app_log(Level::Setting, &tr("Web app: a new certificate is in use")),
+                Err(e) => self.app_log(Level::Warn, &format!("{}: {e}", tr("Web app"))),
+            }
         }
+        self.webapp.pem = pem;
         self.web_app_look();
+    }
+
+    /// The certificate for other devices, the dashboard's too (None: this PC only). When it cannot be read they are
+    /// shut out: a self-signed one in its place would teach to click through the warning that tells of an attack.
+    fn web_app_cert(&mut self) -> Option<Pem> {
+        let before = std::mem::take(&mut self.webapp.shut);
+        self.webapp.cert = None;
+        if self.glob["web_app_remote"] != json!(true) {
+            return None;
+        }
+        let read = match dashcert::load(&self.glob, &self.certs()) {
+            Ok(None) => Err(tr("choose a certificate under HTTPS")),
+            Ok(Some(p)) => {
+                let alpn: &[&[u8]] = &[b"http/1.1"];
+                dashcert::server_config(&p, alpn, false).and_then(|_| dashcert::info_pem(&p.cert)).map(|i| (p, i))
+            }
+            Err(e) => Err(e),
+        };
+        match read {
+            Ok((p, info)) => {
+                self.webapp.cert = Some(info);
+                Some(p)
+            }
+            Err(e) => {
+                self.webapp.shut = format!("{}: {e}", tr("Other devices cannot connect"));
+                if self.webapp.shut != before {
+                    let msg = format!("{}: {}", tr("Web app"), self.webapp.shut);
+                    self.app_log(Level::Warn, &msg);
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn web_app_cert_info(&self) -> Option<&CertInfo> {
+        self.webapp.cert.as_ref()
+    }
+
+    fn web_app_url(&self) -> String {
+        self.webapp.server.as_ref().map(Server::url).unwrap_or_default()
+    }
+
+    /// The address for other devices: one the certificate is for.
+    fn web_app_url_far(&self) -> String {
+        let (Some(s), Some(cert)) = (self.webapp.server.as_ref().filter(|s| s.open_to_others()), &self.webapp.cert)
+        else {
+            return String::new();
+        };
+        let host = far_host(&cert.names, &routedock_core::wg::local_lan_ip());
+        format!("https://{}/{}/", routedock_core::net::host_port(&host, s.port.into()), s.secret())
     }
 
     /// Whether anybody may still sign in, and whether those who did still may. Asked each second and whenever the lock
@@ -525,8 +599,15 @@ impl Controller {
     }
 
     fn web_app_open(&mut self, n: u64, peer: Peer) {
-        let strangers = self.clients.values().filter(|c| matches!(&c.line, Line::Web(w) if w.session.is_none()));
-        if strangers.count() >= STRANGERS || self.web_app_state() != "on" {
+        let strangers = self.clients.values().filter_map(|c| match &c.line {
+            Line::Web(w) if w.session.is_none() => Some(w.peer.from),
+            _ => None,
+        });
+        let all: Vec<IpAddr> = strangers.collect();
+        let here = all.iter().filter(|a| **a == peer.from).count();
+        // (this PC is not kept out by the others)
+        let full = all.len() >= STRANGERS && !peer.from.is_loopback();
+        if here >= STRANGERS_OF_ONE || full || self.web_app_state() != "on" {
             return;
         }
         let web = WebClient {
@@ -538,28 +619,30 @@ impl Controller {
             waiting: vec![],
             code: None,
         };
-        self.clients.insert(n, Client { line: Line::Web(web), ready: false, panel: false, ask: false });
+        self.clients.insert(n, Client { line: Line::Web(Box::new(web)), ready: false, panel: false, ask: false });
     }
 
     /// The lock as this browser is told: its own, and the one way it can be opened from here.
-    fn web_lock(&self, locked: bool) -> Value {
-        json!({"enabled": true, "locked": locked, "wait": self.web_wait(),
+    fn web_lock(&self, n: u64, locked: bool) -> Value {
+        json!({"enabled": true, "locked": locked, "wait": self.web_wait(n),
             "slots": [{"id": "password", "kind": "password", "label": ""}]})
     }
 
-    fn web_wait(&self) -> u64 {
-        let left = self.webapp.not_before.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
+    fn web_wait(&self, n: u64) -> u64 {
+        let until = self.web(n).and_then(|w| self.webapp.fails.get(&w.peer.from)).map(|(_, t)| *t);
+        let left = until.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
         left.as_secs() + u64::from(left.subsec_nanos() > 0)
     }
 
     fn web_locked(&self, n: u64) {
-        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(true)}));
+        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(n, true)}));
     }
 
     fn web_error(&self, n: u64, code: &str) {
         let locked = self.web(n).is_some_and(|w| w.session.is_none());
-        let wait = self.web_wait();
-        let msg = json!({"ev": "lock_error", "code": code, "wait": wait, "left": null, "lock": self.web_lock(locked)});
+        let wait = self.web_wait(n);
+        let msg =
+            json!({"ev": "lock_error", "code": code, "wait": wait, "left": null, "lock": self.web_lock(n, locked)});
         self.web_tell(n, msg);
     }
 
@@ -602,7 +685,7 @@ impl Controller {
         let Some(w) = self.web(n) else { return };
         let Some(mut hello) = shown(&hello, admin, false) else { return };
         hello["web"] = json!({"admin": self.web_admin(n)});
-        hello["lock"] = self.web_lock(false);
+        hello["lock"] = self.web_lock(n, false);
         let _ = w.peer.send(&hello);
     }
 
@@ -712,7 +795,7 @@ impl Controller {
             }
             let admin = self.lock.admin_separate;
             let page = cmd == "lock_settings_open";
-            let msg = json!({"ev": "lock_confirm", "admin": admin, "page": page, "lock": self.web_lock(false)});
+            let msg = json!({"ev": "lock_confirm", "admin": admin, "page": page, "lock": self.web_lock(n, false)});
             self.web_tell(n, msg);
             return;
         }
@@ -776,22 +859,21 @@ impl Controller {
         }
         let looks = pick(&self.settings_json()["values"], &["theme", "theme_color"]);
         let hello = json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"],
-            "settings": {"values": looks}, "web": {"admin": "off"}, "lock": self.web_lock(true)});
+            "settings": {"values": looks}, "web": {"admin": "off"}, "lock": self.web_lock(n, true)});
         self.web_tell(n, hello);
     }
 
     fn web_failed(&mut self, n: u64) {
-        let a = &mut self.webapp;
-        a.fails = a.fails.saturating_add(1);
-        let wait = 1u64.checked_shl(a.fails - 1).map_or(MOST_WAIT, |s| s.min(MOST_WAIT));
-        a.not_before = Some(Instant::now() + Duration::from_secs(wait));
-        self.app_log(Level::Warn, &tr("Web app: a wrong password or code"));
+        let Some(from) = self.web(n).map(|w| w.peer.from) else { return };
+        failed(&mut self.webapp.fails, from, Instant::now());
+        let msg = tr("Web app: a wrong password or code ({address})").replace("{address}", &from.to_string());
+        self.app_log(Level::Warn, &msg);
         self.web_error(n, "wrong");
     }
 
     /// Off this thread: a try takes a while on purpose.
     fn web_password(&mut self, n: u64, text: &str) {
-        if self.webapp.trying || self.web_wait() > 0 {
+        if self.webapp.trying || self.web_wait(n) > 0 {
             return self.web_error(n, "wait");
         }
         let Some(secret) = Secret::of("password", text).filter(|_| text.len() <= 1024) else {
@@ -827,14 +909,14 @@ impl Controller {
         let asked = if w.session.is_some() { vault.otp_needed(&keys, true) } else { !vault.otp.is_empty() };
         if asked || vault.otp_needed(&keys, false) {
             w.code = Some((keys, Instant::now()));
-            let lock = self.web_lock(self.web(n).is_some_and(|w| w.session.is_none()));
+            let lock = self.web_lock(n, self.web(n).is_some_and(|w| w.session.is_none()));
             return self.web_tell(n, json!({"ev": "lock_otp", "lock": lock}));
         }
         self.web_allowed(n, vault.may_change(&keys));
     }
 
     fn web_code(&mut self, n: u64, text: &str) {
-        if self.web_wait() > 0 {
+        if self.web_wait(n) > 0 {
             return self.web_error(n, "wait");
         }
         let Some((keys, since)) = self.web_mut(n).and_then(|w| w.code.take()) else { return };
@@ -857,7 +939,7 @@ impl Controller {
                     w.code = Some((keys, since));
                 }
                 self.web_failed(n);
-                let lock = self.web_lock(self.web(n).is_some_and(|w| w.session.is_none()));
+                let lock = self.web_lock(n, self.web(n).is_some_and(|w| w.session.is_none()));
                 self.web_tell(n, json!({"ev": "lock_otp", "lock": lock}));
             }
         }
@@ -877,21 +959,22 @@ impl Controller {
 
     /// The password (and code) was right: it is signed in, or what waited is done.
     fn web_allowed(&mut self, n: u64, may_change: bool) {
-        (self.webapp.fails, self.webapp.not_before) = (0, None);
         let now = Instant::now();
         let grace = may_change.then(|| now + self.web_app_grace());
-        let Some(w) = self.web(n) else { return };
-        if w.session.is_none() {
+        let Some((from, stranger)) = self.web(n).map(|w| (w.peer.from, w.session.is_none())) else { return };
+        self.webapp.fails.remove(&from);
+        if stranger {
             let token = routedock_core::util::random_hex(32);
             let key = hash(&token);
             self.webapp.sessions.insert(key.clone(), Session { since: now, used: now, grace, admin: None });
-            self.app_log(Level::Info, &tr("Web app: a browser signed in"));
+            let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &from.to_string());
+            self.app_log(Level::Info, &msg);
             self.web_tell(n, json!({"ev": "web_session", "session": token}));
             return self.web_app_enter(n, key);
         }
         if !may_change {
             let page = self.web(n).is_some_and(|w| w.waiting.iter().any(|v| v["cmd"] == "lock_settings_open"));
-            let msg = json!({"ev": "lock_confirm", "admin": true, "page": page, "lock": self.web_lock(false)});
+            let msg = json!({"ev": "lock_confirm", "admin": true, "page": page, "lock": self.web_lock(n, false)});
             self.web_tell(n, msg);
             return self.web_error(n, "admin_needed");
         }
@@ -905,7 +988,7 @@ impl Controller {
         {
             s.admin = Some(now);
         }
-        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(false)}));
+        self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(n, false)}));
         for v in &waited {
             self.web_do(n, v);
         }
@@ -951,17 +1034,17 @@ impl Controller {
         if !instead && self.webui.as_ref().is_some_and(|s| s.port == port) {
             return Err(tr("The web dashboard is using that port"));
         }
-        self.web_app_port_free(port)
+        self.web_app_port_free(port, self.glob["web_app_remote"] == json!(true))
     }
 
-    pub(super) fn web_app_port_free(&self, port: u16) -> Result<(), String> {
+    pub(super) fn web_app_port_free(&self, port: u16, others: bool) -> Result<(), String> {
         let ours = self.webapp.server.as_ref().is_some_and(|s| s.port == port)
             || self.webui.as_ref().is_some_and(|s| s.port == port);
         if let Some(card) = self.card_on_port(port) {
             let msg = tr("The card '{name}' uses port {port}");
             return Err(msg.replace("{name}", &card).replace("{port}", &port.to_string()));
         }
-        if !ours && routedock_core::webapp::port_taken(port) {
+        if !ours && routedock_core::webapp::port_taken(port, others) {
             return Err(tr("Another program uses port {port}").replace("{port}", &port.to_string()));
         }
         Ok(())
@@ -979,15 +1062,40 @@ impl Controller {
             (_, Some(what)) => web_app_needs(what),
             _ => self.webapp.failed.clone(),
         };
-        let url = self.webapp.server.as_ref().filter(|_| self.web_app_state() == "on").map(Server::url);
+        let on = self.web_app_state() == "on";
+        let (url, far) = if on { (self.web_app_url(), self.web_app_url_far()) } else { Default::default() };
         let v = json!({
             "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
-            "web_app_url": url.unwrap_or_default(), "web_app_dashboard": busy,
+            "web_app_url": url, "web_app_url_far": far, "web_app_dashboard": busy,
+            "web_app_remote": self.glob["web_app_remote"], "web_app_shut": self.webapp.shut,
             "web_app_sessions": self.webapp.sessions.len(),
             "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
         });
         v.as_object().cloned().unwrap_or_default()
     }
+}
+
+/// A wrong try: the next from there waits 1, 2, 4... seconds.
+fn failed(all: &mut HashMap<IpAddr, (u32, Instant)>, from: IpAddr, now: Instant) {
+    all.retain(|_, (_, next)| now.saturating_duration_since(*next) < TRIER_TIME);
+    if all.len() >= TRIERS
+        && !all.contains_key(&from)
+        && let Some(oldest) = all.iter().min_by_key(|(_, (_, next))| *next).map(|(k, _)| *k)
+    {
+        all.remove(&oldest);
+    }
+    let (n, next) = all.entry(from).or_insert((0, now));
+    *n = n.saturating_add(1);
+    *next = now + Duration::from_secs(1u64.checked_shl(*n - 1).map_or(MOST_WAIT, |s| s.min(MOST_WAIT)));
+}
+
+/// What to call this PC from elsewhere, so that the certificate fits.
+fn far_host(names: &[String], lan: &str) -> String {
+    let near = |n: &str| n.eq_ignore_ascii_case("localhost") || n.parse::<IpAddr>().is_ok_and(|a| a.is_loopback());
+    if names.iter().any(|n| n == lan) {
+        return lan.to_string();
+    }
+    names.iter().find(|n| !n.starts_with("*.") && !near(n)).cloned().unwrap_or_else(|| lan.to_string())
 }
 
 fn web_app_needs(what: &str) -> String {
@@ -1083,5 +1191,34 @@ mod tests {
         ] {
             assert!(!FREE.contains(&c) && !CHANGES.contains(&c), "{c}");
         }
+    }
+
+    #[test]
+    fn wrong_tries_hold_up_only_their_own_address() {
+        let (mut all, now) = (HashMap::new(), Instant::now());
+        let ip = |n: u32| IpAddr::from(std::net::Ipv4Addr::from(n));
+        let waits: Vec<u64> = (0..9)
+            .map(|_| {
+                failed(&mut all, ip(1), now);
+                (all[&ip(1)].1 - now).as_secs()
+            })
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        assert!(!all.contains_key(&ip(2)));
+        for n in 2..3000 {
+            failed(&mut all, ip(n), now);
+        }
+        // (the one that waits longest stays)
+        assert!(all.len() <= TRIERS && all.contains_key(&ip(1)));
+        failed(&mut all, ip(2), now + TRIER_TIME * 2);
+        assert_eq!(all.len(), 1);
+    }
+
+    #[test]
+    fn the_address_given_out_fits_the_certificate() {
+        let host = |names: &[&str]| far_host(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), "10.0.0.5");
+        assert_eq!(host(&["localhost", "127.0.0.1", "10.0.0.5", "pc"]), "10.0.0.5");
+        assert_eq!(host(&["*.a.example", "pc.a.example"]), "pc.a.example");
+        assert_eq!(host(&["localhost", "*.a.example"]), "10.0.0.5");
     }
 }

@@ -139,7 +139,7 @@ pub fn global_defaults() -> Map<String, Value> {
         "web_ui_login": false, "web_ui_pass_hash": "", "web_ui_key_hash": "", "web_ui_remember_days": 30, "web_ui_sessions": [],
         // the web app (webapp.rs): off, on, or stopped (the app lock it needs went away: only this PC turns it on again),
         // its secret path, and its port (the dashboard's default too) unless it is given its own
-        "web_app": "off", "web_app_secret": "", "web_app_port_own": false, "web_app_port": 8892,
+        "web_app": "off", "web_app_secret": "", "web_app_port_own": false, "web_app_port": 8892, "web_app_remote": false,
         // the last update check that got an answer, and the newer version it found ("" = none): only its number, the
         // release itself is asked for again
         "check_updates": true, "update_checked": 0, "update_found": "",

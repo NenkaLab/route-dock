@@ -2,18 +2,20 @@
 //! controller (app/src/controller/webapp.rs), which decides what a connection may see and do. This part only serves
 //! files and carries messages.
 //!
-//! It listens on 127.0.0.1 alone: other devices need HTTPS, which it does not speak yet (docs/design/web-app.md).
+//! Other devices come over HTTPS or not at all; plain HTTP is for this PC (docs/design/web-app.md).
 
+use crate::dashcert::{self, Pem};
+use crate::i18n::tr;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http::header::{self, HeaderMap, HeaderValue};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{
@@ -21,8 +23,13 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::Role, protocol::WebSocketConfig},
 };
 
-/// connections at once, signed in or not
-const MOST: usize = 32;
+/// WebSockets at once, signed in or not
+const MOST: usize = 64;
+/// connections of other devices at once, and of one of them (this PC is not kept out by them)
+const OTHERS: usize = 256;
+const OF_ONE: usize = 32;
+/// for the first byte, and for a TLS handshake
+const HANDSHAKE: Duration = Duration::from_secs(10);
 /// a message from a browser that has signed in, and from one that has not
 const MESSAGE_MAX: usize = 1024 * 1024;
 const STRANGER_MAX: usize = 16 * 1024;
@@ -43,6 +50,8 @@ pub type On = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// The way to one browser. Dropped, its connection closes.
 pub struct Peer {
+    /// who counts as one: an address, or an IPv6 network
+    pub from: IpAddr,
     tx: mpsc::Sender<String>,
     known: Arc<AtomicBool>,
 }
@@ -103,8 +112,35 @@ impl Files {
     }
 }
 
+/// The certificate, for connections from now on.
+struct Tls {
+    config: Arc<rustls::ServerConfig>,
+    names: Vec<String>,
+    /// one browsers trust
+    public: bool,
+}
+
+impl Tls {
+    fn new(pem: &Pem) -> Result<Tls, String> {
+        let info = dashcert::info_pem(&pem.cert)?;
+        let config = dashcert::server_config(pem, &[b"http/1.1"], false)?;
+        Ok(Tls { config, names: info.names, public: !info.self_signed })
+    }
+}
+
+/// How a connection came.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// plain HTTP within this PC
+    Here,
+    Tls,
+}
+
 struct Ctx {
     port: u16,
+    /// (None: this PC only)
+    tls: RwLock<Option<Tls>>,
+    others: Mutex<HashMap<IpAddr, usize>>,
     secret: String,
     files: Files,
     /// why nobody can sign in (a title, what to do): the only thing shown while there is one
@@ -121,9 +157,12 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn start(port: u16, secret: &str, dir: &Path, on: On) -> std::io::Result<Server> {
+    /// With `pem` it takes other devices too.
+    pub fn start(port: u16, secret: &str, dir: &Path, pem: Option<&Pem>, on: On) -> std::io::Result<Server> {
         let files = Files::read(dir)?;
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let tls = pem.map(Tls::new).transpose().map_err(std::io::Error::other)?;
+        let ip = if tls.is_some() { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
+        let listener = std::net::TcpListener::bind((ip, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -133,6 +172,8 @@ impl Server {
             .build()?;
         let ctx = Arc::new(Ctx {
             port,
+            tls: RwLock::new(tls),
+            others: Mutex::default(),
             secret: secret.into(),
             files,
             notice: RwLock::default(),
@@ -163,6 +204,18 @@ impl Server {
         format!("http://127.0.0.1:{}/{}/", self.port, self.ctx.secret)
     }
 
+    /// Whether other devices are taken.
+    pub fn open_to_others(&self) -> bool {
+        self.ctx.tls.read().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Another certificate, for connections from now on. (Whether there is one at all is decided at the start.)
+    pub fn set_cert(&self, pem: &Pem) -> Result<(), String> {
+        let new = Tls::new(pem)?;
+        *self.ctx.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
+        Ok(())
+    }
+
     /// Only this is shown from now on (None: the app again). Those connected are the caller's to close.
     pub fn set_notice(&self, notice: Option<(String, String)>) {
         *self.ctx.notice.write().unwrap_or_else(|e| e.into_inner()) = notice;
@@ -179,15 +232,82 @@ impl Drop for Server {
 
 type Answer = http::Response<http_body_util::Full<Bytes>>;
 
+/// Whose connections and wrong passwords are counted together: whoever has one IPv6 address has its whole /64.
+fn one_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(a) if !a.is_loopback() => Ipv6Addr::from(u128::from(a) & !u128::from(u64::MAX)).into(),
+        ip => ip,
+    }
+}
+
+/// A place among the connections of other devices, given back when dropped.
+struct Place(Arc<Ctx>, IpAddr);
+
+impl Place {
+    fn take(ctx: &Arc<Ctx>, from: IpAddr) -> Option<Place> {
+        let mut all = ctx.others.lock().unwrap_or_else(|e| e.into_inner());
+        if all.values().sum::<usize>() >= OTHERS || all.get(&from).is_some_and(|n| *n >= OF_ONE) {
+            return None;
+        }
+        *all.entry(from).or_default() += 1;
+        Some(Place(ctx.clone(), from))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut all = self.0.others.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = all.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.1);
+            }
+        }
+    }
+}
+
 async fn connection(s: tokio::net::TcpStream, peer: SocketAddr, ctx: Arc<Ctx>) {
-    // (it is bound to this PC; should that ever change, plain HTTP still goes no further)
-    if !peer.ip().is_loopback() || !s.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
+    // (by both ends of the connection: what a request says of itself is up to who sends it)
+    let here = peer.ip().to_canonical().is_loopback() && s.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let from = one_of(peer.ip());
+    let _place = if here {
+        None
+    } else {
+        let Some(place) = Place::take(&ctx, from) else { return };
+        Some(place)
+    };
+    let _ = s.set_nodelay(true);
+    let mut first = [0u8; 1];
+    if !matches!(tokio::time::timeout(HANDSHAKE, s.peek(&mut first)).await, Ok(Ok(1))) {
         return;
     }
-    let _ = s.set_nodelay(true);
-    let svc = hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
-        let ctx = ctx.clone();
-        async move { Ok::<_, std::convert::Infallible>(answer(req, &ctx)) }
+    // (a TLS connection starts with a handshake record)
+    if first[0] == 0x16 {
+        let config = ctx.tls.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.config.clone());
+        let Some(config) = config else { return };
+        let accept = tokio_rustls::TlsAcceptor::from(config).accept(s);
+        if let Ok(Ok(s)) = tokio::time::timeout(HANDSHAKE, accept).await {
+            serve(s, move |req| answer(req, Way::Tls, from, &ctx)).await;
+        }
+    } else if here {
+        serve(s, move |req| answer(req, Way::Here, from, &ctx)).await;
+    } else {
+        // (not sent on to https: the secret path would go out in the clear first, each time)
+        serve(s, |_| {
+            let text = tr("Only HTTPS connections are taken. Start the address with https://");
+            plain(403, "text/plain; charset=utf-8", text)
+        })
+        .await;
+    }
+}
+
+async fn serve<I>(s: I, answer: impl Fn(http::Request<hyper::body::Incoming>) -> Answer)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let svc = hyper::service::service_fn(|req| {
+        let r = answer(req);
+        async move { Ok::<_, std::convert::Infallible>(r) }
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .timer(hyper_util::rt::TokioTimer::new())
@@ -231,14 +351,49 @@ fn own_host(h: &HeaderMap, port: u16) -> Option<&str> {
     (matches!(name, "127.0.0.1" | "localhost") && at.parse() == Ok(port)).then_some(host)
 }
 
-fn answer(req: http::Request<hyper::body::Incoming>, ctx: &Arc<Ctx>) -> Answer {
-    let h = req.headers();
-    // (a proxy on this PC brings others in as if they were here)
-    let brought = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
-    let Some(host) = own_host(h, ctx.port).filter(|_| !brought.iter().any(|b| h.contains_key(*b))) else {
-        return plain(403, "text/plain; charset=utf-8", "This address is for this PC only.");
+/// The same over HTTPS: an address, or a name in the certificate. The port may be a router's own.
+fn certified_host<'a>(h: &'a HeaderMap, names: &[String]) -> Option<&'a str> {
+    let host = one(h, header::HOST)?;
+    // (an IPv6 address has colons of its own)
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !port.ends_with(']') => port.parse::<u16>().ok().map(|_| name)?,
+        _ => host,
     };
-    let host = host.to_string();
+    let bare = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).unwrap_or(name);
+    let named = |n: &String| match n.strip_prefix("*.") {
+        Some(domain) => name.split_once('.').is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(domain)),
+        None => name.eq_ignore_ascii_case(n),
+    };
+    let own = bare.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost") || names.iter().any(named);
+    own.then_some(host)
+}
+
+fn answer(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+    let h = req.headers();
+    if way == Way::Here {
+        // (a proxy on this PC brings others in as if they were here)
+        let brought = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+        let Some(host) = own_host(h, ctx.port).filter(|_| !brought.iter().any(|b| h.contains_key(*b))) else {
+            return plain(403, "text/plain; charset=utf-8", "This address is for this PC only.");
+        };
+        let host = host.to_string();
+        return page(req, way, &host, from, ctx);
+    }
+    let tls = ctx.tls.read().unwrap_or_else(|e| e.into_inner());
+    let known = tls.as_ref().and_then(|t| Some((certified_host(h, &t.names)?.to_string(), t.public)));
+    drop(tls);
+    let Some((host, public)) = known else {
+        return plain(403, "text/plain; charset=utf-8", "This name is not in the certificate.");
+    };
+    let mut r = page(req, way, &host, from, ctx);
+    // (with a certificate browsers do not trust it would take away "continue anyway")
+    if public {
+        r.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+    }
+    r
+}
+
+fn page(req: http::Request<hyper::body::Incoming>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
     let path = req.uri().path().strip_prefix('/').and_then(|p| p.split_once('/'));
     let Some((secret, name)) = path else { return plain(404, "text/plain", "") };
     if !same(secret, &ctx.secret) {
@@ -249,7 +404,7 @@ fn answer(req: http::Request<hyper::body::Incoming>, ctx: &Arc<Ctx>) -> Answer {
     }
     let notice = ctx.notice.read().unwrap_or_else(|e| e.into_inner()).clone();
     if name == "ws" {
-        return if notice.is_some() { plain(403, "text/plain", "") } else { upgrade(req, &host, ctx) };
+        return if notice.is_some() { plain(403, "text/plain", "") } else { upgrade(req, way, host, from, ctx) };
     }
     if let Some((title, text)) = notice {
         return if name.is_empty() { notice_page(&title, &text) } else { plain(404, "text/plain", "") };
@@ -261,9 +416,10 @@ fn answer(req: http::Request<hyper::body::Incoming>, ctx: &Arc<Ctx>) -> Answer {
     h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     if name == "index.html" {
         // (Safari does not take 'self' for a WebSocket)
+        let ws = if way == Way::Tls { "wss" } else { "ws" };
         let policy = format!(
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' {}; style-src 'unsafe-inline'; \
-             connect-src 'self' ws://{host}; img-src 'self' data: blob:; font-src 'self' data: blob:; \
+             connect-src 'self' {ws}://{host}; img-src 'self' data: blob:; font-src 'self' data: blob:; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ctx.files.script
         );
@@ -302,11 +458,18 @@ fn notice_page(title: &str, text: &str) -> Answer {
 }
 
 /// The WebSocket, for a page of this server only.
-fn upgrade(mut req: http::Request<hyper::body::Incoming>, host: &str, ctx: &Arc<Ctx>) -> Answer {
+fn upgrade(
+    mut req: http::Request<hyper::body::Incoming>,
+    way: Way,
+    host: &str,
+    from: IpAddr,
+    ctx: &Arc<Ctx>,
+) -> Answer {
     let h = req.headers();
     let has =
         |name, what: &str| one(h, name).is_some_and(|v| v.split(',').any(|w| w.trim().eq_ignore_ascii_case(what)));
-    if one(h, header::ORIGIN) != Some(&format!("http://{host}")) {
+    let scheme = if way == Way::Tls { "https" } else { "http" };
+    if one(h, header::ORIGIN) != Some(&format!("{scheme}://{host}")) {
         return plain(403, "text/plain", "");
     }
     let key = one(h, header::SEC_WEBSOCKET_KEY).map(String::from);
@@ -326,7 +489,7 @@ fn upgrade(mut req: http::Request<hyper::body::Incoming>, host: &str, ctx: &Arc<
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
-            talk(io, &ctx).await;
+            talk(io, from, &ctx).await;
         }
         ctx.open.fetch_sub(1, Ordering::SeqCst);
     });
@@ -341,14 +504,14 @@ fn upgrade(mut req: http::Request<hyper::body::Incoming>, host: &str, ctx: &Arc<
     r
 }
 
-async fn talk(io: hyper::upgrade::Upgraded, ctx: &Ctx) {
+async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, ctx: &Ctx) {
     let limits = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
     let ws = WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io), Role::Server, Some(limits)).await;
     let (mut out, mut inp) = ws.split();
     let (tx, mut rx) = mpsc::channel(QUEUE);
     let known = Arc::new(AtomicBool::new(false));
     let n = ctx.next.fetch_add(1, Ordering::Relaxed);
-    (ctx.on)(Event::Open(n, Peer { tx, known: known.clone() }));
+    (ctx.on)(Event::Open(n, Peer { from, tx, known: known.clone() }));
     let mut ping = tokio::time::interval(PING);
     let mut heard = tokio::time::Instant::now();
     loop {
@@ -387,9 +550,10 @@ async fn talk(io: hyper::upgrade::Upgraded, ctx: &Ctx) {
     (ctx.on)(Event::Closed(n));
 }
 
-/// Whether something else has `port` on this PC.
-pub fn port_taken(port: u16) -> bool {
-    std::net::TcpListener::bind((IpAddr::from(Ipv4Addr::LOCALHOST), port)).is_err()
+/// Whether something else has `port` on this PC; `others`: or on its networks. (Windows lets the two be taken apart.)
+pub fn port_taken(port: u16, others: bool) -> bool {
+    let taken = |ip: Ipv4Addr| std::net::TcpListener::bind((ip, port)).is_err();
+    taken(Ipv4Addr::LOCALHOST) || others && taken(Ipv4Addr::UNSPECIFIED)
 }
 
 #[cfg(test)]
@@ -424,7 +588,7 @@ mod tests {
     fn server() -> (Server, Seen) {
         let seen = Seen::default();
         let to = seen.clone();
-        let s = Server::start(0, SECRET, &site(), Arc::new(move |e| to.lock().unwrap().push(e))).unwrap();
+        let s = Server::start(0, SECRET, &site(), None, Arc::new(move |e| to.lock().unwrap().push(e))).unwrap();
         (s, seen)
     }
 
@@ -504,5 +668,157 @@ mod tests {
         assert!(ws.starts_with("HTTP/1.1 403"));
         s.set_notice(None);
         assert!(ask(s.port, &format!("/{SECRET}/app.1.wasm"), &host, "").starts_with("HTTP/1.1 200"));
+    }
+
+    /// A request over TLS to `ip`, whatever the certificate.
+    fn ask_tls(ip: IpAddr, port: u16, host: &str, path: &str, more: &str) -> Option<String> {
+        #[derive(Debug)]
+        struct Any;
+        use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+        use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+        impl ServerCertVerifier for Any {
+            fn verify_server_cert(
+                &self,
+                _: &CertificateDer,
+                _: &[CertificateDer],
+                _: &ServerName,
+                _: &[u8],
+                _: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+            fn verify_tls12_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer,
+                _: &rustls::DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn verify_tls13_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer,
+                _: &rustls::DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                vec![rustls::SignatureScheme::ECDSA_NISTP256_SHA256]
+            }
+        }
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Any))
+            .with_no_client_auth();
+        let conn = rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        let tcp = TcpStream::connect((ip, port)).ok()?;
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut s = rustls::StreamOwned::new(conn, tcp);
+        write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\n{more}\r\n").ok()?;
+        let (mut out, mut b) = (vec![], [0u8; 4096]);
+        while !out.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut b) {
+                Ok(n) if n > 0 => out.extend(&b[..n]),
+                _ => break,
+            }
+        }
+        Some(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    fn secure() -> (Server, Pem) {
+        let names = ["pc.example".to_string(), "*.home.example".into()];
+        let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
+        let pem = Pem { cert, key };
+        (Server::start(0, SECRET, &site(), Some(&pem), Arc::new(|_| {})).unwrap(), pem)
+    }
+
+    #[test]
+    fn other_devices_only_over_https() {
+        let lan: IpAddr = crate::wg::local_lan_ip().parse().unwrap();
+        if lan.is_loopback() {
+            return eprintln!("no network: skipped");
+        }
+        let path = format!("/{SECRET}/");
+        let (s, _) = server();
+        assert!(!s.open_to_others() && TcpStream::connect((lan, s.port)).is_err());
+        let own = std::net::Ipv4Addr::LOCALHOST.into();
+        assert!(ask_tls(own, s.port, "localhost", &path, "").is_none_or(|t| t.is_empty()));
+
+        let (s, _) = secure();
+        let host = format!("{lan}:{}", s.port);
+        let plain = |to: &str, name: &str| {
+            let mut c = TcpStream::connect((to, s.port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(c, "GET {name} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", s.port).unwrap();
+            let mut out = String::new();
+            let _ = c.read_to_string(&mut out);
+            out
+        };
+        // (it says it is this PC, which is not asked)
+        for name in [path.clone(), format!("{path}app.1.wasm"), format!("{path}ws"), "/".into()] {
+            let said = plain(&lan.to_string(), &name);
+            assert!(said.starts_with("HTTP/1.1 403") && said.contains("HTTPS") && !said.contains(SECRET), "{said}");
+            assert!(!said.to_lowercase().contains("location:"));
+        }
+        assert!(ask(s.port, &path, &format!("127.0.0.1:{}", s.port), "").starts_with("HTTP/1.1 200"));
+        for ip in [lan, own] {
+            let page = ask_tls(ip, s.port, &host, &path, "").unwrap();
+            assert!(page.starts_with("HTTP/1.1 200") && page.contains(&format!("wss://{host}")), "{page}");
+            assert!(!page.contains("strict-transport-security"), "a self-signed one");
+        }
+        assert!(ask_tls(lan, s.port, &host, "/other/", "").unwrap().starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn over_https_only_the_certificates_names() {
+        let (s, _) = secure();
+        let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
+        let status = |host: &str| ask_tls(own, s.port, host, &path, "").unwrap()[9..12].to_string();
+        // (another port: a router's)
+        for host in ["pc.example", "PC.example:8443", "a.home.example:1", "localhost", "192.0.2.7:9", "[2001:db8::1]:9"]
+        {
+            assert_eq!(status(host), "200", "{host}");
+        }
+        for host in ["evil.example", "a.b.home.example", "home.example", "pc.example.evil.example", "pc.example:x"] {
+            assert_eq!(status(host), "403", "{host}");
+        }
+        let up = |origin: &str| {
+            let more = format!(
+                "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: \
+                 dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {origin}\r\n"
+            );
+            ask_tls(own, s.port, "pc.example", &format!("{path}ws"), &more).unwrap()[9..12].to_string()
+        };
+        assert_eq!((up("https://pc.example"), up("http://pc.example")), ("101".into(), "403".into()));
+        assert_eq!(up("https://a.home.example"), "403");
+    }
+
+    #[test]
+    fn a_new_certificate_is_taken_while_running() {
+        let (s, old) = secure();
+        let (cert, key) = dashcert::make_self_signed(&["new.example".to_string()], 60).unwrap();
+        s.set_cert(&Pem { cert, key }).unwrap();
+        let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
+        assert!(ask_tls(own, s.port, "new.example", &path, "").unwrap().starts_with("HTTP/1.1 200"));
+        assert!(ask_tls(own, s.port, "pc.example", &path, "").unwrap().starts_with("HTTP/1.1 403"));
+        assert!(s.set_cert(&Pem { cert: "x".into(), key: old.key }).is_err());
+    }
+
+    #[test]
+    fn one_device_cannot_take_every_place() {
+        let (s, _) = secure();
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let mut held: Vec<Place> = (0..OF_ONE).map(|_| Place::take(&s.ctx, ip(1)).unwrap()).collect();
+        assert!(Place::take(&s.ctx, ip(1)).is_none());
+        held.push(Place::take(&s.ctx, ip(2)).unwrap());
+        held.remove(0);
+        assert!(Place::take(&s.ctx, ip(1)).is_some());
+        held.clear();
+        assert!(s.ctx.others.lock().unwrap().is_empty());
+        assert_eq!(one_of("2001:db8::1:2:3:4".parse().unwrap()), "2001:db8::".parse::<IpAddr>().unwrap());
+        assert_eq!(one_of("::ffff:10.0.0.1".parse().unwrap()), ip(1));
     }
 }

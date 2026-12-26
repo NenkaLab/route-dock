@@ -75,7 +75,7 @@ fn on_off(w: &str) -> Option<bool> {
 }
 
 impl Controller {
-    fn certs(&self) -> PathBuf {
+    pub(super) fn certs(&self) -> PathBuf {
         self.data_dir().join("certs")
     }
 
@@ -550,7 +550,8 @@ impl Controller {
             "web_ui_cert_read" => {
                 let path = v["path"].as_str().unwrap_or("").trim().to_string();
                 let r = if path.is_empty() {
-                    self.web.cert.clone().ok_or_else(|| tr("The dashboard uses no certificate now"))
+                    let used = self.web.cert.as_ref().or(self.web_app_cert_info());
+                    used.cloned().ok_or_else(|| tr("The dashboard uses no certificate now"))
                 } else {
                     std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|p| dashcert::info_pem(&p))
                 };
@@ -793,7 +794,7 @@ impl Controller {
         m.insert("web_ui_acme_cf_set".into(), json!(!g["web_ui_acme_cf_token"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_pass_set".into(), json!(!g["web_ui_pass_hash"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_key_set".into(), json!(!g["web_ui_key_hash"].as_str().unwrap_or("").is_empty()));
-        let mut cert = self.web.cert.as_ref().map(cert_text).unwrap_or_default();
+        let mut cert = self.web.cert.as_ref().or(self.web_app_cert_info()).map(cert_text).unwrap_or_default();
         if let Some(s) = &self.webui
             && s.tls_on()
         {
@@ -819,7 +820,7 @@ impl Controller {
         let text = |k: &str| routedock_core::parse::strip(vals[k].as_str().unwrap_or("")).to_string();
         let tls = config::WEB_TLS.get(vals["web_ui_tls"].as_u64().unwrap_or(0) as usize).copied().unwrap_or("off");
         if tls == "files"
-            && vals["web_ui"] == json!(true)
+            && (vals["web_ui"] == json!(true) || vals["web_app_remote"] == json!(true))
             && (text("web_ui_cert_file").is_empty() || text("web_ui_key_file").is_empty())
         {
             return Err(tr("Choose the certificate file and its key file"));
@@ -949,7 +950,8 @@ impl Controller {
     /// Once a minute: renews the Let's Encrypt certificate when it runs out within the days set
     pub(super) fn acme_tick(&mut self) {
         let g = &self.glob;
-        if g["web_ui"] != json!(true) || g["web_ui_tls"] != "acme" || g["web_ui_acme_auto_renew"] != json!(true) {
+        let used = g["web_ui"] == json!(true) || g["web_app"] == "on" && g["web_app_remote"] == json!(true);
+        if !used || g["web_ui_tls"] != "acme" || g["web_ui_acme_auto_renew"] != json!(true) {
             return;
         }
         let now = Instant::now();

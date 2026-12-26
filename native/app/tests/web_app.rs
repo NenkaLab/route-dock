@@ -26,6 +26,7 @@ struct App {
     w: TcpStream,
     rx: News,
     port: u16,
+    settings: Value,
     _turn: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -88,8 +89,8 @@ impl App {
         let mut w = TcpStream::connect(("127.0.0.1", h.port)).unwrap();
         ipc::send(&mut w, &json!({"cmd": "hello", "token": h.token})).unwrap();
         let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
-        assert!(expect(&rx, is("hello")).is_some());
-        App { h, home, w, rx, port, _turn: turn }
+        let settings = expect(&rx, is("hello")).unwrap()["settings"]["values"].clone();
+        App { h, home, w, rx, port, settings, _turn: turn }
     }
 
     fn pc(&mut self, v: Value) {
@@ -454,5 +455,56 @@ fn without_the_lock_only_a_notice_is_left() {
     app.confirmed(json!({"cmd": "web_app", "on": false}), USER);
     app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["web_app"] == "off");
     assert!(TcpStream::connect(("127.0.0.1", app.port)).is_err());
+    app.end();
+}
+
+#[test]
+fn other_devices_need_https_and_its_certificate() {
+    let lan = routedock_core::wg::local_lan_ip();
+    if lan.starts_with("127.") {
+        return eprintln!("no network: skipped");
+    }
+    let mut app = App::start("far");
+    app.lock();
+    app.web_on(USER);
+    let far = |port: u16| {
+        let mut s = TcpStream::connect((lan.as_str(), port)).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        Some(out)
+    };
+    let mut values = app.settings.clone();
+    values["web_app_port_own"] = json!(true);
+    values["web_app_port"] = json!(app.port);
+    let mut save = |app: &mut App, changes: Value, shown: &dyn Fn(&Value) -> bool| {
+        for (k, v) in changes.as_object().unwrap() {
+            values[k] = v.clone();
+        }
+        app.confirmed(json!({"cmd": "settings_save", "values": values}), USER);
+        app.pc_expect(|v| v["ev"] == "settings" && shown(&v["settings"]["values"]))["settings"]["values"].clone()
+    };
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+    assert!(far(app.port).is_none());
+
+    // no certificate chosen
+    let told = save(&mut app, json!({"web_app_remote": true}), &|v| v["web_app_shut"] != "");
+    assert_eq!(text(&told, "web_app_url_far"), "");
+    assert!(far(app.port).is_none() && text(&told, "web_app_url").starts_with("http://127.0.0.1"));
+
+    let told = save(&mut app, json!({"web_ui_tls": 1}), &|v| v["web_app_url_far"] != "");
+    assert_eq!(text(&told, "web_app_shut"), "");
+    assert!(text(&told, "web_app_url_far").starts_with(&format!("https://{lan}:{}/", app.port)), "{told}");
+    let said = far(app.port).unwrap();
+    assert!(said.starts_with("HTTP/1.1 403") && said.contains("https://"), "{said}");
+    assert!(get(&text(&told, "web_app_url")).contains("200 OK"));
+
+    // one that cannot be read: shut, not another in its place
+    let gone = app.home.join("gone.pem").display().to_string();
+    let files = json!({"web_ui_tls": 2, "web_ui_cert_file": gone, "web_ui_key_file": gone});
+    let told = save(&mut app, files, &|v| v["web_app_shut"] != "");
+    assert_eq!(text(&told, "web_app_url_far"), "");
+    assert!(far(app.port).is_none() && get(&text(&told, "web_app_url")).contains("200 OK"));
     app.end();
 }

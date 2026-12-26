@@ -500,7 +500,7 @@ enum Line {
     /// a process of this PC
     Window(TcpStream),
     /// a browser: it gets and does less (webapp.rs)
-    Web(webapp::WebClient),
+    Web(Box<webapp::WebClient>),
 }
 
 struct Client {
@@ -1840,8 +1840,10 @@ impl Controller {
         let app_on = self.glob["web_app"] != json!("off");
         let dash = vals["web_ui"] == json!(true) && vals["web_ui_port_auto"] != json!(true);
         let shared = app_on && dash && vals["web_ui_port"].as_u64() == Some(u64::from(app_port));
-        let moved = app_on && app_port != self.web_app_port();
-        let why = match self.web_app_port_free(app_port) {
+        let others = vals["web_app_remote"] == json!(true);
+        let opened = others && self.glob["web_app_remote"] != json!(true);
+        let moved = app_on && (app_port != self.web_app_port() || opened);
+        let why = match self.web_app_port_free(app_port, others) {
             _ if shared && moved => Some(tr("The web dashboard is using that port")),
             _ if shared => Some(tr("The web app is using that port")),
             Err(e) if moved => Some(e),
@@ -1892,6 +1894,7 @@ impl Controller {
             "web_ui",
             "web_ui_port_auto",
             "web_app_port_own",
+            "web_app_remote",
         ] {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
