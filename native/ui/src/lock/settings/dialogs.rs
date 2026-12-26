@@ -228,7 +228,10 @@ impl LockSettings {
                 })
             }
             Open::Rename(_) => out.children(fields),
-            Open::Minutes(..) => out.children(fields).child(note(manage::own_range(), &c)),
+            // (a wrong number is answered with the same words)
+            Open::Minutes(..) => {
+                out.children(fields).when(self.error.is_none(), |d| d.child(note(manage::own_range(), &c)))
+            }
             Open::Remove(_, title) => out.child(note(title.clone(), &c)),
             Open::Renew(n) => out
                 .child(note(

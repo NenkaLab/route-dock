@@ -423,6 +423,32 @@ fn the_settings_open_for_the_admin_alone() {
     app.end();
 }
 
+/// Whoever opens the next window need not be the admin.
+#[test]
+fn the_settings_lock_again_with_the_window() {
+    let mut app = App::start("reopen");
+    app.lock();
+    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": ADMIN}), USER);
+    app.pc_expect(|v| v["lock"]["admin_separate"] == true);
+    let open = |app: &App| {
+        let mut w = TcpStream::connect(("127.0.0.1", app.h.port)).unwrap();
+        ipc::send(&mut w, &json!({"cmd": "hello", "token": app.h.token})).unwrap();
+        let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        let hello = expect(&rx, is("hello")).unwrap();
+        (w, hello["settings"]["closed"] == true)
+    };
+    // (open for whoever turned it on, in a second window too)
+    let (second, closed) = open(&app);
+    assert!(!closed);
+    for w in [&app.w, &second] {
+        w.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let (_third, closed) = open(&app);
+    assert!(closed);
+    app.end();
+}
+
 #[test]
 fn without_the_lock_only_a_notice_is_left() {
     let mut app = App::start("off");

@@ -63,7 +63,7 @@ impl Tab {
             Tab::Proxy => [tr("Allowed domains"), tr("DNS"), tr("Watch exits")],
             Tab::Display => [tr("Language"), tr("Theme"), tr("Fonts")],
             Tab::System => [tr("Start at login"), tr("Updates"), tr("Hotkeys")],
-            Tab::Remote => [tr("Web dashboard"), tr("HTTPS"), tr("Sign-in")],
+            Tab::Remote => [tr("Web app"), tr("Web dashboard"), tr("HTTPS")],
             Tab::Bypass => [tr("Add a VM"), tr("Network card"), tr("Speed limit")],
             Tab::Logs => [tr("Logs"), tr("Backup"), tr("Automatic backup")],
             Tab::Lock => [tr("When to lock"), tr("Two-step code"), tr("Admin lock")],

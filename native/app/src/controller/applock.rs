@@ -617,6 +617,10 @@ impl Controller {
 
     /// the last window closed: locked when the policy locks on opening (so the panel is locked too)
     pub(super) fn lock_window_closed(&mut self) {
+        // (who opens the next one may not be the admin)
+        if !self.has_window() {
+            self.lock.settings_used = None;
+        }
         if self.lock.enabled
             && self.lock.policy.lock_on_open
             && self.lock.ui_open
