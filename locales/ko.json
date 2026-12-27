@@ -2888,5 +2888,11 @@
  "Web app: a browser opened the settings ({address})": "웹 앱: 브라우저가 설정을 열었습니다 ({address})",
  "Web app and dashboard": "웹 앱과 대시보드",
  "Only through a card": "카드를 거쳐서만 접속",
- "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "기기에서 이 PC에 켜 둔 프록시나 VPN 카드에 먼저 연결한 뒤 아래 주소를 열어야 합니다. 그 밖의 연결은 거절합니다"
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "기기에서 이 PC에 켜 둔 프록시나 VPN 카드에 먼저 연결한 뒤 아래 주소를 열어야 합니다. 그 밖의 연결은 거절합니다",
+ "Caps Lock is on": "Caps Lock이 켜져 있습니다",
+ "Hangul input is on": "한글 입력 상태입니다",
+ "Kana input is on": "일본어 가나 입력 상태입니다",
+ "Chinese input is on": "중국어 입력 상태입니다",
+ "Full-width input is on": "전각 문자 입력 상태입니다",
+ "Some characters are not Latin letters": "영문이 아닌 글자가 들어 있습니다"
 }

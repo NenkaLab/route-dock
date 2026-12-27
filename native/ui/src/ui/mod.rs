@@ -201,13 +201,11 @@ pub fn focus_shown_inside(s: StyleRefinement, c: &ColorRoles, base: Hsla, conten
 
 /// The focus ring drawn inside the edge, for an element whose neighbours or parent leave no room around it.
 pub fn focus_ring_inside(c: &ColorRoles) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: c.secondary,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(3.),
-        inset: true,
-    }]
+    ring_inside(c.secondary)
+}
+
+pub fn ring_inside(color: gpui::Hsla) -> Vec<BoxShadow> {
+    vec![BoxShadow { color, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: true }]
 }
 
 /// M3 elevation levels 0–5 as key (30%) + ambient (15%) shadows; 4 and 5 are for what is dragged or hovered.

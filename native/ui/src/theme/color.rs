@@ -139,6 +139,27 @@ pub fn series(dark: bool, contrast: f64) -> Series {
     Series { down, up, ping, jitter }
 }
 
+/// What to look out for that is not wrong: under `error`, for which M3 has no role. Yellow in every theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caution {
+    /// an outline
+    pub line: Hsla,
+    /// a text or an icon on a surface
+    pub text: Hsla,
+}
+
+/// `contrast` as in `roles`.
+pub fn caution(dark: bool, contrast: f64) -> Caution {
+    let [line, text] = match (dark, contrast >= 0.25) {
+        (false, false) => [0x9b7800, 0x6b4e00],
+        (false, true) => [0x6b4e00, 0x453200],
+        (true, false) => [0xf2c037, 0xf2c037],
+        (true, true) => [0xffdf8f, 0xffdf8f],
+    }
+    .map(|hex| hsla(rgb(hex)));
+    Caution { line, text }
+}
+
 /// The colour roles of `seed` (0xRRGGBB). `contrast` is -1 (lower) … 0 (standard) … 1 (highest).
 pub fn roles(seed: u32, variant: SchemeVariant, dark: bool, contrast: f64) -> ColorRoles {
     let source: Hct = rgb(seed).into();
@@ -275,6 +296,21 @@ mod tests {
                 assert!(contrast_ratio(c.accent, r.surface) >= least, "{of}");
                 // (a filled block's icon on its accent badge)
                 assert!(contrast_ratio(c.on_accent, c.accent) >= least, "{of}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_caution_is_seen_on_every_surface() {
+        for (dark, contrast) in [false, true].into_iter().flat_map(|d| [0.0, 0.5, 1.0].map(|c| (d, c))) {
+            let y = caution(dark, contrast);
+            for (seed, variant) in SEEDS.into_iter().flat_map(|s| SchemeVariant::ALL.map(|v| (s, v))) {
+                let r = roles(seed, variant, dark, contrast);
+                for behind in [r.surface, r.surface_container, r.surface_container_high, r.surface_container_highest] {
+                    let (line, text) = (contrast_ratio(y.line, behind), contrast_ratio(y.text, behind));
+                    let of = format!("{seed:06x} {variant:?} dark={dark} {contrast}: {line} {text}");
+                    assert!(line >= 3.0 && text >= if contrast == 1.0 { 7.0 } else { 4.5 }, "{of}");
+                }
             }
         }
     }

@@ -2798,5 +2798,11 @@
  "Web app: a browser opened the settings ({address})": "Web アプリ: ブラウザーが設定を開きました ({address})",
  "Web app and dashboard": "Web アプリとダッシュボード",
  "Only through a card": "カード経由のみ",
- "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "デバイスは、この PC で実行中のプロキシまたは VPN カードに接続してから下のアドレスを開きます。それ以外は拒否します"
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "デバイスは、この PC で実行中のプロキシまたは VPN カードに接続してから下のアドレスを開きます。それ以外は拒否します",
+ "Caps Lock is on": "Caps Lock がオンです",
+ "Hangul input is on": "ハングル入力になっています",
+ "Kana input is on": "かな入力になっています",
+ "Chinese input is on": "中国語入力になっています",
+ "Full-width input is on": "全角英数入力になっています",
+ "Some characters are not Latin letters": "英字以外の文字が含まれています"
 }

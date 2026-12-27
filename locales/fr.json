@@ -2798,5 +2798,11 @@
  "Web app: a browser opened the settings ({address})": "Application web : un navigateur a ouvert les paramètres ({address})",
  "Web app and dashboard": "Application web et tableau de bord",
  "Only through a card": "Uniquement via une carte",
- "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "Un appareil doit d'abord se connecter à une carte proxy ou VPN active ici, puis ouvrir l'adresse ci-dessous. Tout autre est refusé"
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "Un appareil doit d'abord se connecter à une carte proxy ou VPN active ici, puis ouvrir l'adresse ci-dessous. Tout autre est refusé",
+ "Caps Lock is on": "Verr. Maj activé",
+ "Hangul input is on": "Saisie en hangul activée",
+ "Kana input is on": "Saisie en kana activée",
+ "Chinese input is on": "Saisie en chinois activée",
+ "Full-width input is on": "Saisie pleine chasse activée",
+ "Some characters are not Latin letters": "Contient des caractères non latins"
 }

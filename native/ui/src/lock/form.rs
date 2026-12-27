@@ -215,9 +215,11 @@ impl LockForm {
         let title = self.way().map_or_else(|| tr("Password"), |w| w.title.clone());
         // (a phrase is long and written down: better seen while it is typed)
         let hidden = self.kind() != "recovery";
+        let digits = self.kind() == "pin";
         self.secret.update(cx, |f, _| {
             f.set_label(title);
             f.set_secret(hidden);
+            f.set_digits(digits);
         });
         self.path.update(cx, |f, _| f.set_label(tr("Key file")));
         self.code.update(cx, |f, _| f.set_label(tr("Code")));
