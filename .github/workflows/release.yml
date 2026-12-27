@@ -88,9 +88,15 @@ jobs:
         working-directory: native
         run: cargo test --workspace --release
 
+      # (with the release profile, so that the build below takes the libraries compiled here; the tests look up where
+      # things are drawn, which GPUI notes only with debug assertions: on for GPUI and the window, in this step only)
       - name: Test (window)
         working-directory: native/ui
-        run: cargo test --locked
+        run: >-
+          cargo test --locked --release
+          --config profile.release.package.gpui.debug-assertions=true
+          --config profile.release.package.gpui-macros.debug-assertions=true
+          --config profile.release.package.routedock-ui.debug-assertions=true
 
       - name: Inno Setup
         if: runner.os == 'Windows'
