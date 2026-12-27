@@ -68,7 +68,7 @@ impl Settings {
             })
         });
         let mut out: Vec<Hit> = Vec::new();
-        for tab in self.tabs() {
+        for tab in Tab::ALL {
             for of in std::iter::once(self).chain(&ways) {
                 for section in of.sections(tab) {
                     for row in section.rows {

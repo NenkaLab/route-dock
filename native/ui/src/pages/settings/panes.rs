@@ -182,14 +182,8 @@ impl SettingsPage {
         let c = *Theme::colors(cx);
         let changed = self.settings.changed_tabs();
         let two = self.panes.two;
-        let rows = self.settings.tabs().into_iter().map(|tab| {
-            let more = if changed.contains(&tab) {
-                tr("Settings have unsaved changes")
-            } else if self.settings.is_web() {
-                String::new()
-            } else {
-                tab.holds()
-            };
+        let rows = Tab::ALL.into_iter().map(|tab| {
+            let more = if changed.contains(&tab) { tr("Settings have unsaved changes") } else { tab.holds() };
             let row = ListItem::new(format!("settings-tab-{}", tab as usize), tab.label())
                 .when(!more.is_empty(), |r| r.supporting(more))
                 .leading(tab.icon())

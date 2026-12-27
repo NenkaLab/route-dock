@@ -286,7 +286,7 @@ impl SettingsPage {
         cx.notify();
         if self.tab != tab {
             self.tab = tab;
-            if tab == Tab::Display {
+            if tab == Tab::Display && !self.settings.is_web() {
                 self.ask_fonts(cx);
             }
             if tab == Tab::Bypass {
@@ -557,6 +557,11 @@ impl SettingsPage {
                 items.push(self.switch(row, cx));
                 continue;
             }
+            if row.kind == Kind::PcOnly {
+                let item = ListItem::new(format!("set-{}", row.key), row.label).supporting(row.desc);
+                items.push(item.mark(self.find.mark(row.key)).wrap().enabled(false));
+                continue;
+            }
             if matches!(row.kind, Kind::Target { .. } | Kind::Font(_) | Kind::Choice(_)) {
                 items.push(self.choice(row, cx));
                 continue;
@@ -624,8 +629,8 @@ impl SettingsPage {
     /// What is in the category shown, one group under the other.
     fn groups(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let groups = match self.tab {
-            Tab::Lock => self.lock.update(cx, |l, cx| l.groups(window, cx)),
-            Tab::Bypass => self.vm_groups(window, cx),
+            Tab::Lock if !self.settings.is_web() => self.lock.update(cx, |l, cx| l.groups(window, cx)),
+            Tab::Bypass if !self.settings.is_web() => self.vm_groups(window, cx),
             Tab::About => self.about_groups(cx),
             tab => {
                 let sections = self.settings.sections(tab);
@@ -788,16 +793,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_browser_has_only_what_can_be_set_there(cx: &mut TestAppContext) {
+    fn a_browser_shows_the_rest_dimmed(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
         page.update(cx, |p, cx| {
             let core = json!({"closed": false, "web": ["timeout", "log_mask"],
                 "values": {"timeout": 300, "log_mask": true, "theme": 0}});
             p.core_settings(&core, cx);
-            assert_eq!(p.settings.tabs(), [Tab::Proxy, Tab::Logs]);
-            let keys = |t| p.settings.sections(t).into_iter().flat_map(|s| s.rows).map(|r| r.key).collect::<Vec<_>>();
-            assert_eq!((keys(Tab::Proxy), keys(Tab::Logs)), (vec!["timeout"], vec!["log_mask"]));
-            assert!(p.settings.all().iter().all(|h| ["timeout", "log_mask"].contains(&h.key.as_str())));
+        });
+        // (each tab is drawn: what is the PC's has nothing to press)
+        for tab in Tab::ALL {
+            page.update(cx, |p, cx| p.show(tab, cx));
+            cx.run_until_parked();
+        }
+        page.update(cx, |p, _| {
+            let can = |t| {
+                let rows = p.settings.sections(t).into_iter().flat_map(|s| s.rows);
+                rows.filter(|r| r.kind != Kind::PcOnly).map(|r| r.key).collect::<Vec<_>>()
+            };
+            assert_eq!(can(Tab::Proxy), ["timeout"]);
+            assert_eq!(can(Tab::Logs), ["log_mask", "log_backup_now", "settings_backup_now"]);
+            assert!(can(Tab::Remote).is_empty() && can(Tab::Bypass).is_empty() && can(Tab::Lock).is_empty());
+            assert!(p.settings.all().iter().any(|h| h.key == "log_dir"));
         });
     }
 

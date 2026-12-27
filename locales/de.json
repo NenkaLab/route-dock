@@ -2946,6 +2946,8 @@
  "The web app is using that port": "Die Web-App verwendet diesen Port",
  "The web dashboard was turned off: the web app uses its port": "Web-Dashboard ausgeschaltet: Die Web-App verwendet seinen Port",
  "This can only be done in RouteDock on the PC": "Das geht nur in RouteDock auf dem PC",
+ "Can only be changed on the PC": "Kann nur auf dem PC geändert werden",
+ "Kept in this browser": "Wird in diesem Browser gespeichert",
  "Turn the web app on again in RouteDock on the PC.": "Schalten Sie die Web-App in RouteDock auf dem PC wieder ein.",
  "Web app turned on": "Web-App eingeschaltet",
  "Web app turned off": "Web-App ausgeschaltet",

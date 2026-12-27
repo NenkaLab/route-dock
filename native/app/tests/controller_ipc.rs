@@ -2057,9 +2057,17 @@ fn canvas_link_lines() {
     let h = controller::spawn(path.clone()).unwrap();
     let (mut w, rx) = connect(&h, &h.token);
     expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
-    let saved = || -> Value {
-        std::thread::sleep(Duration::from_millis(400));
-        serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()["graph"].clone()
+    // (a slow machine is still at the commands before: waits for the one that is meant)
+    let saved = |there: &dyn Fn(&Value) -> bool| -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let read = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let g = read.map(|v| v["graph"].clone()).unwrap_or_default();
+            if there(&g) || Instant::now() > until {
+                return g;
+            }
+        }
     };
     let mut say = |v: Value| ipc::send(&mut w, &v).unwrap();
     say(json!({"cmd": "line_shape", "shape": "square"}));
@@ -2068,7 +2076,7 @@ fn canvas_link_lines() {
     // a block moved with a point: one step
     say(json!({"cmd": "move", "blocks": [{"key": "a", "x": 0, "y": 70}],
         "lines": [{"from": "a", "out": 0, "to": "r", "in": 0, "points": [[310, 45]]}]}));
-    let g = saved();
+    let g = saved(&|g| g["lines"]["a>r"]["points"] == json!([[310.0, 45.0]]));
     assert_eq!(g["line_shape"], "square");
     assert_eq!(g["lines"]["a>r"], json!({"points": [[310.0, 45.0]]}));
     say(json!({"cmd": "undo"}));
@@ -2079,7 +2087,7 @@ fn canvas_link_lines() {
     assert_eq!(back["canvas"]["nodes"].as_array().unwrap().iter().find(|n| n["key"] == "a").unwrap()["y"], 0.0);
     // grouped: the link from outside goes through a port now and bends where it did, the one inside moves along
     say(json!({"cmd": "group", "keys": ["r", "d"]}));
-    let g = saved();
+    let g = saved(&|g| g["inbounds"][0]["target"] != "r");
     let port = g["inbounds"][0]["target"].as_str().unwrap();
     assert_ne!(port, "r");
     assert_eq!(g["lines"][format!("a>{port}")], json!({"points": [[300.0, 40.0]]}));
@@ -2087,7 +2095,7 @@ fn canvas_link_lines() {
     // the port gone again: still there
     let id = g["groups"][0]["id"].clone();
     say(json!({"cmd": "ungroup", "id": id}));
-    let g = saved();
+    let g = saved(&|g| g["inbounds"][0]["target"] == "r");
     assert_eq!((&g["inbounds"][0]["target"], &g["lines"]["a>r"]["points"]), (&json!("r"), &json!([[300.0, 40.0]])));
     h.quit(Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&home);

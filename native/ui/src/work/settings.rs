@@ -10,7 +10,10 @@ use routedock_core::i18n::tr;
 use serde_json::{Map, Value, json};
 
 use super::updates::Updates;
-use crate::theme::{look, system::Fonts};
+use crate::{
+    theme::{look, system::Fonts},
+    webown,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -59,7 +62,11 @@ impl Tab {
 
     /// Some of what is in it.
     pub fn holds(self) -> String {
-        let some = match self {
+        self.parts().join(" · ")
+    }
+
+    fn parts(self) -> [String; 3] {
+        match self {
             Tab::Proxy => [tr("Allowed domains"), tr("DNS"), tr("Watch exits")],
             Tab::Display => [tr("Language"), tr("Theme"), tr("Fonts")],
             Tab::System => [tr("Start at login"), tr("Updates"), tr("Hotkeys")],
@@ -68,8 +75,7 @@ impl Tab {
             Tab::Logs => [tr("Logs"), tr("Backup"), tr("Automatic backup")],
             Tab::Lock => [tr("When to lock"), tr("Two-step code"), tr("Admin lock")],
             Tab::About => [tr("How to use"), tr("Links"), tr("Licenses")],
-        };
-        some.join(" · ")
+        }
     }
 }
 
@@ -121,6 +127,8 @@ pub enum Kind {
     },
     /// a switch the core does at once (this command, `on`), not with the others
     Now(bool),
+    /// in a browser: there is such a setting, and the PC has it
+    PcOnly,
 }
 
 /// What a settings row's button does.
@@ -466,20 +474,37 @@ impl Settings {
         self.core["web"].is_array()
     }
 
-    /// The categories there is something in.
-    pub fn tabs(&self) -> Vec<Tab> {
-        Tab::ALL.into_iter().filter(|t| !self.is_web() || !self.sections(*t).is_empty()).collect()
-    }
-
     pub fn sections(&self, tab: Tab) -> Vec<Section> {
         let mut all = self.every_section(tab);
         if let Some(keys) = self.web() {
-            for s in &mut all {
-                s.rows.retain(|r| keys.contains(&r.key));
+            if all.is_empty() || tab == Tab::Remote {
+                all = Self::on_the_pc(tab);
             }
-            all.retain(|s| !s.rows.is_empty());
+            for r in all.iter_mut().flat_map(|s| &mut s.rows) {
+                if webown::KEYS.contains(&r.key) {
+                    if matches!(r.key, "language" | "theme") {
+                        r.desc = tr("Kept in this browser");
+                    }
+                } else if !keys.contains(&r.key) && !matches!(r.key, "log_backup_now" | "settings_backup_now") {
+                    (r.kind, r.desc) = (Kind::PcOnly, tr("Can only be changed on the PC"));
+                    (r.enabled, r.waiting) = (false, false);
+                }
+            }
         }
         all
+    }
+
+    /// What a tab is about, in a browser that has none of it.
+    fn on_the_pc(tab: Tab) -> Vec<Section> {
+        let keys = match tab {
+            Tab::Remote => ["web_app", "web_ui", "web_ui_tls"],
+            Tab::Bypass => ["vm-add", "vm-card", "vm-speed"],
+            Tab::Lock => ["lock-when", "lock-otp", "lock-admin"],
+            _ => return Vec::new(),
+        };
+        let row =
+            |(key, label)| Row { key, label, desc: String::new(), kind: Kind::PcOnly, enabled: false, waiting: false };
+        vec![Section { title: tab.label(), rows: keys.into_iter().zip(tab.parts()).map(row).collect() }]
     }
 
     fn every_section(&self, tab: Tab) -> Vec<Section> {
@@ -871,6 +896,21 @@ mod tests {
 
     fn row(s: &Settings, tab: Tab, key: &str) -> Row {
         s.row(tab, key).unwrap()
+    }
+
+    #[test]
+    fn a_browser_shows_what_only_the_pc_can_set() {
+        let mut s = from_core();
+        s.core["web"] = json!(["timeout"]);
+        let kind = |tab, key| row(&s, tab, key).kind;
+        assert_eq!(kind(Tab::Proxy, "timeout"), Kind::Number { min: 10, max: 86400 });
+        assert_eq!(kind(Tab::Display, "theme_color"), Kind::Colour);
+        assert_eq!(kind(Tab::Logs, "settings_backup_now"), Kind::Do(Do::SettingsNow));
+        for (tab, key) in [(Tab::Logs, "log_dir"), (Tab::System, "hotkey_app"), (Tab::Remote, "web_app")] {
+            let r = row(&s, tab, key);
+            assert!(r.kind == Kind::PcOnly && !r.enabled && !r.desc.is_empty(), "{key}");
+        }
+        assert!(Tab::ALL.into_iter().all(|t| t == Tab::About || !s.sections(t).is_empty()));
     }
 
     #[test]

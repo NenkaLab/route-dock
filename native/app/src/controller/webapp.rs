@@ -5,6 +5,7 @@
 
 use super::*;
 use routedock_core::dashcert::{self, CertInfo, Pem};
+use routedock_core::i18n;
 use routedock_core::lock::{self, Keys, Kind, Secret, UnlockError, Vault};
 use routedock_core::webapp::{Event, Peer, Server};
 use std::net::IpAddr;
@@ -29,7 +30,7 @@ const TRIER_TIME: Duration = Duration::from_secs(3600);
 const WAITING: usize = 32;
 
 /// What a browser that signed in may send at once.
-const FREE: [&str; 29] = [
+const FREE: [&str; 28] = [
     "start",
     "stop",
     "toggle",
@@ -49,7 +50,6 @@ const FREE: [&str; 29] = [
     "route_of",
     "rule_test",
     "link_check",
-    "canvas_minimap",
     "move",
     "group_collapse",
     "edit_open",
@@ -64,7 +64,7 @@ const FREE: [&str; 29] = [
 const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [&str; 35] = [
+const CHANGES: [&str; 36] = [
     "profile_save",
     "profile_load",
     "profile_delete",
@@ -99,6 +99,7 @@ const CHANGES: [&str; 35] = [
     "edit_save",
     "wizard_make",
     "settings_save",
+    "backup_now",
     "lock_settings_open",
 ];
 
@@ -109,7 +110,7 @@ const EDITS: [&str; 8] =
 const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
 
 /// What is sent to a browser that signed in; what is not here is not sent.
-const SENT: [&str; 34] = [
+const SENT: [&str; 35] = [
     "hello",
     "graph",
     "card",
@@ -144,6 +145,7 @@ const SENT: [&str; 34] = [
     "form_gone",
     "wizard",
     "wizard_info",
+    "about",
 ];
 
 /// Fields of the editor a browser does not have: files of this PC.
@@ -174,11 +176,14 @@ const PARTS: [&str; 16] = [
 ];
 
 /// Settings a page is drawn with: anybody who signed in has them.
-const LOOKS: [&str; 6] = ["theme", "theme_color", "canvas_minimap", "flow_fins", "log_font_size", "tech_terms"];
+const LOOKS: [&str; 7] =
+    ["language", "theme", "theme_color", "canvas_minimap", "flow_fins", "log_font_size", "tech_terms"];
 
 /// Settings the admin sees and changes in a browser. No folders, programs, addresses, passwords, nor anything of the
 /// lock, the web app or the dashboard.
-const SETTINGS: [&str; 20] = [
+const SETTINGS: [&str; 22] = [
+    "close_exits",
+    "check_updates",
     "allowed_domains",
     "timeout",
     "block_private",
@@ -207,6 +212,11 @@ pub(super) struct WebClient {
     since: Instant,
     /// signed in: the SHA-256 of its token
     session: Option<String>,
+    /// the language and the terms it chose for itself (None: as on this PC)
+    language: Option<String>,
+    terms: Option<bool>,
+    /// this PC's folders, longest first: what is said to it does not name them
+    folders: Vec<String>,
     /// the settings are open in it
     admin: bool,
     /// the last command was its own (what is said to everybody about it is said to it too)
@@ -230,8 +240,28 @@ impl WebClient {
 
     fn pass(&self, v: &Value, own: bool) -> std::io::Result<()> {
         match self.session.as_ref().and_then(|_| shown(v, self.admin, own)) {
-            Some(v) => self.peer.send(&v),
+            Some(v) => self.tell(v),
             None => Ok(()),
+        }
+    }
+
+    fn tell(&self, mut v: Value) -> std::io::Result<()> {
+        let lists = if v["ev"] == "hello" { "logs" } else { "entries" };
+        for said in v[lists].as_array_mut().into_iter().flatten() {
+            self.unplaced(&mut said["message"]);
+        }
+        for k in ["message", "title", "text"] {
+            if let Some(said) = v.get_mut(k) {
+                self.unplaced(said);
+            }
+        }
+        self.peer.send(&v)
+    }
+
+    /// The names of files stay, not where they are: a folder names this PC's user.
+    fn unplaced(&self, said: &mut Value) {
+        if let Some(s) = said.as_str().filter(|s| self.folders.iter().any(|f| s.contains(f.as_str()))) {
+            *said = json!(self.folders.iter().fold(s.to_string(), |s, f| s.replace(f.as_str(), "\u{2026}")));
         }
     }
 }
@@ -292,9 +322,18 @@ fn pick(v: &Value, keys: &[&str]) -> Value {
     Value::Object(all.filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
+/// Of the settings beside their values: the choices, and what the page shows of this PC to the admin.
+const BESIDE: [&str; 3] = ["app_on", "themes", "languages"];
+const BESIDE_ADMIN: [&str; 5] =
+    ["backup_busy", "log_backup_last", "settings_backup_last", "windows", "startup_supported"];
+
 fn web_settings(v: &Value, admin: bool) -> Value {
     let closed = !admin;
-    let mut out = pick(v, if admin { &["app_on", "themes", "backup_busy"] } else { &["app_on", "themes"] });
+    let mut beside = BESIDE.to_vec();
+    if admin {
+        beside.extend(BESIDE_ADMIN);
+    }
+    let mut out = pick(v, &beside);
     let mut keys = LOOKS.to_vec();
     if admin {
         keys.extend(SETTINGS);
@@ -302,6 +341,57 @@ fn web_settings(v: &Value, admin: bool) -> Value {
     out["values"] = pick(&v["values"], &keys);
     (out["closed"], out["web"]) = (json!(closed), json!(SETTINGS));
     out
+}
+
+/// The versions, without where anything is.
+fn web_about(v: &Value) -> Value {
+    let mut out = pick(v, &["version", "engines"]);
+    for e in out["engines"].as_array_mut().into_iter().flatten() {
+        if e[1].is_string() {
+            e[1] = json!("");
+        }
+    }
+    out
+}
+
+/// A browser's own language, and whether it wants the technical terms.
+#[derive(Clone, PartialEq)]
+pub(super) struct Words {
+    code: String,
+    terms: bool,
+}
+
+impl Words {
+    fn speak<R>(&self, f: impl FnOnce() -> R) -> R {
+        i18n::in_words(&self.code, self.terms, f)
+    }
+
+    /// `text`, made just now in this PC's language.
+    fn say(&self, text: &str) -> String {
+        let keys = i18n::recent_for(text);
+        self.speak(|| i18n::retranslate(text, &keys, &i18n::current()))
+    }
+
+    pub fn entry(&self, e: &Entry) -> Entry {
+        let message = self.speak(|| i18n::retranslate(&e.message, &e.keys, &i18n::current()));
+        Entry { message, ..e.clone() }
+    }
+
+    /// The sentences of a message; names and what was typed are others' own.
+    fn say_all(&self, v: &mut Value) {
+        const SAID: [&str; 7] = ["message", "title", "text", "error", "errors", "summary", "tip"];
+        for (_, v) in v.as_object_mut().into_iter().flatten().filter(|(k, _)| SAID.contains(&k.as_str())) {
+            match v {
+                Value::String(s) => *s = self.say(s),
+                Value::Array(all) => all.iter_mut().for_each(|v| {
+                    if let Some(s) = v.as_str() {
+                        *v = json!(self.say(s));
+                    }
+                }),
+                _ => {}
+            }
+        }
+    }
 }
 
 fn menu_allows(action: &str) -> bool {
@@ -329,6 +419,9 @@ fn shown(v: &Value, admin: bool, acting: bool) -> Option<Value> {
             if v["settings"].is_object() {
                 out["settings"] = web_settings(&v["settings"], admin);
             }
+            if admin && v["about"].is_object() {
+                out["about"] = web_about(&v["about"]);
+            }
             if v["canvas"].is_object() {
                 out["canvas"] = web_canvas(&v["canvas"]);
             }
@@ -345,6 +438,8 @@ fn shown(v: &Value, admin: bool, acting: bool) -> Option<Value> {
         }
         "settings" => json!({"ev": "settings", "settings": web_settings(&v["settings"], admin)}),
         "form" => web_form(v),
+        "about" if !admin => return None,
+        "about" => json!({"ev": "about", "about": web_about(&v["about"])}),
         // (the system proxy hangs on the PC block)
         "wizard_info" => {
             let mut out = v.clone();
@@ -741,6 +836,12 @@ impl Controller {
             self.webapp.ways_failed = routedock_core::singbox::guard::write_web_app().is_err();
         }
         self.web_app_look();
+        let folders = self.web_folders();
+        for c in self.clients.values_mut() {
+            if let Line::Web(w) = &mut c.line {
+                w.folders.clone_from(&folders);
+            }
+        }
         if self.webapp.retry.is_some_and(|t| t <= Instant::now()) {
             let others = self.webapp.pem.is_some();
             if routedock_core::webapp::port_taken(self.web_app_port(), others) {
@@ -809,9 +910,63 @@ impl Controller {
     }
 
     /// Straight to the browser, past the filter: only what this file makes for it.
-    fn web_tell(&self, n: u64, v: Value) {
+    fn web_tell(&self, n: u64, mut v: Value) {
+        if let Some(words) = self.web_words(n) {
+            words.say_all(&mut v);
+        }
         if let Some(w) = self.web(n) {
-            let _ = w.peer.send(&v);
+            let _ = w.tell(v);
+        }
+    }
+
+    fn web_folders(&self) -> Vec<String> {
+        let mut all = vec![self.log_dir(), self.log_backup_dir(), self.settings_backup_dir(), self.data_dir()];
+        all.extend(std::env::home_dir());
+        all.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(Into::into)));
+        let mut all: Vec<String> = all.iter().map(|d| d.display().to_string()).filter(|d| d.len() > 3).collect();
+        all.sort_by_key(|d| std::cmp::Reverse(d.len()));
+        all.dedup();
+        all
+    }
+
+    /// The words of browser `n`, where they are not this PC's.
+    pub(super) fn web_words(&self, n: u64) -> Option<Words> {
+        let w = self.web(n)?;
+        let (code, terms) = (i18n::current(), i18n::technical_terms());
+        let own = Words { code: w.language.clone().unwrap_or(code.clone()), terms: w.terms.unwrap_or(terms) };
+        (own != Words { code, terms }).then_some(own)
+    }
+
+    /// `v` in other words: what is made of the board anew, the rest sentence by sentence. `n`: it is for that one.
+    pub(super) fn web_spoken(&self, words: &Words, v: &Value, n: Option<u64>) -> Value {
+        let ev = v["ev"].as_str().unwrap_or("");
+        let mut out = match (ev, n) {
+            ("graph", _) => words.speak(|| self.graph_json_of(&self.view_now())),
+            ("hello", _) => {
+                let logs = v["logs"].as_array().is_some_and(|l| !l.is_empty());
+                words.speak(|| self.window_hello_of(logs, &self.view_now(), |e| entry_json(&words.entry(e))))
+            }
+            ("latency", _) => words.speak(|| json!({"ev": ev, "latency": self.latency_json()})),
+            ("conn_sites", _) => words.speak(|| json!({"ev": ev, "conn": self.conn_sites_json()})),
+            ("speed_info", _) => words.speak(|| json!({"ev": ev, "speed": self.speed_json()})),
+            ("form", Some(n)) => words.speak(|| self.form_json(n)).unwrap_or_default(),
+            _ => v.clone(),
+        };
+        match ev {
+            "form" => out["board"] = v["board"].clone(),
+            "settings" => out["settings"]["themes"] = words.speak(|| json!(themes())),
+            "graph" | "hello" | "latency" | "conn_sites" | "speed_info" | "log" => {}
+            _ => words.say_all(&mut out),
+        }
+        out
+    }
+
+    /// The language and the terms a browser asks for; what is not one of ours is not taken.
+    fn web_speaks(&mut self, n: u64, v: &Value) {
+        let known = |c: &&str| i18n::LANGUAGES.iter().any(|(l, _)| l == c);
+        let language = v["language"].as_str().filter(known).map(String::from);
+        if let Some(w) = self.web_mut(n) {
+            (w.language, w.terms) = (language, v["tech_terms"].as_bool());
         }
     }
 
@@ -831,6 +986,9 @@ impl Controller {
             peer,
             since: Instant::now(),
             session: None,
+            language: None,
+            terms: None,
+            folders: self.web_folders(),
             admin: false,
             acting: false,
             waiting: vec![],
@@ -885,6 +1043,8 @@ impl Controller {
             self.web_tell(n, json!({"ev": "web", "admin": self.web_admin(n)}));
             let settings = json!({"ev": "settings", "settings": self.settings_json()});
             self.send_to(n, &settings);
+            let about = json!({"ev": "about", "about": self.about_json()});
+            self.send_to(n, &about);
         }
     }
 
@@ -900,11 +1060,12 @@ impl Controller {
             }
         }
         let hello = self.window_hello(true);
+        let hello = self.web_words(n).map_or_else(|| hello.clone(), |w| self.web_spoken(&w, &hello, Some(n)));
         let Some(w) = self.web(n) else { return };
         let Some(mut hello) = shown(&hello, admin, false) else { return };
         hello["web"] = json!({"admin": self.web_admin(n), "build": self.web_build()});
         hello["lock"] = self.web_lock(n, false);
-        let _ = w.peer.send(&hello);
+        let _ = w.tell(hello);
     }
 
     fn web_app_sign_out(&mut self, key: &str) {
@@ -961,8 +1122,11 @@ impl Controller {
             return;
         }
         let signed_in = self.web(n).is_some_and(|w| w.session.is_some());
+        if matches!(cmd, "hello" | "web_words") {
+            self.web_speaks(n, v);
+        }
         match cmd {
-            "hello" if !signed_in => return self.web_hello(n, v["session"].as_str().unwrap_or("")),
+            "hello" | "web_words" if !signed_in => return self.web_hello(n, v["session"].as_str().unwrap_or("")),
             "lock_unlock" => {
                 return if v["kind"] == "password" {
                     self.web_password(n, v["text"].as_str().unwrap_or(""));
@@ -973,6 +1137,13 @@ impl Controller {
             "lock_otp" => return self.web_code(n, v["text"].as_str().unwrap_or("")),
             "lock_cancel" => return self.web_cancel(n),
             _ if !signed_in => return self.web_locked(n),
+            // (everything again, in them)
+            "web_words" => {
+                if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
+                    self.web_app_enter(n, key);
+                }
+                return;
+            }
             "lock_now" => {
                 if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
                     self.web_app_sign_out(&key);
@@ -1014,7 +1185,14 @@ impl Controller {
             }
         }
         let open = self.web(n).is_some_and(|w| w.admin);
-        if cmd == "settings_save" && !open || cmd == "lock_settings_open" && !self.lock.admin_separate {
+        let only_open = matches!(cmd, "settings_save" | "backup_now");
+        if only_open && !open || cmd == "lock_settings_open" && !self.lock.admin_separate {
+            return self.web_refused(n);
+        }
+        // (the page sends only what it may set: anything else was not sent by it)
+        let others = v["values"].as_object().into_iter().flatten().any(|(k, _)| !SETTINGS.contains(&k.as_str()));
+        if cmd == "settings_save" && others {
+            self.web_tell(n, json!({"ev": "error", "message": pc_only()}));
             return self.web_refused(n);
         }
         // (the settings page is always asked for, also right after another confirmation)
@@ -1452,7 +1630,6 @@ mod tests {
             "prefabs",
             "lock",
             "lock_phrase",
-            "about",
             "update",
             "web_acme",
             "file",
@@ -1468,6 +1645,12 @@ mod tests {
     fn settings_only_for_the_admin_and_never_all() {
         let v = json!({"ev": "settings", "settings": {"app_on": true, "data_dir": "C:\\x", "values": {
             "theme": 1, "timeout": 60, "web_ui_url": "http://secret", "sub_serve_url": "x", "log_dir": "C:\\x"}}});
+        let about = json!({"ev": "about", "about": {"version": "1", "app_dir": "C:\\x", "engines": [["e", "C:\\x\\e.exe", "2"], ["f", null, null]]}});
+        assert!(shown(&about, false, true).is_none());
+        assert_eq!(
+            shown(&about, true, true).unwrap()["about"],
+            json!({"version": "1", "engines": [["e", "", "2"], ["f", null, null]]})
+        );
         let plain = shown(&v, false, false).unwrap();
         assert_eq!(plain["settings"], json!({"app_on": true, "values": {"theme": 1}, "closed": true, "web": SETTINGS}));
         let admin = shown(&v, true, false).unwrap();

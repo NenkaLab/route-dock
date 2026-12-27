@@ -2,22 +2,34 @@
 //! message. A phone drops it whenever the page is out of sight, so it comes back by itself, and shows the core what
 //! this tab was given when it signed in.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use gpui::{App, AsyncApp, Global};
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast as _, prelude::Closure};
-use web_sys::{MessageEvent, WebSocket};
+use web_sys::{Event, MessageEvent, StorageEvent, WebSocket};
 use web_time::Instant;
+
+use crate::webown::Own;
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
 /// (a tab's own, gone with it)
 const SESSION: &str = "routedock-session";
+/// (the browser's, for all its tabs)
+const OWN: &str = "routedock-own";
 /// the core is told at most this often that somebody is here
 const TOUCH: Duration = Duration::from_secs(20);
 /// the core says something at least each 25 seconds: past this the line is dead, though nobody closed it (a phone that
 /// slept, another network)
 const SILENCE: Duration = Duration::from_secs(60);
+/// the page is looked at again: past this without a word (the core says one each 25) the line is taken for dead, once
+/// what was held back meanwhile had a moment to arrive
+const STALE: Duration = Duration::from_secs(30);
+const MOMENT: Duration = Duration::from_secs(1);
 /// how long the page itself is waited for (a line that swallows everything never answers)
 const LOOK: Duration = Duration::from_secs(10);
 
@@ -61,11 +73,14 @@ pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Value>) {
     let core = Sender(to_core);
     cx.set_global(Here { core: core.clone(), told: Instant::now() });
     cx.set_global(Online::Yes);
+    let own = Rc::new(RefCell::new(Own::read(&owned())));
+    follow_tabs(own.clone(), core.clone(), to_app.clone());
+    let back = watch_page();
     cx.spawn(async move |cx| {
         let (mut wait, mut build) = (1, None);
         loop {
             let began = Instant::now();
-            let opened = talk(&commands, &to_app, &mut build, cx).await;
+            let opened = talk(&commands, &to_app, &own, &back, &mut build, cx).await;
             if to_app.is_closed() {
                 break;
             }
@@ -74,13 +89,76 @@ pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Value>) {
                 return reload();
             }
             wait = if began.elapsed() > Duration::from_secs(10) { 1 } else { (wait * 2).min(15) };
-            cx.background_executor().timer(Duration::from_secs(wait)).await;
+            if rest(&back, Duration::from_secs(wait), cx).await {
+                wait = 1;
+            }
             // (what was pressed meanwhile was pressed on an old picture)
             while commands.try_recv().is_ok() {}
         }
     })
     .detach();
     (core, events)
+}
+
+fn listen<E: wasm_bindgen::convert::FromWasmAbi + 'static>(
+    to: &web_sys::EventTarget,
+    event: &str,
+    then: impl FnMut(E) + 'static,
+) {
+    let then = Closure::<dyn FnMut(E)>::new(then);
+    let _ = to.add_event_listener_with_callback(event, then.as_ref().unchecked_ref());
+    // (as long as the page)
+    then.forget();
+}
+
+/// Says when the page is in sight again, or the network is back: a hidden page's timers hardly run.
+fn watch_page() -> async_channel::Receiver<()> {
+    let (tx, back) = async_channel::bounded(1);
+    let Some(w) = web_sys::window() else { return back };
+    let Some(page) = w.document() else { return back };
+    for event in ["online", "pageshow"] {
+        let tx = tx.clone();
+        listen(&w, event, move |_: Event| {
+            let _ = tx.try_send(());
+        });
+    }
+    listen(&page.clone(), "visibilitychange", move |_: Event| {
+        if !page.hidden() {
+            let _ = tx.try_send(());
+        }
+    });
+    back
+}
+
+/// What another tab of this browser chose is taken here too (the browser tells every tab but the one that wrote it).
+fn follow_tabs(own: Rc<RefCell<Own>>, core: Sender, to_app: async_channel::Sender<Value>) {
+    let Some(w) = web_sys::window() else { return };
+    listen(&w, "storage", move |e: StorageEvent| {
+        if e.key().is_some_and(|k| k != OWN) {
+            return;
+        }
+        let done = own.borrow_mut().again(&owned());
+        done.send.iter().for_each(|v| core.send(v));
+        for v in done.show {
+            let _ = to_app.try_send(v);
+        }
+    });
+}
+
+/// Waits for `time`, or until the page is `back`: whether it was that.
+async fn rest(back: &async_channel::Receiver<()>, time: Duration, cx: &mut AsyncApp) -> bool {
+    let (tx, first) = async_channel::bounded(2);
+    let (late, back) = (tx.clone(), back.clone());
+    let _back = cx.spawn(async move |_| {
+        if back.recv().await.is_ok() {
+            let _ = tx.try_send(true);
+        }
+    });
+    let _late = cx.spawn(async move |cx| {
+        cx.background_executor().timer(time).await;
+        let _ = late.try_send(false);
+    });
+    first.recv().await.unwrap_or(false)
 }
 
 enum News {
@@ -115,6 +193,8 @@ async fn elsewhere(cx: &mut AsyncApp) -> bool {
 async fn talk(
     commands: &async_channel::Receiver<Value>,
     to_app: &async_channel::Sender<Value>,
+    own: &Rc<RefCell<Own>>,
+    back: &async_channel::Receiver<()>,
     build: &mut Option<String>,
     cx: &mut AsyncApp,
 ) -> bool {
@@ -123,10 +203,15 @@ async fn talk(
     let (tx, news) = async_channel::unbounded();
     let (opened, closed, silent) = (tx.clone(), tx.clone(), tx.clone());
     let heard = Rc::new(Cell::new(Instant::now()));
-    let last = heard.clone();
+    let (last, back) = (heard.clone(), back.clone());
     let _watch = cx.spawn(async move |cx| {
         while last.get().elapsed() < SILENCE {
-            cx.background_executor().timer(SILENCE / 4).await;
+            if rest(&back, SILENCE / 4, cx).await && last.get().elapsed() > STALE {
+                cx.background_executor().timer(MOMENT).await;
+                if last.get().elapsed() > STALE {
+                    break;
+                }
+            }
         }
         let _ = silent.try_send(News::Closed);
     });
@@ -151,16 +236,26 @@ async fn talk(
         heard.set(Instant::now());
         match n {
             News::Open => {
-                let _ = out.send_with_str(&json!({"cmd": "hello", "session": kept()}).to_string());
-                let (out, commands) = (out.clone(), commands.clone());
+                let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept()}));
+                let _ = out.send_with_str(&hello.to_string());
+                let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
                 sending = Some(cx.spawn(async move |_| {
                     while let Ok(v) = commands.recv().await {
-                        let _ = out.send_with_str(&v.to_string());
+                        let done = own.borrow_mut().take(&v);
+                        if done.keep {
+                            keep_own(&own.borrow().kept());
+                        }
+                        for v in done.show {
+                            let _ = to_app.try_send(v);
+                        }
+                        for v in done.send {
+                            let _ = out.send_with_str(&v.to_string());
+                        }
                     }
                 }));
             }
             News::Text(text) => {
-                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
                 match v["ev"].as_str().unwrap_or("") {
                     "web_session" => keep(v["session"].as_str().unwrap_or("")),
                     "web_ping" => {}
@@ -180,6 +275,7 @@ async fn talk(
                         if ev == "hello" {
                             cx.update(|cx| cx.set_global(Online::Yes));
                         }
+                        own.borrow_mut().dress(&mut v);
                         // (its texts first: the app would be in English until they come)
                         if let Some(code) = v["language"].as_str() {
                             crate::weblang::ready(code).await;
@@ -207,6 +303,18 @@ fn address() -> Option<String> {
     let path = at.pathname().ok()?;
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
     Some(format!("{scheme}://{}{folder}/ws", at.host().ok()?))
+}
+
+fn shelf() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+fn owned() -> String {
+    shelf().and_then(|s| s.get_item(OWN).ok()?).unwrap_or_default()
+}
+
+fn keep_own(own: &str) {
+    let _ = shelf().map(|s| s.set_item(OWN, own));
 }
 
 fn store() -> Option<web_sys::Storage> {

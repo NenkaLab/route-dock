@@ -55,6 +55,8 @@ mod web;
 mod webfonts;
 #[cfg(target_family = "wasm")]
 mod weblang;
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod webown;
 #[cfg(target_family = "wasm")]
 mod panel {
     #[path = "link_web.rs"]
