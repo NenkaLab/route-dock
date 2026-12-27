@@ -2151,6 +2151,7 @@
  "The lock file could not be read": "Le fichier de verrouillage n'a pas pu être lu",
  "App lock and security": "Verrouillage et sécurité",
  "RouteDock is locked": "RouteDock est verrouillé",
+ "Sign in with the admin's password. A PIN or another way does not work here": "Connectez-vous avec le mot de passe de l'administrateur. Un code PIN ou un autre moyen ne fonctionne pas ici",
  "The cards keep running. Unlock to see and change them": "Les cartes continuent de fonctionner. Déverrouillez pour les voir et les modifier",
  "Unlock": "Déverrouiller",
  "Confirm the change": "Confirmer la modification",

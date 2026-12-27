@@ -2028,6 +2028,7 @@
  "The lock file could not be read": "无法读取锁定文件",
  "App lock and security": "应用锁定与安全",
  "RouteDock is locked": "RouteDock 已锁定",
+ "Sign in with the admin's password. A PIN or another way does not work here": "请使用管理员密码登录。PIN 等其他方式在此不可用",
  "The cards keep running. Unlock to see and change them": "卡片会继续运行。解锁后才能查看和更改",
  "Unlock": "解锁",
  "Confirm the change": "确认更改",

@@ -2235,6 +2235,7 @@
  "The lock file could not be read": "잠금 파일을 읽을 수 없어요",
  "App lock and security": "앱 잠금 및 보안",
  "RouteDock is locked": "RouteDock이 잠겨 있어요",
+ "Sign in with the admin's password. A PIN or another way does not work here": "관리자 비밀번호로 로그인하세요. PIN 등 다른 방법은 쓸 수 없습니다",
  "The cards keep running. Unlock to see and change them": "카드는 계속 동작해요. 보거나 바꾸려면 잠금을 해제하세요",
  "Unlock": "잠금 해제",
  "Confirm the change": "변경 확인",

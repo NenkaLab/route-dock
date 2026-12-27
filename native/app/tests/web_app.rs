@@ -663,7 +663,9 @@ fn the_settings_open_for_the_admin_alone() {
     assert_eq!(open["settings"]["values"]["timeout"], 60);
 
     // a browser: that the window is open opens nothing in it
+    // (a user has a password too: nothing says that it must be the admin's)
     let (_, hello) = b.sign_in(&USER);
+    assert_eq!(hello["lock"]["admin_password"], false);
     assert_eq!((&hello["web"]["admin"], &hello["settings"]["closed"]), (&json!("locked"), &json!(true)));
     assert!(hello["settings"]["values"]["timeout"].is_null());
     b.refused(json!({"cmd": "settings_save", "values": {"timeout": 5}}));
@@ -807,5 +809,26 @@ fn other_devices_need_https_and_its_certificate() {
     let told = save(&mut app, files, &|v| v["web_app_shut"] != "");
     assert_eq!(text(&told, "web_app_url_far"), "");
     assert!(far(app.port).is_none() && get(&text(&told, "web_app_url")).contains("200 OK"));
+    app.end();
+}
+
+#[test]
+fn the_sign_in_page_says_when_only_the_admin_has_a_password() {
+    let mut app = App::start("adminonly");
+    let policy = json!({"lock_on_open": false, "idle_minutes": 0, "lock_on_os_lock": false, "grace_minutes": 0,
+        "wipe_after": 0, "autostart": "prompt"});
+    app.pc(json!({"cmd": "lock_setup", "kind": "pin", "text": "135790", "words": 12, "policy": policy}));
+    app.pc_expect(is("lock_phrase"));
+    app.pc(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": *ADMIN}));
+    app.pc_expect(is("lock_confirm"));
+    app.pc(json!({"cmd": "lock_unlock", "kind": "pin", "text": "135790"}));
+    app.pc_expect(|v| v["lock"]["admin_separate"] == true);
+    let url = app.web_on(&ADMIN);
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello", "session": ""}));
+    let hello = b.expect(is("hello"));
+    assert_eq!((&hello["lock"]["locked"], &hello["lock"]["admin_password"]), (&json!(true), &json!(true)));
+    b.password(&ADMIN);
+    assert_eq!(b.expect(|v| v["ev"] == "hello" && v["lock"]["locked"] == false)["web"]["admin"], "locked");
     app.end();
 }

@@ -45,6 +45,9 @@ actions!(
 
 const CONTEXT: &str = "TextField";
 
+/// what an input method is told a secret is made of
+pub const DOT: char = '\u{2022}';
+
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
     let (word_left, word_right) = super::word_keys();
@@ -96,6 +99,9 @@ pub struct TextField {
     scroll: Pixels,
     selecting: bool,
     menu: EditMenu,
+    /// counts the changes of a secret
+    #[cfg(target_family = "wasm")]
+    typed: u32,
 }
 
 impl TextField {
@@ -116,6 +122,8 @@ impl TextField {
             scroll: px(0.),
             selecting: false,
             menu: EditMenu::default(),
+            #[cfg(target_family = "wasm")]
+            typed: 0,
         }
     }
 
@@ -204,8 +212,30 @@ impl TextField {
 
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
+        #[cfg(target_family = "wasm")]
+        self.hide_typed(cx);
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
+    }
+
+    /// A phone's keyboard writes in the page's element by itself. That is made dots once the typing rests: at each
+    /// letter it could start the keyboard over.
+    #[cfg(target_family = "wasm")]
+    fn hide_typed(&mut self, cx: &mut Context<Self>) {
+        if !self.secret {
+            return;
+        }
+        self.typed = self.typed.wrapping_add(1);
+        let turn = self.typed;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let rests = this.read_with(cx, |t, _| t.secret && t.typed == turn && t.edit.marked.is_none());
+            // (outside of any update: the event comes back into the window at once)
+            if rests.unwrap_or(false) {
+                crate::web::hide_typed();
+            }
+        })
+        .detach();
     }
 
     fn selection_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -356,7 +386,10 @@ impl EntityInputHandler for TextField {
     ) -> Option<String> {
         let r = self.edit.range_from_utf16(&r16);
         actual.replace(self.edit.range_to_utf16(&r));
-        Some(self.edit.text[r].to_string())
+        let text = &self.edit.text[r];
+        // (a browser keeps this in an element of the page, which anything in the page can read; the input method goes
+        // by its length)
+        Some(if self.secret { DOT.to_string().repeat(text.encode_utf16().count()) } else { text.to_string() })
     }
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         Some(UTF16Selection { range: self.edit.range_to_utf16(&self.edit.selected), reversed: self.edit.reversed })
@@ -789,6 +822,22 @@ mod tests {
         eye(&mut cx);
         f.update(&mut cx, |f, cx| f.set_text("", cx));
         assert!(masked(&cx));
+    }
+
+    #[gpui::test]
+    fn a_secret_is_not_told_to_the_input_method(cx: &mut TestAppContext) {
+        let (_, f, mut cx) = secret(cx);
+        let told = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| f.update(cx, |f, cx| f.text_for_range(1..5, &mut None, window, cx))).unwrap()
+        };
+        // (two of UTF-16 for one letter: as long as the text all the same)
+        f.update(&mut cx, |f, cx| f.set_text("a\u{1f600}\u{d55c}b", cx));
+        assert_eq!(told(&mut cx), "\u{2022}".repeat(4));
+        // shown on the screen it is still not told
+        eye(&mut cx);
+        assert_eq!(told(&mut cx), "\u{2022}".repeat(4));
+        f.update(&mut cx, |f, _| f.set_secret(false));
+        assert_eq!(told(&mut cx), "\u{1f600}\u{d55c}b");
     }
 
     #[test]

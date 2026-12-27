@@ -2184,6 +2184,7 @@
  "The lock file could not be read": "No se pudo leer el archivo de bloqueo",
  "App lock and security": "Bloqueo y seguridad",
  "RouteDock is locked": "RouteDock está bloqueado",
+ "Sign in with the admin's password. A PIN or another way does not work here": "Inicia sesión con la contraseña del administrador. Un PIN u otro método no funciona aquí",
  "The cards keep running. Unlock to see and change them": "Las tarjetas siguen funcionando. Desbloquea para verlas y cambiarlas",
  "Unlock": "Desbloquear",
  "Confirm the change": "Confirmar el cambio",
