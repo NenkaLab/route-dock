@@ -3,7 +3,7 @@
 //! does, answers its hello like controller.rs `panel_hello`, sends a "panel" event a second with moving rates,
 //! and prints and applies the commands the panel sends.
 //!
-//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--admin-on] [--otp] [--large] [--edit <block>] [--programs] [--exe path\to\panel.exe]
+//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--admin-on] [--otp] [--large] [--edit <block>] [--programs] [--file new|locked|ready] [--exe path\to\panel.exe]
 //!
 //! With --window it starts the window instead (as the tray's "Open"): answers its hello with the canvas of
 //! `sample-graph.json` built by the core as controller.rs does, does the window's canvas edits (move, connect,
@@ -33,6 +33,22 @@ fn grouped(mut g: Graph) -> Graph {
         relays.iter_mut().find(|r| r["id"] == json!(id)).unwrap()["name"] = json!(name);
     }
     g
+}
+
+/// A backup being saved ("new") or opened, as controller/setfile.rs tells it.
+fn opened_file(stage: &str) -> Value {
+    let mut v = json!({"ev": "file", "stage": stage, "kind": "settings", "sealed": true, "name": "a.rdconf", "path": "C:/x/RouteDock-backup-2026-12-28.rdconf",
+        "meta": {"app": "RouteDock", "app_version": "4.11.0", "created": 1_798_434_180, "os": "windows",
+            "encrypted": "all", "holds": {}},
+        "cards": 6, "exits": 4, "others": 3, "routines": 2, "profiles": 2, "snippets": 1, "prefabs": 1,
+        "servers": "a.example, b.example", "cautions": ["루틴: 2개"], "pc": "DESKTOP-1", "note": "집 PC 옮기기 전"});
+    // (inside the encryption)
+    if stage == "locked" {
+        for k in ["servers", "cautions", "pc", "note"] {
+            v[k] = Value::Null;
+        }
+    }
+    v
 }
 
 fn main() {
@@ -1417,6 +1433,13 @@ fn serve_window(
             assert_eq!(v["panel"], false);
             // (--edit <block>: its sheet is open from the start)
             let args: Vec<String> = std::env::args().collect();
+            if let Some(stage) = args.iter().position(|a| a == "--file").and_then(|i| args.get(i + 1)).cloned() {
+                let send = send.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(2));
+                    send(opened_file(&stage));
+                });
+            }
             confirmed = args
                 .iter()
                 .position(|a| a == "--edit")
@@ -1789,6 +1812,11 @@ fn serve_window(
             settings["log_files"] =
                 json!({"count": 0, "bytes": 0, "text": routedock_core::i18n::tr("No saved log files")});
             send(json!({"ev": "settings", "settings": settings}));
+            continue;
+        }
+        // (--file: any password opens it)
+        if cmd == "file_open" {
+            send(opened_file("ready"));
             continue;
         }
         if ["backup_now", "backup", "restore", "restart"].contains(&cmd) {

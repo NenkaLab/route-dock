@@ -1757,14 +1757,16 @@ mod tests {
         assert!(!cx.did_prompt_for_new_path());
         cx.simulate_keystrokes("backspace backspace");
         cx.simulate_input("rse");
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("before the move");
         cx.simulate_keystrokes("enter");
         settle(cx);
         cx.simulate_new_path_selection(|dir| Some(dir.join("a.rdconf")));
         settle(cx);
         let v = said();
         assert_eq!(
-            (v["cmd"].as_str(), v["kind"].as_str(), v["password"].as_str()),
-            (Some("file_save"), Some("settings"), Some("correct horse"))
+            (v["cmd"].as_str(), v["kind"].as_str(), v["password"].as_str(), v["note"].as_str()),
+            (Some("file_save"), Some("settings"), Some("correct horse"), Some("before the move"))
         );
         assert!(v["path"].as_str().unwrap().ends_with("a.rdconf"));
         assert_eq!(at(cx), None);

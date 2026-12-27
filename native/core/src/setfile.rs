@@ -6,7 +6,7 @@
 //! ```text
 //! 14 bytes  89 "ROUTEDOCK" 0D 0A 1A 0A   what it is (an editor that saves it as text breaks these)
 //!  2        the layout's version, 4 the head's length (little endian)
-//!           the head: {"kind": "settings", "meta": {"app", "app_version", "created"},
+//!           the head: {"kind": "settings", "meta": {"app", "app_version", "created", "os", "holds"},
 //!               "key": {"algorithm": "argon2id", "memory_kib", "passes", "lanes", "salt"},
 //!               "cipher": "chacha20-poly1305"}
 //!           the content: nonce | ciphertext and tag, or without a password (no "key" and "cipher") as it is
@@ -14,10 +14,11 @@
 //! ```
 //! The head and the content are JSON, deflated.
 //!
-//! What is outside the content can be read without the password, so it says nothing of what is inside; it is bound to
-//! the encryption all the same (the AEAD's additional data), so nothing of the file can be changed without the
-//! password. The checksum keeps nobody out (anyone can make a new one, also of a file without a password): it tells a
-//! file broken on its way, or edited as text, before a password is asked for.
+//! What is outside the content can be read without the password, so of what is inside it says only how much there is
+//! ([`Counts`]), no names or addresses; it is bound to the encryption all the same (the AEAD's additional data), so
+//! nothing of the file can be changed without the password. The checksum keeps nobody out (anyone can make a new one,
+//! also of a file without a password): it tells a file broken on its way, or edited as text, before a password is
+//! asked for.
 //! Inside is a [`Payload`]: the settings with the type of every field ([`Types`]). A value that is not of its
 //! field's type makes the file damaged, and a field this version knows differently is told before it is used.
 
@@ -102,13 +103,74 @@ impl Content {
     }
 }
 
-/// Who made it and when (readable without the password)
+/// How much is in it
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counts {
+    pub cards: usize,
+    pub exits: usize,
+    /// routers and relays
+    pub others: usize,
+    pub routines: usize,
+    /// None: the file says nothing of them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippets: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefabs: Option<usize>,
+}
+
+impl Counts {
+    pub fn of(global: &Obj, graph: &Obj) -> Counts {
+        let n = |o: &Obj, k: &str| o.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+        Counts {
+            cards: n(graph, "inbounds"),
+            exits: n(graph, "outbounds"),
+            others: n(graph, "routers") + n(graph, "relays"),
+            routines: n(global, "routines"),
+            ..Counts::default()
+        }
+    }
+}
+
+/// Who made it, when and how much is in it (readable without the password). The automatic backups have it too
+/// ([`config::with_meta`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub app: String,
     pub app_version: String,
     /// seconds since 1970, UTC
     pub created: i64,
+    /// "windows", "macos" or "linux" ("": up to 4.10 no file said it, nor what follows)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Counts>,
+    /// it had passwords or keys, which are not in the file
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_left_out: bool,
+    /// a backup RouteDock made by itself
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// a backup's: "all", "secrets" or "none" (one of these files tells it by its key)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub encrypted: String,
+}
+
+impl Meta {
+    pub fn now(holds: Counts) -> Meta {
+        Meta {
+            app: "RouteDock".into(),
+            app_version: crate::update::current_version().into(),
+            created: lock::now(),
+            os: std::env::consts::OS.into(),
+            holds: Some(holds),
+            secrets_left_out: false,
+            auto: false,
+            encrypted: String::new(),
+        }
+    }
 }
 
 /// how the key is made from the password
@@ -312,6 +374,15 @@ pub struct Payload {
     /// with their earlier versions: copies on the boards may follow one of those
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefabs: Option<Vec<Prefab>>,
+    /// the PC a backup is of
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pc: String,
+    /// what the user wrote about it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// for [`Meta::secrets_left_out`]
+    #[serde(skip)]
+    pub secrets_left_out: bool,
 }
 
 /// blocks kept under a name: a profile or a snippet
@@ -332,6 +403,18 @@ impl Payload {
             profiles: None,
             snippets: None,
             prefabs: None,
+            pc: String::new(),
+            note: String::new(),
+            secrets_left_out: false,
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            profiles: self.profiles.as_ref().map(Vec::len),
+            snippets: self.snippets.as_ref().map(Vec::len),
+            prefabs: self.prefabs.as_ref().map(Vec::len),
+            ..Counts::of(&self.global, &self.graph)
         }
     }
 
@@ -386,11 +469,7 @@ pub fn write(kind: Content, payload: &Payload, password: Option<&str>) -> Result
     let (memory_kib, passes, lanes) = lock::KDF;
     let head = Head {
         kind,
-        meta: Meta {
-            app: "RouteDock".into(),
-            app_version: crate::update::current_version().into(),
-            created: lock::now(),
-        },
+        meta: Meta { secrets_left_out: payload.secrets_left_out, ..Meta::now(payload.counts()) },
         key: password.map(|_| {
             let salt = lock::b64(&lock::random::<16>());
             KeyFrom::Argon2id { memory_kib, passes, lanes, salt }
@@ -633,6 +712,8 @@ mod tests {
         assert_eq!((&p.global, &p.graph), (&global, &graph));
         assert_eq!(p.types.inbound["port"], Field { kind: FieldType::Integer, optional: false });
         assert_eq!(p.types.inbound["auth_enabled"].kind, FieldType::Bool);
+        let holds = Counts { cards: 2, exits: 1, others: 1, routines: 1, ..Counts::default() };
+        assert_eq!((h.meta.holds, h.meta.os.as_str()), (Some(holds), std::env::consts::OS));
         // (one card goes somewhere, the other nowhere)
         assert_eq!(p.types.inbound_block["target"], Field { kind: FieldType::Text, optional: true });
         // what this version wrote it knows
@@ -717,6 +798,38 @@ mod tests {
             let other = with_head(&text, |h| h["kind"] = json!(kind.key()));
             assert_eq!(head(&sum_again(other)).unwrap_err(), Error::Damaged("key".into()));
         }
+    }
+
+    /// The files of 4.10 and before say less, and what a later version adds is passed over (as 4.10 does with what
+    /// this one added).
+    #[test]
+    fn heads_that_say_less_or_more() {
+        let (global, graph) = settings();
+        let p = Payload { note: "before the move".into(), pc: "DESK".into(), ..Payload::settings(&global, &graph) };
+        let file = super::write(Content::Settings, &p, Some(PW)).unwrap();
+        assert!(!has(&inflate(&file[START..parts(&file).unwrap().1.start], MAX_HEAD).unwrap(), "DESK"));
+        let back = read(&file, PW).unwrap();
+        assert_eq!((back.note.as_str(), back.pc.as_str()), ("before the move", "DESK"));
+        let old = with_head(&file, |h| {
+            h["meta"] = json!({"app": "RouteDock", "app_version": "4.10.0", "created": 1_798_243_200});
+        });
+        let meta = head(&sum_again(old)).unwrap().meta;
+        assert_eq!((meta.app_version.as_str(), meta.os.as_str(), meta.holds), ("4.10.0", "", None));
+        let later = with_head(&file, |h| {
+            h["meta"]["color"] = json!("red");
+            h["meta"]["holds"]["themes"] = json!(2);
+        });
+        assert_eq!(head(&sum_again(later)).unwrap().meta.holds, Some(p.counts()));
+        // (4.10's own form of the head)
+        #[derive(Deserialize)]
+        struct Meta410 {
+            app: String,
+            app_version: String,
+            created: i64,
+        }
+        let h = serde_json::to_value(head(&file).unwrap().meta).unwrap();
+        let m = Meta410::deserialize(&h).unwrap();
+        assert!(m.app == "RouteDock" && !m.app_version.is_empty() && m.created > 0);
     }
 
     /// the kept profiles, snippets and prefabs go along, and their values are looked at like the board's

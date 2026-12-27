@@ -4,7 +4,7 @@
 
 use super::*;
 use routedock_core::prefabs::{self, Prefab};
-use routedock_core::setfile::{self, Content, Error, Meta, Named, Payload};
+use routedock_core::setfile::{self, Content, Counts, Error, Meta, Named, Payload};
 use std::io::Read;
 
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
@@ -25,6 +25,9 @@ const KEPT: [&str; 9] = [
 /// how many names a line of the preview lists
 const NAMES: usize = 5;
 
+/// the most letters a file's note and PC name are shown with
+const MAX_NOTE: usize = 200;
+
 #[derive(Default)]
 pub(super) struct SetFile {
     /// a file the user opened (a double click) that no window has shown yet
@@ -40,21 +43,23 @@ struct Opened {
     what: Payload,
 }
 
-/// What is in it, for the window: how many blocks of what kind, and the servers' addresses.
-fn holds(graph: &Map<String, Value>, msg: &mut Value) {
-    let list = |k: &str| graph.get(k).and_then(Value::as_array).into_iter().flatten();
-    let servers = list("outbounds").filter_map(|n| n["outbound"]["host"].as_str());
-    msg["cards"] = json!(list("inbounds").count());
-    msg["exits"] = json!(list("outbounds").count());
-    msg["others"] = json!(list("routers").count() + list("relays").count());
-    msg["servers"] = json!(names(servers));
+/// What is in it, for the window: how much of what, and the servers' addresses.
+fn holds(p: &Payload, msg: &mut Value) {
+    count(p.counts(), msg);
+    let exits = p.graph.get("outbounds").and_then(Value::as_array).into_iter().flatten();
+    msg["servers"] = json!(names(exits.filter_map(|n| n["outbound"]["host"].as_str())));
 }
 
-/// ... and of a whole backup how many profiles, snippets and prefabs (null: it says nothing of them)
-fn holds_kept(p: &Payload, msg: &mut Value) {
-    msg["profiles"] = json!(p.profiles.as_ref().map(Vec::len));
-    msg["snippets"] = json!(p.snippets.as_ref().map(Vec::len));
-    msg["prefabs"] = json!(p.prefabs.as_ref().map(Vec::len));
+fn count(n: Counts, msg: &mut Value) {
+    for (k, v) in json!(n).as_object().into_iter().flatten() {
+        msg[k.as_str()] = v.clone();
+    }
+}
+
+/// a text from a file or a window, for one line
+fn line(text: &str) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_NOTE).collect();
+    text.trim().to_string()
 }
 
 /// a board without what is only true of now
@@ -82,8 +87,8 @@ enum Looked {
     Locked(Content, Meta),
     /// a file without one
     Open(Content, Meta, Box<Payload>),
-    /// a plain backup, already read
-    Plain(Box<config::Loaded>),
+    /// an automatic backup or an older version's, already read
+    Plain(Box<config::Loaded>, Option<Meta>),
 }
 
 fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
@@ -113,14 +118,20 @@ fn why(e: Error) -> String {
     }
 }
 
+/// what the window says of it (the file itself tells it by its key)
+fn encrypted(meta: Meta, is: bool) -> Meta {
+    Meta { encrypted: if is { "all" } else { "none" }.into(), ..meta }
+}
+
 fn look(path: &str) -> Result<Looked, String> {
     let file = read_bytes(path)?;
     if setfile::is_ours(&file) {
         let h = setfile::head(&file).map_err(why)?;
         if h.key.is_some() {
-            return Ok(Looked::Locked(h.kind, h.meta));
+            return Ok(Looked::Locked(h.kind, encrypted(h.meta, true)));
         }
-        return setfile::read(&file, None).map(|p| Looked::Open(h.kind, h.meta, Box::new(p))).map_err(why);
+        let p = setfile::read(&file, None).map_err(why)?;
+        return Ok(Looked::Open(h.kind, encrypted(h.meta, false), Box::new(p)));
     }
     let text = String::from_utf8(file).map_err(|_| why(Error::NotOurs))?;
     // (any JSON would read as empty settings)
@@ -133,7 +144,7 @@ fn look(path: &str) -> Result<Looked, String> {
         Ok(l) if !l.notes.undecryptable.is_empty() => Err(tr(
             "This backup's passwords are locked to the PC and user account that made it; restore it there, or make the backup with \"Restorable on other PCs\"",
         )),
-        Ok(l) => Ok(Looked::Plain(Box::new(l))),
+        Ok(l) => Ok(Looked::Plain(Box::new(l), config::meta_of(&text))),
         Err(e) => Err(tr("This is not a RouteDock settings file: {e}").replace("{e}", &format!("{e:?}"))),
     }
 }
@@ -209,14 +220,16 @@ impl Controller {
     pub(super) fn file_new(&mut self, client: u64, v: &Value) {
         let kind = Content::of_key(v["kind"].as_str().unwrap_or(""));
         let Some((kind, p)) = kind.and_then(|k| Some((k, self.file_payload(k, &v["what"], true)?))) else { return };
-        // (a prefab's passwords: they go along only under one)
-        let secrets =
-            kind == Content::Prefab && self.prefabs.list.iter().any(|x| x.id == p.id && x.without_secrets() != x.graph);
+        // (they go along only under a password)
+        let secrets = kind == Content::Prefab && self.prefab_has_secrets(&p.id);
         let mut msg = json!({"ev": "file", "stage": "new", "kind": kind.key(), "what": v["what"], "title": p.name,
             "name": kind.file_name(&p.name), "sealed": kind.always_sealed(), "secrets": secrets});
-        holds(&p.graph, &mut msg);
-        holds_kept(&p, &mut msg);
+        holds(&p, &mut msg);
         self.send_to(client, &msg);
+    }
+
+    fn prefab_has_secrets(&self, id: &str) -> bool {
+        self.prefabs.list.iter().any(|x| x.id == id && x.without_secrets() != x.graph)
     }
 
     /// What a file of `kind` holds. `sealed`: it goes under a password.
@@ -246,7 +259,8 @@ impl Controller {
             Content::Prefab => {
                 let p = self.prefabs.list.iter().find(|p| Some(p.id.as_str()) == what.as_str())?;
                 let graph = if sealed { p.graph.clone() } else { p.without_secrets() };
-                Some(Payload { id: p.id.clone(), ..Payload::blocks(&p.name, &graph) })
+                let secrets_left_out = !sealed && self.prefab_has_secrets(&p.id);
+                Some(Payload { id: p.id.clone(), secrets_left_out, ..Payload::blocks(&p.name, &graph) })
             }
         }
     }
@@ -275,7 +289,7 @@ impl Controller {
         list.iter().map(named).collect()
     }
 
-    /// {"kind", "what", "path", "password": "" = without one}
+    /// {"kind", "what", "path", "password": "" = without one, "note"}
     pub(super) fn file_save(&mut self, client: u64, v: &Value) {
         let path = v["path"].as_str().unwrap_or("").to_string();
         let password = v["password"].as_str().filter(|p| !p.is_empty()).map(|p| zeroize::Zeroizing::new(p.to_string()));
@@ -286,9 +300,14 @@ impl Controller {
         };
         let what = self.file_payload(kind, &v["what"], password.is_some());
         // (another window may have changed the list since the question)
-        let Some(what) = what.filter(|p| v["title"].as_str().is_none_or(|t| t == p.name)) else {
+        let Some(mut what) = what.filter(|p| v["title"].as_str().is_none_or(|t| t == p.name)) else {
             return self.notice(client, false, &title, &tr("It is not there any more"));
         };
+        what.note = line(v["note"].as_str().unwrap_or(""));
+        // (the other kinds are for somebody else as often as not)
+        if kind == Content::Settings {
+            what.pc = routedock_core::util::pc_name();
+        }
         let tx = self.tx.clone();
         // (making the key takes a moment)
         std::thread::spawn(move || {
@@ -339,14 +358,17 @@ impl Controller {
         std::thread::spawn(move || {
             let looked = look(&path);
             let _ = tx.send(Msg::Work(Box::new(move |c: &mut Controller| match looked {
-                Ok(Looked::Locked(kind, m)) => c.send_to(
-                    client,
-                    &json!({"ev": "file", "stage": "locked", "path": path, "kind": kind.key(), "meta": m}),
-                ),
+                Ok(Looked::Locked(kind, m)) => {
+                    let mut msg = json!({"ev": "file", "stage": "locked", "path": path, "kind": kind.key(), "meta": m});
+                    if let Some(n) = m.holds {
+                        count(n, &mut msg);
+                    }
+                    c.send_to(client, &msg);
+                }
                 Ok(Looked::Open(kind, m, p)) => c.file_ready(client, path, kind, *p, Some(m)),
-                Ok(Looked::Plain(l)) => {
+                Ok(Looked::Plain(l, m)) => {
                     let p = Payload::settings(&l.global, &l.graph);
-                    c.file_ready(client, path, Content::Settings, p, None);
+                    c.file_ready(client, path, Content::Settings, p, m);
                 }
                 Err(e) => c.notice(client, false, &tr("Open a file"), &e),
             })));
@@ -362,7 +384,10 @@ impl Controller {
                 setfile::read(&file, Some(&password)).map(|p| (head, p)).map_err(why)
             });
             let _ = tx.send(Msg::Work(Box::new(move |c: &mut Controller| match read {
-                Ok((head, p)) => c.file_ready(client, path, head.kind, p, Some(head.meta)),
+                Ok((head, p)) => {
+                    let meta = encrypted(head.meta, head.key.is_some());
+                    c.file_ready(client, path, head.kind, p, Some(meta));
+                }
                 Err(e) => c.send_to(client, &json!({"ev": "file", "stage": "refused", "path": path, "text": e})),
             })));
         });
@@ -410,9 +435,8 @@ impl Controller {
             cautions.push(text.replace("{names}", &names(lost.iter().map(String::as_str))));
         }
         let mut msg = json!({"ev": "file", "stage": "ready", "path": path, "meta": meta, "kind": kind.key(),
-            "title": what.name, "there": there, "cautions": cautions});
-        holds(&what.graph, &mut msg);
-        holds_kept(&what, &mut msg);
+            "title": what.name, "there": there, "cautions": cautions, "pc": line(&what.pc), "note": line(&what.note)});
+        holds(&what, &mut msg);
         self.setfile.opened = Some(Opened { client, path, kind, what });
         self.send_to(client, &msg);
     }
