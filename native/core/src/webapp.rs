@@ -40,6 +40,18 @@ const PING: Duration = Duration::from_secs(25);
 /// what a browser that has not signed in may say: so much at once, and so much more each second
 const WORDS: f32 = 60.;
 const WORDS_EACH: f32 = 1.;
+
+/// Tests: the folder that stands for the built page's
+static TEST_SITE: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
+
+pub fn set_test_site(dir: &std::path::Path) {
+    *TEST_SITE.write().unwrap() = Some(dir.to_path_buf());
+}
+
+pub fn test_site() -> Option<std::path::PathBuf> {
+    TEST_SITE.read().unwrap().clone()
+}
+
 /// client numbers: far from the windows', which count up from 0
 const FIRST: u64 = 1 << 40;
 

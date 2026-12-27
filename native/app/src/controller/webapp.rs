@@ -1355,6 +1355,9 @@ fn web_app_needs(what: &str) -> String {
 /// The built page, beside the program or in the app bundle's Resources. (native/ui/web/build.py; debug builds:
 /// ROUTEDOCK_WEB names another folder)
 fn web_folder() -> PathBuf {
+    if let Some(dir) = routedock_core::webapp::test_site() {
+        return dir;
+    }
     #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("ROUTEDOCK_WEB") {
         return dir.into();

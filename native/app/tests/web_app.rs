@@ -75,8 +75,10 @@ impl App {
             std::fs::create_dir_all(site.join(dir)).unwrap();
         }
         std::fs::write(site.join("index.html.gz"), packed(b"<script type=\"module\">1</script>")).unwrap();
-        // SAFETY: the tests of this file take turns, and nothing else reads it meanwhile
-        unsafe { std::env::set_var("ROUTEDOCK_WEB", &site) };
+        routedock_core::webapp::set_test_site(&site);
+        // (its own key file: on macOS the keychain asks before another program reads the key, and nobody answers)
+        // SAFETY: the tests of this file take turns, and the core that reads it is not started yet
+        unsafe { std::env::set_var("ROUTEDOCK_HOME", &home) };
         let port = routedock_core::util::free_port().unwrap();
         let card = routedock_core::util::free_port().unwrap();
         let settings = json!({
