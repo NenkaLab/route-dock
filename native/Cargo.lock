@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "routedock"
-version = "4.8.0"
+version = "4.9.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "routedock-core"
-version = "4.8.0"
+version = "4.9.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
