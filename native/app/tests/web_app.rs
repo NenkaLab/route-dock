@@ -761,6 +761,37 @@ fn the_settings_open_for_the_admin_alone() {
     app.end();
 }
 
+#[test]
+fn the_admins_code_is_asked_of_the_admin_alone() {
+    let mut app = App::start("admin-code");
+    app.lock();
+    let url = app.web_on(&USER);
+    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": *ADMIN}), &USER);
+    app.pc_expect(|v| v["lock"]["admin_separate"] == true);
+    app.pc(json!({"cmd": "lock_otp_new", "admin": true}));
+    let new = app.pc_expect(is("lock_otp_new"));
+    let secret = routedock_core::totp::unbase32(new["secret"].as_str().unwrap()).unwrap();
+    let code = |ahead: i64| {
+        let step = routedock_core::totp::step_of(routedock_core::lock::now()) + ahead;
+        format!("{:06}", routedock_core::totp::code_at(&secret, step))
+    };
+    app.confirmed(json!({"cmd": "lock_otp_on", "code": code(0), "when": "change"}), &ADMIN);
+    app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["codes"] == json!({"user": "", "admin": "change"}));
+    let mut b = Browser::open(&url);
+    b.sign_in(&USER);
+    b.send(json!({"cmd": "lock_settings_open"}));
+    b.expect(is("lock_confirm"));
+    b.password(&ADMIN);
+    b.expect(is("lock_otp"));
+    b.send(json!({"cmd": "lock_otp", "text": code(1)}));
+    b.expect(|v| v["ev"] == "settings" && v["settings"]["closed"] == false);
+    // to sign in as well, though it is only for changes
+    let mut other = Browser::open(&url);
+    other.password(&ADMIN);
+    other.expect(is("lock_otp"));
+    app.end();
+}
+
 /// Whoever opens the next window need not be the admin.
 #[test]
 fn the_settings_lock_again_with_the_window() {

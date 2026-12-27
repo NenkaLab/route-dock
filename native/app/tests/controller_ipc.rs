@@ -3123,6 +3123,81 @@ fn app_lock_second_step() {
 }
 
 #[test]
+fn app_lock_codes_of_the_users_and_the_admin() {
+    let _serial = serial();
+    let home = std::env::temp_dir().join(format!("routedock-codes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let settings = json!({
+        "version": 3,
+        "global": {"language": "en", "singbox_path": home.join("missing.exe").display().to_string()},
+        "graph": {"inbounds": [], "outbounds": [{"id": "d", "name": "Direct", "outbound": {"type": "direct"}}]},
+    });
+    let path = home.join("config.json");
+    std::fs::write(&path, settings.to_string()).unwrap();
+    routedock_core::singbox::guard::set_run_dir(home.join("run"));
+    let h = controller::spawn(path.clone()).unwrap();
+    let (mut w, rx) = connect(&h, &h.token);
+    assert!(expect(&rx, 5, |v| v["ev"] == "hello").is_some());
+    // (one confirmation lasts for the changes here)
+    let policy = json!({"lock_on_open": false, "idle_minutes": 0, "lock_on_os_lock": false, "grace_minutes": 5,
+        "wipe_after": 0, "autostart": "prompt"});
+    let (user, admin) = (routedock_core::util::random_hex(8), routedock_core::util::random_hex(8));
+    let mut send = |v: Value| ipc::send(&mut w, &v).unwrap();
+    send(json!({"cmd": "lock_setup", "kind": "password", "text": user, "words": 12, "policy": policy}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock_phrase").is_some());
+    let code = |secret: &str, ahead: i64| {
+        let step = routedock_core::totp::step_of(routedock_core::lock::now()) + ahead;
+        format!("{:06}", routedock_core::totp::code_at(&routedock_core::totp::unbase32(secret).unwrap(), step))
+    };
+    let opened = |v: &Value| v["ev"] == "lock" && v["lock"]["locked"] == false;
+
+    // everyone's becomes the admin's
+    send(json!({"cmd": "lock_otp_new"}));
+    let new = expect(&rx, 5, |v| v["ev"] == "lock_otp_new").unwrap();
+    let ours = new["secret"].as_str().unwrap().to_string();
+    send(json!({"cmd": "lock_otp_on", "code": code(&ours, 0), "when": "unlock"}));
+    let both = json!({"user": "unlock", "admin": "unlock"});
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == both).is_some());
+    send(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": admin}));
+    let one = json!({"user": "", "admin": "unlock"});
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == one).is_some());
+    // the users' own
+    send(json!({"cmd": "lock_otp_new", "admin": false}));
+    let new = expect(&rx, 5, |v| v["ev"] == "lock_otp_new").unwrap();
+    assert_eq!(new["admin"], false);
+    let theirs = new["secret"].as_str().unwrap().to_string();
+    send(json!({"cmd": "lock_otp_on", "code": code(&theirs, 0), "when": "unlock"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == both).is_some());
+
+    // each with their own
+    for (password, right, wrong) in [(&user, &theirs, &ours), (&admin, &ours, &theirs)] {
+        send(json!({"cmd": "lock_now"}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+        send(json!({"cmd": "lock_unlock", "kind": "password", "text": password}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock_otp").is_some());
+        send(json!({"cmd": "lock_otp", "text": code(wrong, 1)}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock_error" && v["code"] == "wrong").is_some());
+        send(json!({"cmd": "lock_otp", "text": code(right, 1)}));
+        assert!(expect(&rx, 5, opened).is_some());
+    }
+    // the users' off: they open at once, the admin does not
+    send(json!({"cmd": "lock_otp_off", "admin": false}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == one).is_some());
+    send(json!({"cmd": "lock_now"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+    send(json!({"cmd": "lock_unlock", "kind": "password", "text": user}));
+    assert!(expect(&rx, 5, opened).is_some());
+    send(json!({"cmd": "lock_now"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+    send(json!({"cmd": "lock_unlock", "kind": "password", "text": admin}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock_otp").is_some());
+    h.quit(Duration::from_secs(10));
+    routedock_core::lock::set_open(None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn app_lock_pause() {
     let _serial = serial();
     let home = std::env::temp_dir().join(format!("routedock-pause-ipc-{}", std::process::id()));

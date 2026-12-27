@@ -88,7 +88,7 @@ fn main() {
     // (--lock-on: a lock that is open and asks nothing, to look at its settings)
     let with_lock = locked || confirm || otp || args.iter().any(|a| a == "--lock-on");
     let mut lock = (with_lock || window).then(|| {
-        let mut l = FakeLock { locked, confirm, otp, ..FakeLock::new(with_lock) };
+        let mut l = FakeLock { locked, confirm, ..FakeLock::new(with_lock) };
         if otp {
             l.policy["otp"] = json!("unlock");
         }
@@ -796,8 +796,9 @@ struct FakeLock {
     locked: bool,
     /// changes ask first, unless one was confirmed in the last 20 s
     confirm: bool,
-    otp: bool,
     code_wanted: bool,
+    /// whose code is being set up: its place in the policy
+    draft: &'static str,
     fails: u32,
     wait_until: Option<Instant>,
     grace_until: Option<Instant>,
@@ -848,7 +849,17 @@ impl FakeLock {
         json!({"enabled": self.enabled, "locked": self.locked, "tray_locked": self.locked, "wait": self.wait(),
             "challenge": "", "slots": self.slots, "policy": self.policy, "admin_separate": self.admin_separate,
             "paused": self.pause.is_some(), "pause_until": self.pause.unwrap_or(0), "os_lock_known": true,
-            "idle_known": true})
+            "idle_known": true, "codes": {"user": self.code(false), "admin": self.code(true)}})
+    }
+
+    /// (kept apart as the real one keeps them: `Vault::otp_when`)
+    fn code(&self, admin: bool) -> &str {
+        let key = if self.admin_separate && admin { "otp_admin" } else { "otp" };
+        self.policy[key].as_str().unwrap_or("")
+    }
+
+    fn code_key(&self, v: &Value) -> &'static str {
+        if self.admin_separate && v["admin"] == json!(true) { "otp_admin" } else { "otp" }
     }
 
     fn phrase(words: u64) -> String {
@@ -919,13 +930,12 @@ impl FakeLock {
             }
             "lock_otp_on" if text("code") != "000000" => Some("otp_wrong"),
             "lock_otp_on" => {
-                self.policy["otp"] = v["when"].clone();
-                self.otp = true;
+                self.policy[std::mem::take(&mut self.draft)] = v["when"].clone();
                 None
             }
             "lock_otp_off" => {
-                self.policy["otp"] = json!("");
-                self.otp = false;
+                let key = self.code_key(v);
+                self.policy[key] = json!("");
                 None
             }
             "lock_admin" => {
@@ -939,6 +949,11 @@ impl FakeLock {
                             self.add("password", "Admin", &secret);
                         }
                         self.admin_separate = on;
+                        let (from, to) = if on { ("otp", "otp_admin") } else { ("otp_admin", "otp") };
+                        if let Some(code) = self.policy[from].as_str().filter(|c| !c.is_empty()).map(String::from) {
+                            self.policy[to] = json!(code);
+                            self.policy[from] = json!("");
+                        }
                         None
                     }
                 }
@@ -1000,7 +1015,9 @@ impl FakeLock {
             "lock_otp_new" => {
                 let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
                 let uri = format!("otpauth://totp/RouteDock:fake?secret={secret}&issuer=RouteDock");
-                send(json!({"ev": "lock_otp_new", "uri": uri, "secret": secret}));
+                self.draft = self.code_key(v);
+                send(json!({"ev": "lock_otp_new", "uri": uri, "secret": secret,
+                    "admin": self.draft == "otp_admin"}));
                 return true;
             }
             "lock_net_look" => {
@@ -1054,7 +1071,9 @@ impl FakeLock {
             send(json!({"ev": "lock", "lock": self.json()}));
             return true;
         }
-        if self.otp && cmd == "lock_unlock" {
+        let admin = (self.secrets.iter().zip(&self.slots))
+            .any(|(s, slot)| s.1 == kind && s.2 == text && slot["admin"] == json!(true));
+        if cmd == "lock_unlock" && self.code(admin) == "unlock" {
             self.code_wanted = true;
             send(json!({"ev": "lock_otp", "lock": self.json()}));
             return true;

@@ -476,6 +476,11 @@ pub struct Policy {
     // (left out while off: the signature of a lock file made before it still matches)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub otp: String,
+    /// with the admin lock on: the same for the admin's ways ("off" none). "": not told apart from the users' yet, as
+    /// in a lock file from before the two were
+    // (left out while not told apart: as with `otp`)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub otp_admin: String,
     /// the way the tray's panel offers first (a slot's id; "" or a slot gone: the first in the list)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tray_slot: String,
@@ -504,6 +509,7 @@ impl Default for Policy {
             wipe_after: 0,
             autostart: "prompt".into(),
             otp: String::new(),
+            otp_admin: String::new(),
             tray_slot: String::new(),
             settings_minutes: SETTINGS_MINUTES,
             lock_web: false,
@@ -528,6 +534,9 @@ impl Policy {
         }
         if !matches!(self.otp.as_str(), "unlock" | "change") {
             self.otp = String::new();
+        }
+        if !matches!(self.otp_admin.as_str(), "unlock" | "change" | "off") {
+            self.otp_admin = String::new();
         }
         if self.tray_slot.len() > 64 {
             self.tray_slot.clear();
@@ -562,10 +571,20 @@ pub struct Vault {
     /// the last code's time step: a code is taken once
     #[serde(default)]
     pub otp_last: i64,
+    /// the admin's own secret, encrypted with the admin key: the users' ways cannot read it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub otp_admin: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub otp_admin_last: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// what a TOTP secret is sealed as
 const OTP_WHAT: &str = "lock-otp";
+const OTP_ADMIN_WHAT: &str = "lock-otp-admin";
 
 /// the global settings kept readable in the lock file for the lock screen
 pub const UI_KEYS: [&str; 5] = ["language", "tech_terms", "theme", "ui_scale", "text_size"];
@@ -628,6 +647,8 @@ impl Vault {
             ui: Default::default(),
             otp: String::new(),
             otp_last: 0,
+            otp_admin: String::new(),
+            otp_admin_last: 0,
         };
         let phrase = new_recovery(words);
         v.add(&keys, &Secret::Recovery(phrase.clone()), "", true)?;
@@ -766,6 +787,7 @@ impl Vault {
     /// Turn the admin lock on or off. On: only the slots in `admins` (and the recovery phrase) keep the admin key,
     /// and at least one of them is not the phrase. Off: the roles stay as they are but are no longer asked for
     /// (their keys are not known here, so a slot without the admin key cannot get it back without its secret).
+    /// A two-step code there is the admin's once on; off again, the admin's (else the users') is everyone's.
     pub fn set_admin_separate(&mut self, keys: &Keys, on: bool, admins: &[String]) -> Result<(), String> {
         if keys.admin.is_none() {
             return Err("admin_needed".into());
@@ -783,6 +805,19 @@ impl Vault {
                     s.admin.clear();
                 }
             }
+        }
+        if on && !self.admin_separate && !self.otp.is_empty() {
+            self.split_otp(keys)?;
+            self.clear_user_otp();
+        } else if !on && !self.policy.otp_admin.is_empty() {
+            if let Some(sec) = self.admin_secret(keys) {
+                self.otp = seal_text(keys, OTP_WHAT, &crate::totp::base32(&sec));
+                self.otp_last = self.otp_admin_last;
+                self.policy.otp = self.policy.otp_admin.clone();
+            }
+            self.otp_admin.clear();
+            self.otp_admin_last = 0;
+            self.policy.otp_admin.clear();
         }
         self.admin_separate = on;
         self.sign(keys);
@@ -823,35 +858,141 @@ impl Vault {
         if self.slots.iter().any(|s| s.id == keys.slot && s.kind() == Some(Kind::Recovery)) {
             return false;
         }
-        match self.policy.otp.as_str() {
+        let (when, sealed) = match self.own_otp(keys) {
+            true => (&self.policy.otp_admin, &self.otp_admin),
+            false => (&self.policy.otp, &self.otp),
+        };
+        match when.as_str() {
             "unlock" => true,
             "change" => change,
-            _ => !self.otp.is_empty() || !self.signed_by(keys),
+            _ => !sealed.is_empty() || !self.signed_by(keys),
         }
     }
 
-    /// the second step's secret (None: none, or not this data key's)
+    /// `keys` are the admin's, and the admin's code is told apart from the users'
+    fn own_otp(&self, keys: &Keys) -> bool {
+        keys.admin.is_some() && !(self.policy.otp_admin.is_empty() && self.otp_admin.is_empty())
+    }
+
+    /// whether there is a code for who opened `keys`, whenever it is asked
+    pub fn has_otp(&self, keys: &Keys) -> bool {
+        !if self.own_otp(keys) { &self.otp_admin } else { &self.otp }.is_empty()
+    }
+
+    /// When a code is asked of the users or the admin ("" never, "unlock", "change"); without the admin lock both are
+    /// everyone.
+    pub fn otp_when(&self, admin: bool) -> &str {
+        match (self.admin_separate, admin, self.policy.otp_admin.as_str()) {
+            (true, true, "off") => "",
+            (true, true, "unlock" | "change") => &self.policy.otp_admin,
+            // (the users confirm no changes)
+            (true, false, _) if self.policy.otp == "change" => "",
+            _ => &self.policy.otp,
+        }
+    }
+
+    fn admin_secret(&self, keys: &Keys) -> Option<Zeroizing<Vec<u8>>> {
+        crate::totp::unbase32(&open_text_with(keys.admin.as_ref()?, OTP_ADMIN_WHAT, &self.otp_admin)?)
+    }
+
+    /// the second step's secret for who opened `keys` (None: none, or not this key's)
     pub fn otp_secret(&self, keys: &Keys) -> Option<Zeroizing<Vec<u8>>> {
+        if self.own_otp(keys) {
+            return self.admin_secret(keys);
+        }
         if self.otp.is_empty() {
             return None;
         }
         crate::totp::unbase32(&open_text(keys, OTP_WHAT, &self.otp)?)
     }
 
-    /// Turn the second step on with `secret` (asked as `when`: "unlock" or "change"), or off with None.
-    pub fn set_otp(&mut self, keys: &Keys, secret: Option<&[u8]>, when: &str) {
-        match secret {
-            Some(sec) => {
-                self.otp = seal_text(keys, OTP_WHAT, &crate::totp::base32(sec));
-                self.policy.otp = if when == "change" { "change" } else { "unlock" }.into();
-            }
-            None => {
-                self.otp.clear();
-                self.policy.otp.clear();
+    /// Whether `code` is right, taken so that it is not again (None: no secret to check it with). Not saved here.
+    pub fn take_otp(&mut self, keys: &Keys, code: &str, at: i64) -> Option<bool> {
+        let secret = self.otp_secret(keys)?;
+        let last = if self.own_otp(keys) { &mut self.otp_admin_last } else { &mut self.otp_last };
+        let step = crate::totp::verify(&secret, code, at, *last);
+        if let Some(step) = step {
+            *last = step;
+        }
+        Some(step.is_some())
+    }
+
+    /// Tell the admin's code apart from the users', each as it was: a code both were asked is still asked of both.
+    pub fn split_otp(&mut self, keys: &Keys) -> Result<(), String> {
+        if !self.policy.otp_admin.is_empty() {
+            return Ok(());
+        }
+        let Some(admin) = &keys.admin else { return Err("admin_needed".into()) };
+        if self.otp.is_empty() {
+            self.policy.otp_admin = "off".into();
+        } else {
+            let text = open_text(keys, OTP_WHAT, &self.otp).ok_or("otp_missing")?;
+            self.otp_admin = seal_text_with(admin, OTP_ADMIN_WHAT, &text);
+            self.otp_admin_last = self.otp_last;
+            self.policy.otp_admin = self.policy.otp.clone();
+            if self.policy.otp == "change" {
+                self.clear_user_otp();
             }
         }
-        self.otp_last = 0;
         self.sign(keys);
+        Ok(())
+    }
+
+    fn clear_user_otp(&mut self) {
+        self.otp.clear();
+        self.otp_last = 0;
+        self.policy.otp.clear();
+    }
+
+    /// Turn the second step on with `secret` (asked as `when`: "unlock" or "change"), or off with None. `admin`: the
+    /// admin's, with the admin lock on; without it the code is everyone's.
+    pub fn set_otp(&mut self, keys: &Keys, admin: bool, secret: Option<&[u8]>, when: &str) -> Result<(), String> {
+        if self.admin_separate {
+            self.split_otp(keys)?;
+        }
+        let when = if when == "change" { "change" } else { "unlock" };
+        match (self.admin_separate && admin, secret) {
+            (true, Some(sec)) => {
+                let key = keys.admin.as_ref().ok_or("admin_needed")?;
+                self.otp_admin = seal_text_with(key, OTP_ADMIN_WHAT, &crate::totp::base32(sec));
+                self.otp_admin_last = 0;
+                self.policy.otp_admin = when.into();
+            }
+            (true, None) => {
+                self.otp_admin.clear();
+                self.otp_admin_last = 0;
+                self.policy.otp_admin = "off".into();
+            }
+            (false, Some(sec)) => {
+                self.otp = seal_text(keys, OTP_WHAT, &crate::totp::base32(sec));
+                self.otp_last = 0;
+                self.policy.otp = if self.admin_separate { "unlock" } else { when }.into();
+            }
+            (false, None) => self.clear_user_otp(),
+        }
+        self.sign(keys);
+        Ok(())
+    }
+
+    /// The policy as the user chose it. The codes go on and off with [`Vault::set_otp`]: here only when they are asked.
+    pub fn set_policy(&mut self, keys: &Keys, policy: Policy) -> Result<(), String> {
+        let mut p = policy.clean();
+        let asked = |when: &str| matches!(when, "unlock" | "change");
+        // (told apart only for a change to the admin's: an older RouteDock cannot read the file after it)
+        if self.admin_separate && asked(&p.otp_admin) && !self.otp.is_empty() {
+            self.split_otp(keys)?;
+        }
+        if self.otp.is_empty() {
+            p.otp.clear();
+        } else if self.admin_separate || p.otp.is_empty() {
+            p.otp = self.policy.otp.clone();
+        }
+        if !asked(&self.policy.otp_admin) || !asked(&p.otp_admin) {
+            p.otp_admin = self.policy.otp_admin.clone();
+        }
+        self.policy = p;
+        self.sign(keys);
+        Ok(())
     }
 
     /// seconds to wait before the next try (0 = now)
@@ -1031,15 +1172,14 @@ pub fn otp_attempt(dir: &Path, keys: &Keys, code: &str, at: i64, wipe: impl FnOn
     if wait > 0 {
         return Err(UnlockError::Wait(wait));
     }
-    let Some(secret) = v.otp_secret(keys) else { return Err(UnlockError::NoSlot) };
-    match crate::totp::verify(&secret, code, at, v.otp_last) {
-        Some(step) => {
-            v.otp_last = step;
+    match v.take_otp(keys, code, at) {
+        Some(true) => {
             v.fails = 0;
             v.wait_until = 0;
             v.save(dir).map_err(UnlockError::File)
         }
-        None => Err(failed(v, dir, at, wipe)),
+        Some(false) => Err(failed(v, dir, at, wipe)),
+        None => Err(UnlockError::NoSlot),
     }
 }
 
@@ -1094,13 +1234,21 @@ fn sealed_data(text: &str) -> Option<String> {
 /// `plain` encrypted with the data key, as a file's text; `what` binds it to one use (a file cannot stand in for
 /// another)
 pub fn seal_text(keys: &Keys, what: &str, plain: &str) -> String {
-    let data = seal_bytes(&keys.data, plain.as_bytes(), what.as_bytes());
+    seal_text_with(&keys.data, what, plain)
+}
+
+fn seal_text_with(key: &Key, what: &str, plain: &str) -> String {
+    let data = seal_bytes(key, plain.as_bytes(), what.as_bytes());
     json!({SEALED_TAG: 1, "data": data}).to_string()
 }
 
 /// an encrypted file's text opened with the data key (None: not sealed, another key, or changed)
 pub fn open_text(keys: &Keys, what: &str, text: &str) -> Option<Zeroizing<String>> {
-    let plain = open_bytes(&keys.data, &sealed_data(text)?, what.as_bytes())?;
+    open_text_with(&keys.data, what, text)
+}
+
+fn open_text_with(key: &Key, what: &str, text: &str) -> Option<Zeroizing<String>> {
+    let plain = open_bytes(key, &sealed_data(text)?, what.as_bytes())?;
     String::from_utf8(plain.to_vec()).ok().map(Zeroizing::new)
 }
 
@@ -1408,13 +1556,13 @@ mod tests {
         assert!(!v.otp_needed(&keys, true), "off");
         assert!(!v.signed_text().contains("otp"), "a lock file from before it is still signed right");
         let secret = totp::new_secret();
-        v.set_otp(&keys, Some(&secret), "change");
+        v.set_otp(&keys, false, Some(&secret), "change").unwrap();
         v.save(&dir).unwrap();
         assert!(v.signed_by(&keys) && v.policy.otp == "change");
         assert!(!v.otp_needed(&keys, false) && v.otp_needed(&keys, true));
         let by_phrase = v.open(&Secret::Recovery(phrase)).unwrap();
         assert!(!v.otp_needed(&by_phrase, true), "the recovery phrase skips it");
-        v.set_otp(&keys, Some(&secret), "unlock");
+        v.set_otp(&keys, false, Some(&secret), "unlock").unwrap();
         v.save(&dir).unwrap();
         assert!(v.otp_needed(&keys, false));
 
@@ -1436,7 +1584,7 @@ mod tests {
 
         // off
         let mut v = Vault::load(&dir).unwrap();
-        v.set_otp(&keys, None, "");
+        v.set_otp(&keys, false, None, "").unwrap();
         assert!(!v.otp_needed(&keys, true) && v.otp.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1648,6 +1796,113 @@ mod tests {
         // off: anyone who opens may change settings
         v.set_admin_separate(&admin, false, &[]).unwrap();
         assert!(v.may_change(&staff));
+    }
+
+    /// (admin password "admin password", the users' PIN 246810, the admin lock on)
+    fn shared() -> (Vault, Keys, Keys, Zeroizing<String>) {
+        let (mut v, keys, phrase) = Vault::create(&pw("admin password"), 12, Policy::default()).unwrap();
+        let id = v.slots[1].id.clone();
+        v.add(&keys, &pin("246810"), "", true).unwrap();
+        v.set_admin_separate(&keys, true, &[id]).unwrap();
+        let (admin, user) = (v.open(&pw("admin password")).unwrap(), v.open(&pin("246810")).unwrap());
+        (v, admin, user, phrase)
+    }
+
+    fn code_of(secret: &[u8], at: i64) -> String {
+        format!("{:06}", crate::totp::code_at(secret, crate::totp::step_of(at)))
+    }
+
+    #[test]
+    fn the_users_and_the_admin_have_their_own_codes() {
+        let (mut v, admin, user, phrase) = shared();
+        let (ours, theirs) = (crate::totp::new_secret(), crate::totp::new_secret());
+        v.set_otp(&admin, true, Some(&ours), "change").unwrap();
+        assert!(!v.otp_needed(&user, true) && !v.has_otp(&user), "the admin's alone");
+        assert!(!v.otp_needed(&admin, false) && v.otp_needed(&admin, true));
+        v.set_otp(&admin, false, Some(&theirs), "change").unwrap();
+        assert_eq!((v.otp_when(false), v.otp_when(true)), ("unlock", "change"), "the users confirm no changes");
+        assert!(v.otp_needed(&user, false) && !v.otp_needed(&admin, false) && v.signed_by(&user));
+
+        // each only with their own, and one's use does not use up the other's
+        let at = 1_800_000_000;
+        assert_eq!(v.take_otp(&user, &code_of(&ours, at), at), Some(false));
+        assert_eq!(v.take_otp(&admin, &code_of(&theirs, at), at), Some(false));
+        assert_eq!(v.take_otp(&user, &code_of(&theirs, at), at), Some(true));
+        assert_eq!(v.take_otp(&admin, &code_of(&ours, at), at), Some(true));
+        assert_eq!(v.take_otp(&admin, &code_of(&ours, at), at), Some(false), "taken once");
+        assert!(open_text(&user, OTP_ADMIN_WHAT, &v.otp_admin).is_none(), "the users' key does not open the admin's");
+        assert!(!v.otp_needed(&v.open(&Secret::Recovery(phrase)).unwrap(), true));
+    }
+
+    #[test]
+    fn a_code_becomes_the_admins_with_the_admin_lock_and_everyones_without() {
+        let (mut v, keys, _) = Vault::create(&pw("admin password"), 12, Policy::default()).unwrap();
+        let id = v.slots[1].id.clone();
+        v.add(&keys, &pin("246810"), "", true).unwrap();
+        let secret = crate::totp::new_secret();
+        v.set_otp(&keys, false, Some(&secret), "unlock").unwrap();
+        v.set_admin_separate(&keys, true, &[id]).unwrap();
+        let (admin, user) = (v.open(&pw("admin password")).unwrap(), v.open(&pin("246810")).unwrap());
+        assert!(v.otp_needed(&admin, false) && !v.otp_needed(&user, false) && v.otp.is_empty());
+        assert_eq!(v.otp_secret(&admin).unwrap()[..], secret[..]);
+        v.set_admin_separate(&admin, false, &[]).unwrap();
+        assert!(v.otp_needed(&user, false) && v.otp_needed(&admin, false) && v.otp_admin.is_empty());
+        assert_eq!(v.otp_secret(&user).unwrap()[..], secret[..]);
+        // only the users had one: it stays
+        let (mut v, admin, user, _) = shared();
+        v.set_otp(&admin, false, Some(&secret), "unlock").unwrap();
+        assert!(!v.otp_needed(&admin, true));
+        v.set_admin_separate(&admin, false, &[]).unwrap();
+        assert!(v.otp_needed(&user, false) && v.otp_needed(&admin, false) && v.signed_by(&user));
+    }
+
+    /// (one code for both, as before they were told apart)
+    #[test]
+    fn a_code_of_both_stays_of_both_until_changed() {
+        let secret = crate::totp::new_secret();
+        let both = |when: &str| {
+            let (mut v, admin, user, _) = shared();
+            v.otp = seal_text(&admin, OTP_WHAT, &crate::totp::base32(&secret));
+            v.policy.otp = when.into();
+            v.sign(&admin);
+            (v, admin, user)
+        };
+        let (mut v, admin, user) = both("unlock");
+        assert!(v.otp_needed(&admin, false) && v.otp_needed(&user, false) && v.signed_by(&user));
+        assert_eq!((v.otp_when(true), v.otp_when(false)), ("unlock", "unlock"));
+        // another setting leaves the file as an older version reads it
+        v.set_policy(&admin, Policy { idle_minutes: 5, ..v.policy.clone() }).unwrap();
+        assert!(v.otp_admin.is_empty() && !v.signed_text().contains("otp_admin"));
+        v.set_policy(&admin, Policy { otp_admin: "change".into(), ..v.policy.clone() }).unwrap();
+        assert_eq!((v.otp_when(true), v.otp_when(false)), ("change", "unlock"));
+        assert_eq!(v.otp_secret(&admin).unwrap()[..], v.otp_secret(&user).unwrap()[..]);
+        // the users' off: the admin's stays
+        let (mut v, admin, user) = both("unlock");
+        v.set_otp(&admin, false, None, "").unwrap();
+        assert!(v.otp_needed(&admin, false) && !v.otp_needed(&user, false));
+        // asked for changes only: it was the admin's alone
+        let (mut v, admin, user) = both("change");
+        assert_eq!((v.otp_when(true), v.otp_when(false)), ("change", ""));
+        v.split_otp(&admin).unwrap();
+        assert!(v.otp_needed(&admin, true) && !v.has_otp(&user));
+    }
+
+    #[test]
+    fn a_policy_does_not_turn_codes_on_or_off() {
+        let (mut v, admin, user, _) = shared();
+        let on = Policy { otp: "unlock".into(), otp_admin: "unlock".into(), ..Policy::default() };
+        v.set_policy(&admin, on).unwrap();
+        assert!(!v.otp_needed(&admin, true) && !v.otp_needed(&user, true));
+        v.set_otp(&admin, true, Some(&crate::totp::new_secret()), "unlock").unwrap();
+        for otp_admin in ["", "off", "x"] {
+            v.set_policy(&admin, Policy { otp_admin: otp_admin.into(), ..Policy::default() }).unwrap();
+            assert!(v.otp_needed(&admin, false), "{otp_admin}");
+        }
+        // the file edited to skip it
+        v.policy.otp_admin = "off".into();
+        assert!(v.otp_needed(&admin, false));
+        v.otp_admin.clear();
+        assert!(v.otp_needed(&admin, false) && v.otp_secret(&admin).is_none());
     }
 
     #[test]

@@ -12,6 +12,24 @@ pub fn sha256_hex(b: &[u8]) -> String {
     hex(&sha2::Sha256::digest(b))
 }
 
+/// this PC's name ("": it cannot be told)
+pub fn pc_name() -> String {
+    let named = |k: &str| std::env::var(k).ok().filter(|n| !n.is_empty());
+    if let Some(n) = named("COMPUTERNAME").or_else(|| named("HOSTNAME")) {
+        return n;
+    }
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: the length is one less than the buffer's, so the name always ends in a zero
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) } == 0 {
+            let name = buf.split(|b| *b == 0).next().unwrap_or_default();
+            return String::from_utf8_lossy(name).into_owned();
+        }
+    }
+    String::new()
+}
+
 /// bytes from the system's secure random source
 pub fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];

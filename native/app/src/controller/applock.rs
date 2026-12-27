@@ -123,8 +123,8 @@ pub(super) struct LockState {
     next_net: Option<Instant>,
     /// a way was right and the second step's code is asked: whose, the keys it opened, what then
     otp_wait: Option<OtpWait>,
-    /// a TOTP secret shown as a QR code, until its first code turns the second step on
-    otp_draft: Option<routedock_core::totp::SecretBytes>,
+    /// a TOTP secret shown as a QR code, until its first code turns the second step on; and whether it is the admin's
+    otp_draft: Option<(bool, routedock_core::totp::SecretBytes)>,
     /// what a passkey signs to unlock (the window gets it with the state; new after each try)
     challenge: routedock_core::seckey::passkey::Challenge,
     /// the automatic locks are paused until then (Unix seconds; 0 = until turned back on)
@@ -341,6 +341,9 @@ impl Controller {
         if !v.otp.is_empty() {
             v.policy.otp = "unlock".into();
         }
+        if !v.otp_admin.is_empty() {
+            v.policy.otp_admin = "unlock".into();
+        }
         // (a slot without the admin key means the admin lock was on; a trusted network never has it)
         v.admin_separate =
             v.admin_separate || v.slots.iter().any(|s| !s.is_admin() && !s.kind().is_some_and(Kind::data_only));
@@ -388,6 +391,8 @@ impl Controller {
             "passkey_creds": vault.as_ref().map(|v| v.creds_of(Kind::Passkey)).unwrap_or_default(),
             "challenge": self.lock.challenge.text(),
             "policy": self.lock.policy,
+            "codes": {"user": vault.as_ref().map_or("", |v| v.otp_when(false)),
+                "admin": vault.as_ref().map_or("", |v| v.otp_when(true))},
             "wait": wait,
             "fails": vault.as_ref().map(|v| v.fails).unwrap_or(0),
             "tampered": self.lock.tampered,
@@ -861,13 +866,18 @@ impl Controller {
                     return;
                 }
                 let secret = routedock_core::totp::new_secret();
-                let account = std::env::var("COMPUTERNAME")
-                    .or_else(|_| std::env::var("HOSTNAME"))
-                    .unwrap_or_else(|_| "RouteDock".into());
+                let admin = self.lock.admin_separate && v["admin"] == json!(true);
+                let mut account = Some(routedock_core::util::pc_name())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "RouteDock".into());
+                // (told apart in an app that has both)
+                if admin {
+                    account = format!("{account} ({})", tr("Admin"));
+                }
                 let uri = routedock_core::totp::uri(&secret, &account);
                 let text = routedock_core::totp::base32(&secret);
-                self.lock.otp_draft = Some(secret);
-                self.send_to(n, &json!({"ev": "lock_otp_new", "uri": uri, "secret": text}));
+                self.lock.otp_draft = Some((admin, secret));
+                self.send_to(n, &json!({"ev": "lock_otp_new", "uri": uri, "secret": text, "admin": admin}));
             }
             // a way given on the lock screen or to confirm a change
             "lock_unlock" => {
@@ -1170,42 +1180,32 @@ impl Controller {
             }
             "lock_policy" => match serde_json::from_value::<Policy>(v["policy"].clone()) {
                 Ok(p) if p.autostart == "os" && !vault.has(Kind::Os) => Err("os_slot_needed".into()),
-                Ok(p) => {
-                    let mut p = p.clean();
-                    // (the second step goes on and off with its own commands; here only when it is asked)
-                    if vault.otp.is_empty() {
-                        p.otp.clear();
-                    } else if p.otp.is_empty() {
-                        p.otp = vault.policy.otp.clone();
-                    }
-                    vault.policy = p;
-                    vault.sign(&keys);
-                    Ok(None)
-                }
+                Ok(p) => vault.set_policy(&keys, p).map(|_| None),
                 Err(e) => Err(e.to_string()),
             },
             "lock_otp_on" => {
                 let at = lock::now();
                 let code = v["code"].as_str().unwrap_or("");
                 match self.lock.otp_draft.clone() {
-                    Some(sec) => match routedock_core::totp::verify(&sec, code, at, 0) {
+                    Some((admin, sec)) => match routedock_core::totp::verify(&sec, code, at, 0) {
                         Some(step) => {
-                            vault.set_otp(&keys, Some(&sec), v["when"].as_str().unwrap_or("unlock"));
-                            // (the code just typed is used)
-                            vault.otp_last = step;
-                            self.lock.otp_draft = None;
-                            Ok(None)
+                            let when = v["when"].as_str().unwrap_or("unlock");
+                            vault.set_otp(&keys, admin, Some(&sec), when).map(|_| {
+                                // (the code just typed is used)
+                                *if admin { &mut vault.otp_admin_last } else { &mut vault.otp_last } = step;
+                                self.lock.otp_draft = None;
+                                None
+                            })
                         }
                         None => Err("otp_wrong".into()),
                     },
                     None => Err("otp_missing".into()),
                 }
             }
-            "lock_otp_off" => {
-                vault.set_otp(&keys, None, "");
-                Ok(None)
-            }
+            "lock_otp_off" => vault.set_otp(&keys, v["admin"] == json!(true), None, "").map(|_| None),
             _ => {
+                // (whose code it is changes with the admin lock)
+                self.lock.otp_draft = None;
                 let on = v["on"] == json!(true);
                 let mut admins: Vec<String> =
                     v["admins"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
