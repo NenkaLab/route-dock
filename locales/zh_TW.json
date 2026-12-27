@@ -2817,5 +2817,9 @@
  "Other devices cannot connect": "其他裝置無法連線",
  "Other devices": "其他裝置",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "手機和其他電腦只能透過 HTTPS 連線。建議同時開啟應用程式鎖的兩步驟驗證碼",
- "Web app address for other devices": "供其他裝置使用的網頁應用程式網址"
+ "Web app address for other devices": "供其他裝置使用的網頁應用程式網址",
+ "Saved. Type a new one to replace it": "已儲存。如需更換，請輸入新值",
+ "The web app stops too, and the devices using it are cut off": "網頁應用程式也會停止，正在使用它的裝置會中斷連線",
+ "Browser": "瀏覽器",
+ "This PC": "此電腦"
 }

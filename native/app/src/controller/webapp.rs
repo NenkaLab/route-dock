@@ -28,7 +28,7 @@ const TRIER_TIME: Duration = Duration::from_secs(3600);
 const WAITING: usize = 32;
 
 /// What a browser that signed in may send at once.
-const FREE: [&str; 26] = [
+const FREE: [&str; 29] = [
     "start",
     "stop",
     "toggle",
@@ -51,16 +51,19 @@ const FREE: [&str; 26] = [
     "canvas_minimap",
     "move",
     "group_collapse",
+    "edit_open",
+    "edit_preview",
+    "edit_close",
+    "wizard_info",
     // (nothing to do for them here, and the window sends them by itself)
     "log_clear",
-    "edit_close",
     "file_close",
     "bypass_refresh",
 ];
-const UNHEARD: [&str; 4] = ["log_clear", "edit_close", "file_close", "bypass_refresh"];
+const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [&str; 32] = [
+const CHANGES: [&str; 35] = [
     "profile_save",
     "profile_load",
     "profile_delete",
@@ -91,18 +94,21 @@ const CHANGES: [&str; 32] = [
     "speed_server_add",
     "speed_server_remove",
     "node_action",
+    "edit_action",
+    "edit_save",
+    "wizard_make",
     "settings_save",
     "lock_settings_open",
 ];
 
 /// A block's menu: what runs, and what changes the board.
-const RUNS: [&str; 5] = ["toggle", "latency", "speed", "exit_ip", "fill"];
+const RUNS: [&str; 6] = ["edit", "toggle", "latency", "speed", "exit_ip", "fill"];
 const EDITS: [&str; 8] =
     ["duplicate", "delete", "disconnect", "cut", "wireless.repair", "relay.fold", "relay.open", "rename"];
 const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
 
 /// What is sent to a browser that signed in; what is not here is not sent.
-const SENT: [&str; 28] = [
+const SENT: [&str; 34] = [
     "hello",
     "graph",
     "card",
@@ -131,7 +137,20 @@ const SENT: [&str; 28] = [
     "speed_start",
     "speed_progress",
     "speed_result",
+    "form",
+    "form_errors",
+    "form_saved",
+    "form_gone",
+    "wizard",
+    "wizard_info",
 ];
+
+/// Fields of the editor a browser does not have: files of this PC.
+const FILES: [&str; 2] = ["tls_cert", "tls_key"];
+/// Conditions of a rule that may name files of this PC: such a one is only looked at.
+const MAY_NAME_FILES: [&str; 2] = ["rule_list", "process_name"];
+/// The editor's buttons that need this PC's screen or give out a device's keys.
+const EDITOR_NOT: [&str; 6] = ["ui.", "wgdev.conf.", "wgdev.qr.", "wgdev.save.", "ovdev.conf.", "ovdev.save."];
 
 /// Of "hello" and "graph", these parts.
 const PARTS: [&str; 16] = [
@@ -200,7 +219,16 @@ pub(super) struct WebClient {
 impl WebClient {
     /// `v` as this browser may have it; nothing before it signed in.
     pub fn send(&self, v: &Value) -> std::io::Result<()> {
-        match self.session.as_ref().and_then(|_| shown(v, self.admin, self.acting)) {
+        self.pass(v, self.acting)
+    }
+
+    /// The same of what is for it alone (also when it comes later, from work it asked for).
+    pub fn answer(&self, v: &Value) -> std::io::Result<()> {
+        self.pass(v, true)
+    }
+
+    fn pass(&self, v: &Value, own: bool) -> std::io::Result<()> {
+        match self.session.as_ref().and_then(|_| shown(v, self.admin, own)) {
             Some(v) => self.peer.send(&v),
             None => Ok(()),
         }
@@ -208,6 +236,12 @@ impl WebClient {
 }
 
 struct Session {
+    /// (told to the settings page: neither its token nor made from it)
+    id: String,
+    from: IpAddr,
+    name: String,
+    /// when it signed in, as a clock shows it
+    at: i64,
     since: Instant,
     used: Instant,
     /// changes pass until then
@@ -233,8 +267,8 @@ pub(super) struct WebApp {
     cert: Option<CertInfo>,
     /// why other devices are not let in, though the settings say so
     shut: String,
-    /// what the settings page was last told: (can be on, state, how many signed in)
-    told: (bool, String, usize),
+    /// what the settings page was last told: (can be on, state, who is signed in)
+    told: (bool, String, Vec<String>),
 }
 
 pub(super) fn port_in(glob: &Map<String, Value>) -> u16 {
@@ -303,6 +337,13 @@ fn shown(v: &Value, admin: bool, acting: bool) -> Option<Value> {
             out
         }
         "settings" => json!({"ev": "settings", "settings": web_settings(&v["settings"], admin)}),
+        "form" => web_form(v),
+        // (the system proxy hangs on the PC block)
+        "wizard_info" => {
+            let mut out = v.clone();
+            (out["pc"], out["pc_can"]) = (json!(""), json!(false));
+            out
+        }
         // (a program's folder names this PC's user)
         "connections" => {
             let mut out = v.clone();
@@ -319,14 +360,108 @@ fn shown(v: &Value, admin: bool, acting: bool) -> Option<Value> {
     })
 }
 
-/// "pc" anywhere in a command: the system proxy hangs on that block.
+/// "pc" anywhere in a command but in a text of the user's: the system proxy hangs on that block.
 fn names_pc(v: &Value) -> bool {
+    const TEXTS: [&str; 6] = ["name", "text", "values", "username", "password", "exit"];
     match v {
         Value::String(s) => s == "pc" || s.starts_with("pc/"),
         Value::Array(a) => a.iter().any(names_pc),
-        Value::Object(o) => o.values().any(names_pc),
+        Value::Object(o) => o.iter().any(|(k, v)| !TEXTS.contains(&k.as_str()) && names_pc(v)),
         _ => false,
     }
+}
+
+fn editor_allows(action: &str) -> bool {
+    !EDITOR_NOT.iter().any(|p| action.starts_with(p))
+}
+
+/// a field's own name: "inbound.ss_password" -> "ss_password"
+fn field_name(key: &str) -> &str {
+    key.rsplit('.').next().unwrap_or(key)
+}
+
+fn hidden(field: &Value) -> bool {
+    field["kind"] == "secret" || routedock_core::secret::SECRET_FIELDS.contains(&field_name(text(&field["key"])))
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+/// The editor's form for a browser: of a password only that there is one, and nothing of this PC's files.
+fn web_form(v: &Value) -> Value {
+    let mut out = v.clone();
+    let Some(fields) = out["fields"].as_array_mut() else { return out };
+    fields.retain(|f| !FILES.contains(&field_name(text(&f["key"]))) && editor_allows(text(&f["key"])));
+    for f in fields {
+        let saved = !f["value"].is_null() && f["value"] != "";
+        if hidden(f) {
+            (f["kind"], f["value"], f["saved"]) = (json!("secret"), json!(""), json!(saved));
+            continue;
+        }
+        if MAY_NAME_FILES.contains(&field_name(text(&f["key"]))) && names_file(text(&f["value"])) {
+            let names = text(&f["value"]).split(',').map(|p| if names_file(p) { file_name(p) } else { p.trim() });
+            (f["value"], f["kind"], f["options"]) =
+                (json!(names.collect::<Vec<_>>().join(", ")), json!("info"), Value::Null);
+            continue;
+        }
+        if let Some(options) = f["options"].as_array_mut() {
+            options.retain(|o| o[0].as_str().is_none_or(editor_allows));
+        }
+    }
+    out
+}
+
+/// Whether one of a list's entries is a path, not an address or a bare name.
+fn names_file(list: &str) -> bool {
+    list.split(',').map(str::trim).any(|p| !is_url(p) && p.contains(['\\', '/']))
+}
+
+fn is_url(s: &str) -> bool {
+    let s = s.trim().to_ascii_lowercase();
+    s.starts_with("https://") || s.starts_with("http://")
+}
+
+fn file_name(path: &str) -> &str {
+    path.trim().rsplit(['\\', '/']).next().unwrap_or("")
+}
+
+/// What a browser typed into `form` (as `web_form` made it) that may go into the draft, or what is wrong with it.
+fn web_typed(form: &Value, typed: &Value) -> Result<Map<String, Value>, String> {
+    let mut out = Map::new();
+    for f in form["fields"].as_array().into_iter().flatten() {
+        let key = text(&f["key"]);
+        // (a password left empty is one left alone)
+        let Some(new) = typed.get(key).filter(|v| !(f["kind"] == "secret" && **v == "")) else { continue };
+        let refused = || Err(format!("{}: {}", text(&f["label"]), pc_only()));
+        match f["kind"].as_str().unwrap_or("") {
+            "secret" if field_name(key) == "ssh_private_key" && !text(new).contains("-----BEGIN") => return refused(),
+            "text"
+                if field_name(key) == "rule_list"
+                    && text(new).split(',').any(|p| !p.trim().is_empty() && !is_url(p)) =>
+            {
+                return refused();
+            }
+            "choice" if !f["options"].as_array().is_some_and(|o| o.iter().any(|o| o[0] == *new)) => continue,
+            "text" | "secret" | "int" | "bool" | "choice" => {}
+            _ => continue,
+        }
+        out.insert(key.to_string(), new.clone());
+    }
+    Ok(out)
+}
+
+/// Whether `form` has a button, a menu entry or a row's button that does `action`.
+fn offers(form: &Value, action: &str) -> bool {
+    form["fields"].as_array().into_iter().flatten().any(|f| match f["kind"].as_str().unwrap_or("") {
+        "button" => f["key"] == action,
+        "menu" | "item" | "text" => f["options"].as_array().into_iter().flatten().any(|o| o[0] == action),
+        _ => false,
+    })
+}
+
+fn pc_only() -> String {
+    tr("This can only be done in RouteDock on the PC")
 }
 
 /// What the ways to sign in are made of, without their names and order.
@@ -377,12 +512,16 @@ impl Controller {
             return;
         }
         let port = self.web_app_port();
-        if self.glob["web_ui"] == json!(true) && self.glob["web_ui_port"].as_u64() == Some(u64::from(port)) {
-            if self.glob["web_ui_port_auto"] != json!(true) {
-                self.glob.insert("web_ui".into(), json!(false));
-                self.glob_saved();
-                self.app_log(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
-            }
+        if self.glob["web_ui"] == json!(true)
+            && self.glob["web_ui_port"].as_u64() == Some(u64::from(port))
+            && self.glob["web_ui_port_auto"] != json!(true)
+        {
+            self.glob.insert("web_ui".into(), json!(false));
+            self.glob_saved();
+            self.app_log(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
+        }
+        // (also one turned off just now: it lets go of the port here, not after)
+        if self.webui.as_ref().is_some_and(|s| s.port == port) {
             self.webui = None;
         }
         if self.glob["web_app_secret"].as_str().unwrap_or("").is_empty() {
@@ -524,7 +663,9 @@ impl Controller {
         } else if let Some(s) = &self.webapp.server {
             s.set_notice(None);
         }
-        let told = (lacks.is_none(), self.web_app_state().to_string(), self.webapp.sessions.len());
+        let mut ids: Vec<String> = self.webapp.sessions.values().map(|s| s.id.clone()).collect();
+        ids.sort();
+        let told = (lacks.is_none(), self.web_app_state().to_string(), ids);
         if told != self.webapp.told {
             self.webapp.told = told;
             self.send_settings();
@@ -640,7 +781,8 @@ impl Controller {
 
     fn web_error(&self, n: u64, code: &str) {
         let locked = self.web(n).is_some_and(|w| w.session.is_none());
-        let wait = self.web_wait(n);
+        // (another browser's try is still being checked: nothing counts down, but there is something to wait for)
+        let wait = self.web_wait(n).max(u64::from(code == "wait"));
         let msg =
             json!({"ev": "lock_error", "code": code, "wait": wait, "left": null, "lock": self.web_lock(n, locked)});
         self.web_tell(n, msg);
@@ -694,6 +836,7 @@ impl Controller {
         let of = |c: &Client| matches!(&c.line, Line::Web(w) if w.session.as_deref() == Some(key));
         let all: Vec<u64> = self.clients.iter().filter(|(_, c)| of(c)).map(|(n, _)| *n).collect();
         for n in all {
+            self.drop_draft(n);
             if let Some(c) = self.clients.get_mut(&n) {
                 c.ready = false;
                 if let Line::Web(w) = &mut c.line {
@@ -779,8 +922,17 @@ impl Controller {
         let change = CHANGES.contains(&cmd) && (cmd != "node_action" || menu_allows(action));
         if !(free || change) || names_pc(v) || matches!(cmd, "undo" | "redo") && self.undo_moves_pc(cmd == "redo") {
             // (what was drawn already is taken back)
-            self.web_tell(n, json!({"ev": "error", "message": tr("This can only be done in RouteDock on the PC")}));
+            self.web_tell(n, json!({"ev": "error", "message": pc_only()}));
             return self.web_refused(n);
+        }
+        if cmd.starts_with("edit_") && cmd != "edit_open" && cmd != "edit_close" {
+            if !self.drafts.contains_key(&n) {
+                return self.web_tell(n, json!({"ev": "form_gone", "id": v["id"]}));
+            }
+            if let Err(e) = self.web_edit(n, v) {
+                self.web_tell(n, json!({"ev": "form_errors", "errors": [e]}));
+                return self.web_refused(n);
+            }
         }
         let open = self.web(n).is_some_and(|w| w.admin);
         if cmd == "settings_save" && !open || cmd == "lock_settings_open" && !self.lock.admin_separate {
@@ -827,11 +979,63 @@ impl Controller {
                 }
                 self.save_settings(&json!({"cmd": "settings_save", "values": all}));
             }
+            // (its block may be another by now: looked at again)
+            "edit_preview" | "edit_action" | "edit_save" => match self.web_edit(n, v) {
+                Ok(v) => self.do_command(n, &v),
+                Err(e) => self.web_tell(n, json!({"ev": "form_errors", "errors": [e]})),
+            },
+            "edit_open" => self.do_command(n, &json!({"cmd": "edit_open", "id": v["id"]})),
             _ => self.do_command(n, v),
         }
         if let Some(w) = self.web_mut(n) {
             w.acting = false;
         }
+    }
+
+    /// An editor's command with only what this browser's form has.
+    fn web_edit(&self, n: u64, v: &Value) -> Result<Value, String> {
+        let Some(form) = self.form_json(n).map(|f| web_form(&f)) else { return Ok(json!({"cmd": "edit_close"})) };
+        let mut values = web_typed(&form, &v["values"])?;
+        let action = text(&v["action"]);
+        if v["cmd"] == "edit_action" {
+            if !offers(&form, action) {
+                return Err(pc_only());
+            }
+            if action == "link.paste" {
+                values.insert("clipboard".into(), json!(text(&v["values"]["clipboard"])));
+            }
+        }
+        Ok(json!({"cmd": v["cmd"], "action": action, "values": values}))
+    }
+
+    /// `msg` about its own editor for a browser: errors can quote what is in a field.
+    pub(super) fn web_quotes(&self, n: u64, msg: &Value) -> Option<Value> {
+        if !self.is_web(n) {
+            return None;
+        }
+        let form = self.form_json(n)?;
+        let mut hide: Vec<String> = form["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| hidden(f) || FILES.contains(&field_name(text(&f["key"]))))
+            .map(|f| text(&f["value"]).trim().to_string())
+            .filter(|s| s.chars().count() >= 4)
+            .collect();
+        hide.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let clean = |s: &mut Value| {
+            if let Some(t) = s.as_str() {
+                *s = json!(hide.iter().fold(t.to_string(), |t, h| t.replace(h.as_str(), "\u{2026}")));
+            }
+        };
+        let mut out = msg.clone();
+        match msg["ev"].as_str()? {
+            "form_errors" => out["errors"].as_array_mut()?.iter_mut().for_each(clean),
+            "notice" => ["title", "text"].into_iter().for_each(|k| clean(&mut out[k])),
+            "form" => out["fields"].as_array_mut()?.iter_mut().for_each(|f| clean(&mut f["desc"])),
+            _ => return None,
+        }
+        Some(out)
     }
 
     fn undo_moves_pc(&self, redo: bool) -> bool {
@@ -961,12 +1165,15 @@ impl Controller {
     fn web_allowed(&mut self, n: u64, may_change: bool) {
         let now = Instant::now();
         let grace = may_change.then(|| now + self.web_app_grace());
-        let Some((from, stranger)) = self.web(n).map(|w| (w.peer.from, w.session.is_none())) else { return };
+        let Some(w) = self.web(n) else { return };
+        let (from, name, stranger) = (w.peer.from, w.peer.name.clone(), w.session.is_none());
         self.webapp.fails.remove(&from);
         if stranger {
             let token = routedock_core::util::random_hex(32);
             let key = hash(&token);
-            self.webapp.sessions.insert(key.clone(), Session { since: now, used: now, grace, admin: None });
+            let (id, at) = (routedock_core::util::random_hex(4), lock::now());
+            let session = Session { id, from, name, at, since: now, used: now, grace, admin: None };
+            self.webapp.sessions.insert(key.clone(), session);
             let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &from.to_string());
             self.app_log(Level::Info, &msg);
             self.web_tell(n, json!({"ev": "web_session", "session": token}));
@@ -1018,7 +1225,13 @@ impl Controller {
                 self.glob.insert("web_app_secret".into(), json!(""));
                 self.app_log(Level::Setting, &tr("Web app: a new address was made; the old one no longer works"));
             }
-            "web_app_sign_out" => self.web_app_sign_out_all(),
+            "web_app_sign_out" => match v["id"].as_str() {
+                Some(id) => {
+                    let key = self.webapp.sessions.iter().find(|(_, s)| s.id == id).map(|(k, _)| k.clone());
+                    key.into_iter().for_each(|k| self.web_app_sign_out(&k));
+                }
+                None => self.web_app_sign_out_all(),
+            },
             _ => return,
         }
         self.apply_webui();
@@ -1050,6 +1263,16 @@ impl Controller {
         Ok(())
     }
 
+    fn web_app_browsers(&self) -> Vec<Value> {
+        let mut all: Vec<&Session> = self.webapp.sessions.values().collect();
+        all.sort_by_key(|s| s.since);
+        let row = |s: &Session| {
+            json!({"id": s.id, "name": s.name, "from": s.from.to_string(), "here": s.from.is_loopback(),
+                "since": s.at})
+        };
+        all.into_iter().map(row).collect()
+    }
+
     /// What this PC's settings page shows of it.
     pub(super) fn web_app_values(&self) -> Map<String, Value> {
         let lacks = self.web_app_lacks();
@@ -1068,7 +1291,7 @@ impl Controller {
             "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
             "web_app_url": url, "web_app_url_far": far, "web_app_dashboard": busy,
             "web_app_remote": self.glob["web_app_remote"], "web_app_shut": self.webapp.shut,
-            "web_app_sessions": self.webapp.sessions.len(),
+            "web_app_browsers": self.web_app_browsers(),
             "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
         });
         v.as_object().cloned().unwrap_or_default()
@@ -1127,7 +1350,7 @@ mod tests {
             "show_text",
             "show_qr",
             "save_file",
-            "form",
+            "pick_programs",
             "snippets",
             "prefabs",
             "lock",
@@ -1172,12 +1395,21 @@ mod tests {
     }
 
     #[test]
+    fn its_port_is_the_usual_one_unless_changed() {
+        let glob = |own: bool| json!({"web_app_port_own": own, "web_app_port": 9000}).as_object().cloned().unwrap();
+        assert_eq!((port_in(&glob(false)), port_in(&glob(true))), (PORT, 9000));
+    }
+
+    #[test]
+    fn a_path_is_told_from_an_address() {
+        assert!(names_file("https://a/x.srs, C:\\lists\\a.srs") && names_file("/home/me/a"));
+        assert!(!names_file("https://a/x.srs, HTTP://b/y") && !names_file("chrome.exe, game.exe"));
+    }
+
+    #[test]
     fn nothing_is_both_free_and_a_change() {
         assert!(FREE.iter().all(|c| !CHANGES.contains(c)));
         for c in [
-            "edit_open",
-            "edit_save",
-            "edit_action",
             "ctl",
             "copy_client",
             "quit",

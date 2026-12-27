@@ -327,6 +327,14 @@ Language (8), **Technical terms** (networking words such as inbound, outbound an
 
 The **web dashboard** (port, the address it listens on, its address, HTTPS), **sign-in** and the **subscription for other devices**, each a card of its own. What each does is described under **Latency** above.
 
+The **web app** is this window in a browser: Home, the canvas with its block editor, connections, statistics, tests and the log.
+
+- It needs the **App lock** with a password, which is what a browser signs in with (and the two-step code, if there is one). Without them it stops, everyone is cut off and its page only says so; turn it on again here afterwards.
+- On this PC it opens over HTTP. **Other devices** get in over HTTPS only, with the certificate chosen under HTTPS; its address has a QR code.
+- It uses port 8892 like the web dashboard, so only one of them runs, unless you **Change the port**.
+- Passwords, keys and subscription addresses never leave the PC: the editor only shows that one is saved and takes a new one. Files of this PC, routines, updates and the settings of the lock, the web app and the dashboard are for the PC alone. With the **Admin lock** on, the other settings open for the admin.
+- The browsers that are signed in are listed here, and each can be signed out. A browser is signed out by itself after the lock's idle time (30 minutes when that is off) and after 12 hours.
+
 ## Engine
 
 The version of the bundled sing-box is under **About**. **Use the latest sing-box** (experimental, in **System and startup**) downloads the newest version in the background.

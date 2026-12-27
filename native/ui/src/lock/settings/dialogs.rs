@@ -232,7 +232,9 @@ impl LockSettings {
             Open::Minutes(..) => {
                 out.children(fields).when(self.error.is_none(), |d| d.child(note(manage::own_range(), &c)))
             }
-            Open::Remove(_, title) => out.child(note(title.clone(), &c)),
+            Open::Remove(id, title) => out
+                .child(note(title.clone(), &c))
+                .when(self.lock.stops_web_app(Some(id)), |d| d.child(note(web_app_stops(), &c))),
             Open::Renew(n) => out
                 .child(note(
                     tr("Words that open the settings when every other way is lost. More words are harder to guess"),
@@ -294,9 +296,14 @@ impl LockSettings {
             }
             Open::Off => out
                 .child(note(tr("Decrypts the settings again. The admin's way is asked again"), &c))
+                .when(self.lock.stops_web_app(None), |d| d.child(note(web_app_stops(), &c)))
                 .child(self.off.clone()),
         }
     }
+}
+
+fn web_app_stops() -> String {
+    tr("The web app stops too, and the devices using it are cut off")
 }
 
 /// The fields a dialog shows: (which, its label, dots).

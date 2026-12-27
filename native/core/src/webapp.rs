@@ -52,6 +52,8 @@ pub type On = Arc<dyn Fn(Event) + Send + Sync>;
 pub struct Peer {
     /// who counts as one: an address, or an IPv6 network
     pub from: IpAddr,
+    /// what browser it says it is ("Chrome · Android"; "": it does not)
+    pub name: String,
     tx: mpsc::Sender<String>,
     known: Arc<AtomicBool>,
 }
@@ -486,10 +488,11 @@ fn upgrade(
         format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     );
     let accept = base64::engine::general_purpose::STANDARD.encode(sum);
+    let name = browser_name(one(h, header::USER_AGENT).unwrap_or(""));
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
-            talk(io, from, &ctx).await;
+            talk(io, from, name, &ctx).await;
         }
         ctx.open.fetch_sub(1, Ordering::SeqCst);
     });
@@ -504,14 +507,41 @@ fn upgrade(
     r
 }
 
-async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, ctx: &Ctx) {
+/// Only words of this list get out: the header is whatever the other side likes.
+fn browser_name(agent: &str) -> String {
+    // (most name others too: the first that fits is what it is)
+    let of = |list: &[(&str, &'static str)]| list.iter().find(|(k, _)| agent.contains(k)).map(|(_, name)| *name);
+    let browser = of(&[
+        ("SamsungBrowser", "Samsung Internet"),
+        ("Whale/", "Whale"),
+        ("Edg", "Edge"),
+        ("OPR/", "Opera"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS", "Firefox"),
+        ("CriOS", "Chrome"),
+        ("Chrome/", "Chrome"),
+        ("Safari/", "Safari"),
+    ]);
+    let system = of(&[
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Windows", "Windows"),
+        ("Mac OS X", "Mac"),
+        ("CrOS", "ChromeOS"),
+        ("Linux", "Linux"),
+    ]);
+    [browser, system].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ctx) {
     let limits = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
     let ws = WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io), Role::Server, Some(limits)).await;
     let (mut out, mut inp) = ws.split();
     let (tx, mut rx) = mpsc::channel(QUEUE);
     let known = Arc::new(AtomicBool::new(false));
     let n = ctx.next.fetch_add(1, Ordering::Relaxed);
-    (ctx.on)(Event::Open(n, Peer { from, tx, known: known.clone() }));
+    (ctx.on)(Event::Open(n, Peer { from, name, tx, known: known.clone() }));
     let mut ping = tokio::time::interval(PING);
     let mut heard = tokio::time::Instant::now();
     loop {
@@ -599,6 +629,27 @@ mod tests {
         let mut out = vec![];
         let _ = s.read_to_end(&mut out);
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn a_browser_goes_by_the_name_people_know() {
+        for (agent, name) in [
+            (
+                "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36",
+                "Chrome · Android",
+            ),
+            (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1",
+                "Safari · iPhone",
+            ),
+            (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+                "Edge · Windows",
+            ),
+            ("curl/8", ""),
+        ] {
+            assert_eq!(browser_name(agent), name);
+        }
     }
 
     #[test]

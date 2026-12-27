@@ -525,6 +525,14 @@ impl Client {
         }
     }
 
+    /// `v`, which is for it alone.
+    fn answer(&mut self, v: &Value, closed: bool) -> std::io::Result<()> {
+        match &mut self.line {
+            Line::Web(w) => w.answer(v),
+            Line::Window(_) => self.send(v, closed),
+        }
+    }
+
     fn is_web(&self) -> bool {
         matches!(self.line, Line::Web(_))
     }
@@ -3508,11 +3516,7 @@ impl Controller {
     /// `preview`: the typed values go into the draft and the form comes back, as which fields show depends on them.
     /// `action`: a button on the draft.
     fn editor(&mut self, client: u64, cmd: &str, v: &Value) {
-        let reply = |c: &mut Self, msg: Value| {
-            if let Some(cl) = c.clients.get_mut(&client) {
-                let _ = cl.send(&msg, false);
-            }
-        };
+        let reply = |c: &mut Self, msg: Value| c.send_to(client, &msg);
         let mut values = v["values"].as_object().cloned().unwrap_or_default();
         if cmd == "edit_open" {
             let key = v["id"].as_str().unwrap_or("");
@@ -3665,7 +3669,15 @@ impl Controller {
     /// `board`: it comes because the board changed, not as an answer (what is typed and not sent yet stays), and
     /// whether rows of its lists have other places now.
     fn send_form_as(&mut self, client: u64, board: Option<bool>) {
-        let Some((kind, node)) = self.drafts.get(&client).cloned() else { return };
+        let Some(mut msg) = self.form_json(client) else { return };
+        if let Some(moved) = board {
+            msg["board"] = json!({"moved": moved});
+        }
+        self.send_to(client, &msg);
+    }
+
+    fn form_json(&self, client: u64) -> Option<Value> {
+        let (kind, node) = self.drafts.get(&client).cloned()?;
         let id = node["id"].as_str().unwrap_or("").to_string();
         let fields: Vec<Value> = form::form(&self.graph, &self.glob, kind, &node)
             .iter()
@@ -3690,17 +3702,15 @@ impl Controller {
             graph::find(&self.graph, &id).and_then(|(_, n)| n["name"].as_str().map(String::from)).unwrap_or_default()
         };
         let dirty = self.draft_base.get(&client).is_some_and(|base| *base != node);
-        let mut msg = json!({"ev": "form", "id": id, "kind": kind, "title": title, "fields": fields, "dirty": dirty});
-        if let Some(moved) = board {
-            msg["board"] = json!({"moved": moved});
-        }
-        self.send_to(client, &msg);
+        Some(json!({"ev": "form", "id": id, "kind": kind, "title": title, "fields": fields, "dirty": dirty}))
     }
 
+    /// An answer to this client alone.
     fn send_to(&mut self, client: u64, msg: &Value) {
         let closed = self.settings_closed();
+        let quoted = self.web_quotes(client, msg);
         if let Some(cl) = self.clients.get_mut(&client) {
-            let _ = cl.send(msg, closed);
+            let _ = cl.answer(quoted.as_ref().unwrap_or(msg), closed);
         }
     }
 
@@ -5080,8 +5090,7 @@ impl Controller {
             | "rename" | "color" | "fill" | "group" | "ungroup" | "group_delete" | "group_color" | "group_collapse"
             | "group_add" | "group_remove" | "group_port_add" => self.edit(cmd, v),
             "add" => {
-                // (a browser has no editor)
-                if let Some(open) = self.add_block(v).filter(|_| !self.is_web(n)) {
+                if let Some(open) = self.add_block(v) {
                     self.on_command(n, &json!({"cmd": "edit_open", "id": open}));
                 }
             }

@@ -187,11 +187,15 @@ pub mod speedtest {
     pub const TEST_PINGS: [i64; 4] = [0, 3, 5, 10];
 }
 
-pub mod wizard {
-    pub const TYPED: [&str; 3] = ["socks5", "http", "https"];
+#[path = "../../core/src/wizard_look.rs"]
+mod wizard_look;
 
-    pub fn look(_: &serde_json::Value) -> Option<Result<String, String>> {
-        None
+pub mod wizard {
+    pub use crate::wizard_look::TYPED;
+
+    /// (the PC reads the link when the card is made, and says there what is wrong with it)
+    pub fn look(exit: &serde_json::Value) -> Option<Result<String, String>> {
+        crate::wizard_look::look(exit, |_| Ok(String::new()))
     }
 }
 

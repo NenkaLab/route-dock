@@ -2658,5 +2658,9 @@
  "Other devices cannot connect": "其他设备无法连接",
  "Other devices": "其他设备",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "手机和其他电脑只能通过 HTTPS 连接。建议同时开启应用锁的两步验证码",
- "Web app address for other devices": "供其他设备使用的网页应用地址"
+ "Web app address for other devices": "供其他设备使用的网页应用地址",
+ "Saved. Type a new one to replace it": "已保存。如需更换，请输入新值",
+ "The web app stops too, and the devices using it are cut off": "网页应用也会停止，正在使用它的设备会断开",
+ "Browser": "浏览器",
+ "This PC": "此电脑"
 }

@@ -2784,5 +2784,9 @@
  "Other devices cannot connect": "Les autres appareils ne peuvent pas se connecter",
  "Other devices": "Autres appareils",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "Téléphones et autres PC, uniquement en HTTPS. Il est conseillé d’activer aussi le code en deux étapes du verrou",
- "Web app address for other devices": "Adresse de l’application web pour les autres appareils"
+ "Web app address for other devices": "Adresse de l’application web pour les autres appareils",
+ "Saved. Type a new one to replace it": "Enregistré. Saisissez une nouvelle valeur pour la remplacer",
+ "The web app stops too, and the devices using it are cut off": "L'application web s'arrête aussi et les appareils qui l'utilisent sont déconnectés",
+ "Browser": "Navigateur",
+ "This PC": "Ce PC"
 }

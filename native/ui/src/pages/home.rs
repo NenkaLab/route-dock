@@ -337,7 +337,7 @@ impl HomePage {
         if self.home.cards.is_empty() {
             return Vec::new();
         }
-        let new = (!crate::WEB).then(|| self.new_proxy(ButtonStyle::Text, cx));
+        let new = Some(self.new_proxy(ButtonStyle::Text, cx));
         self.stop_all(cx).into_iter().chain(new).map(RowAction::from).collect()
     }
 

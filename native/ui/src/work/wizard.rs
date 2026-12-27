@@ -241,7 +241,11 @@ impl Wizard {
     pub fn exit_name(&self, t: &Typed) -> String {
         match self.exit {
             Exit::Direct => tr("Straight out"),
-            Exit::Link => self.look(t).and_then(Result::ok).unwrap_or_default(),
+            // (a browser leaves reading the link to the PC)
+            Exit::Link => {
+                let name = self.look(t).and_then(Result::ok).filter(|n| !n.is_empty());
+                name.unwrap_or_else(|| tr("Share link"))
+            }
             Exit::Subscription => tr("Subscription"),
             Exit::Server => format!("{}:{}", t.host.trim(), t.host_port.trim()),
             Exit::Block => self.exits.get(self.block).map(|e| e.1.clone()).unwrap_or_default(),

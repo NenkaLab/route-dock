@@ -258,9 +258,6 @@ impl AppView {
     }
 
     fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if WEB {
-            return self.snack(tr("This can only be done in RouteDock on the PC"), true, 5.0, cx);
-        }
         self.wizard.update(cx, |w, cx| w.open(window, cx));
     }
 

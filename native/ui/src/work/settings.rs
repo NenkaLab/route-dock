@@ -113,6 +113,8 @@ pub enum Kind {
     File,
     /// an address the core made, shown with what can be done with it
     Address(remote::Address),
+    /// a browser signed in to the web app: its id
+    Browser(String),
     /// the dashboard's key file: whether there is one
     KeyFile {
         set: bool,

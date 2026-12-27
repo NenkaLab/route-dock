@@ -88,6 +88,12 @@ impl Manage {
         self.is("admin_separate")
     }
 
+    /// Without the way `id` (None: without the lock) nobody can sign in to the web app, which is on.
+    pub fn stops_web_app(&self, id: Option<&str>) -> bool {
+        let left = |s: &Slot| s.kind == "password" && id.is_some_and(|id| s.id != id);
+        self.is("web_app") && !self.slots.iter().any(left)
+    }
+
     /// When the two-step code is asked ("" never, "unlock", "change").
     pub fn otp(&self) -> &str {
         self.core["policy"]["otp"].as_str().unwrap_or("")
@@ -400,6 +406,21 @@ mod tests {
         assert_eq!(m.moved(0, 1).unwrap(), ["b", "a", "n", "r"]);
         assert!(m.moved(2, 3).is_none() && m.moved(1, 1).is_none() && m.moved(3, 0).is_none());
         assert!(m.slots[0].title.starts_with("Home · ") && m.slots[2].desc.ends_with("192.168.0.0/24"));
+    }
+
+    #[test]
+    fn the_web_app_goes_with_the_last_password() {
+        let way = |id: &str, kind: &str| json!({"id": id, "kind": kind});
+        let mut core = json!({"enabled": true, "web_app": true, "slots": [way("a", "password"), way("b", "pin")]});
+        let mut m = Manage::default();
+        m.read(&core);
+        assert!(m.stops_web_app(None) && m.stops_web_app(Some("a")) && !m.stops_web_app(Some("b")));
+        core["slots"].as_array_mut().unwrap().push(way("c", "password"));
+        m.read(&core);
+        assert!(m.stops_web_app(None) && !m.stops_web_app(Some("a")));
+        core["web_app"] = json!(false);
+        m.read(&core);
+        assert!(!m.stops_web_app(None));
     }
 
     #[test]

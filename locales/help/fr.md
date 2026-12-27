@@ -327,6 +327,14 @@ Langue (8), **Termes techniques** (les mots réseau comme inbound, outbound et r
 
 Le **tableau de bord web** (port, adresse d'écoute, son adresse, HTTPS), la **connexion** et l'**abonnement pour les autres appareils**, chacun sur sa carte. Ce que fait chacun est décrit plus haut sous **Latence**.
 
+L'**application web** est cette fenêtre dans un navigateur : l'accueil, le canevas avec son éditeur de blocs, les connexions, les statistiques, les tests et le journal.
+
+- Elle exige le **Verrouillage de l'application** avec un mot de passe, avec lequel un navigateur se connecte (et le code en deux étapes, s'il y en a un). Sans eux elle s'arrête, tout le monde est déconnecté et sa page ne fait que le dire ; réactivez-la ensuite ici.
+- Sur ce PC, elle s'ouvre en HTTP. Les **autres appareils** n'entrent qu'en HTTPS, avec le certificat choisi sous HTTPS ; l'adresse a un code QR.
+- Elle utilise le port 8892 comme le tableau de bord web : un seul des deux fonctionne, sauf si vous **changez le port**.
+- Les mots de passe, les clés et les adresses d'abonnement ne quittent jamais le PC : l'éditeur indique seulement qu'une valeur est enregistrée et en accepte une nouvelle. Les fichiers de ce PC, les routines, les mises à jour et les réglages du verrouillage, de l'application web et du tableau de bord sont réservés au PC. Avec le **Verrou administrateur**, l'administrateur peut ouvrir les autres réglages.
+- Les navigateurs connectés sont listés ici et chacun peut être déconnecté. Un navigateur est déconnecté de lui-même après le délai d'inactivité du verrouillage (30 minutes s'il est désactivé) et après 12 heures.
+
 ## Moteur
 
 La version du sing-box fourni est indiquée sous **À propos**. **Utiliser le dernier sing-box** (expérimental, sous **Système et démarrage**) télécharge la version la plus récente en arrière-plan.

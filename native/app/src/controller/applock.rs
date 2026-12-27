@@ -380,6 +380,7 @@ impl Controller {
             "paused": self.lock.paused(),
             "pause_until": self.lock.pause.unwrap_or(0),
             "admin_separate": self.lock.admin_separate,
+            "web_app": self.glob["web_app"] == "on",
             "kinds": kinds,
             "slots": slots,
             // (the FIDO2 and passkey credentials a key or phone is asked for: their IDs are not secret)

@@ -141,8 +141,12 @@ impl EditorSheet {
             Some(WindowSide::Unknown) => return,
             None => {}
         }
-        let clipboard = (action == "link.paste").then(|| cx.read_from_clipboard().and_then(|i| i.text())).flatten();
-        self.core.send(&self.draft.action(action, clipboard));
+        if action != "link.paste" {
+            return self.core.send(&self.draft.action(action, None));
+        }
+        crate::ui::pasted(self, cx, |this, text, _| {
+            this.core.send(&this.draft.action("link.paste", Some(text)));
+        });
     }
 
     pub fn picking(&self) -> bool {
@@ -268,7 +272,9 @@ impl EditorSheet {
             }
         };
         let text = self.draft.text(&key);
-        let (label, desc) = (f.label.clone(), f.desc.clone());
+        let label = f.label.clone();
+        let saved = (f.saved && text.is_empty()).then(|| tr("Saved. Type a new one to replace it"));
+        let desc = saved.into_iter().chain((!f.desc.is_empty()).then(|| f.desc.clone())).collect::<Vec<_>>().join("\n");
         let range = match f.kind {
             FieldKind::Int { min, max } => Some(format!("{min}–{max}")),
             _ => None,

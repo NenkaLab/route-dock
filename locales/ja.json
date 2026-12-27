@@ -2784,5 +2784,9 @@
  "Other devices cannot connect": "ほかのデバイスから接続できません",
  "Other devices": "ほかのデバイス",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "スマートフォンやほかの PC から HTTPS でのみ接続します。アプリロックの 2 段階コードもオンにすることをおすすめします",
- "Web app address for other devices": "ほかのデバイス用の Web アプリのアドレス"
+ "Web app address for other devices": "ほかのデバイス用の Web アプリのアドレス",
+ "Saved. Type a new one to replace it": "保存されています。変更するには新しい値を入力してください",
+ "The web app stops too, and the devices using it are cut off": "Web アプリも停止し、接続中のデバイスは切断されます",
+ "Browser": "ブラウザー",
+ "This PC": "このPC"
 }

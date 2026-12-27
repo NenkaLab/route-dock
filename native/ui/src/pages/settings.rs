@@ -579,6 +579,11 @@ impl SettingsPage {
                 items.push(self.address(row, which, cx));
                 continue;
             }
+            if let Kind::Browser(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.browser(row, id, cx));
+                continue;
+            }
             if let Kind::KeyFile { set } = row.kind {
                 items.push(self.key_file(row, set, cx));
                 continue;

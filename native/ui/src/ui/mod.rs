@@ -71,6 +71,24 @@ pub use text_field::TextField;
 pub const WORD_LEFT: &str = if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" };
 pub const WORD_RIGHT: &str = if cfg!(target_os = "macos") { "alt-right" } else { "ctrl-right" };
 
+/// Gives `then` the text on the clipboard ("": none). A browser hands it over later, and only where its user lets it.
+pub fn pasted<T: 'static>(
+    page: &mut T,
+    cx: &mut gpui::Context<T>,
+    then: impl FnOnce(&mut T, String, &mut gpui::Context<T>) + 'static,
+) {
+    if !crate::WEB {
+        let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+        return then(page, text, cx);
+    }
+    let read = cx.read_from_clipboard_async();
+    cx.spawn(async move |this, cx| {
+        let text = read.await.ok().flatten().and_then(|i| i.text()).unwrap_or_default();
+        let _ = this.update(cx, |page, cx| then(page, text, cx));
+    })
+    .detach();
+}
+
 /// An RGBA picture (straight alpha) as a GPUI image (which keeps BGRA).
 pub fn pixels(w: u32, h: u32, mut px: Vec<u8>) -> Option<std::sync::Arc<gpui::RenderImage>> {
     for p in px.as_chunks_mut::<4>().0 {

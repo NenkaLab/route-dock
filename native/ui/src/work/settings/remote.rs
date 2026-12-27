@@ -1,7 +1,7 @@
 //! Settings > Remote access: the web dashboard (its address, HTTPS, sign-in) and the subscription other devices
 //! read, as rows. What the core keeps of a password or a token is only that there is one.
 
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, log::local_minute};
 use serde_json::{Value, json};
 
 use super::{Do, Kind, Row, Section, Settings};
@@ -132,7 +132,18 @@ impl Settings {
         if self.value("web_app_port_own") == &json!(true) {
             out.push(row("web_app_port", "Web app port", "", PORT));
         }
-        if self.core["values"]["web_app_sessions"].as_u64().unwrap_or(0) > 0 {
+        let browsers = self.core["values"]["web_app_browsers"].as_array().map_or(&[][..], Vec::as_slice);
+        for b in browsers {
+            let text = |k: &str| b[k].as_str().unwrap_or("").to_string();
+            let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Browser"));
+            let from = if b["here"] == json!(true) { tr("This PC") } else { text("from") };
+            out.push(Row {
+                label: name,
+                desc: format!("{from} · {}", local_minute(b["since"].as_i64().unwrap_or(0))),
+                ..row("web_app_browser", "", "", Kind::Browser(text("id")))
+            });
+        }
+        if browsers.len() > 1 {
             out.push(row("web_app_sign_out", "Sign out every browser", "", Kind::Do(Do::WebAppSignOut)));
         }
         out
@@ -412,6 +423,25 @@ mod tests {
         s.revert();
         assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
         assert_eq!(s.row(Tab::Remote, "web_app_url_far").unwrap().desc, "https://a/");
+    }
+
+    #[test]
+    fn every_browser_signed_in_has_a_row() {
+        let mut told = core();
+        let b = |id: &str, name: &str, here: bool| json!({"id": id, "name": name, "from": "10.0.0.7", "here": here, "since": 1_700_000_000});
+        told["values"]["web_app_browsers"] = json!([b("a", "Chrome · Android", false)]);
+        let mut s = from_core();
+        s.read(&told);
+        let row = s.row(Tab::Remote, "web_app_browser").unwrap();
+        assert!(row.label == "Chrome · Android" && row.desc.starts_with("10.0.0.7 · "), "{}", row.desc);
+        assert!(row.kind == Kind::Browser("a".into()) && !has(&s, "web_app_sign_out"));
+        told["values"]["web_app_browsers"].as_array_mut().unwrap().push(b("b", "", true));
+        s.read(&told);
+        let rows: Vec<_> = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows).collect();
+        let last = rows.iter().rfind(|r| r.key == "web_app_browser").unwrap();
+        // (another test may change the language meanwhile)
+        assert!(!last.label.is_empty() && !last.desc.starts_with("10.0.0.7"));
+        assert!(has(&s, "web_app_sign_out"));
     }
 
     #[test]

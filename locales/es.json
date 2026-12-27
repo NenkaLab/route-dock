@@ -2817,5 +2817,9 @@
  "Other devices cannot connect": "Otros dispositivos no pueden conectarse",
  "Other devices": "Otros dispositivos",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "Móviles y otros PC, solo por HTTPS. Se recomienda activar también el código de dos pasos del bloqueo",
- "Web app address for other devices": "Dirección de la aplicación web para otros dispositivos"
+ "Web app address for other devices": "Dirección de la aplicación web para otros dispositivos",
+ "Saved. Type a new one to replace it": "Guardado. Escriba uno nuevo para reemplazarlo",
+ "The web app stops too, and the devices using it are cut off": "La aplicación web también se detiene y se desconectan los dispositivos que la usan",
+ "Browser": "Navegador",
+ "This PC": "Este PC"
 }

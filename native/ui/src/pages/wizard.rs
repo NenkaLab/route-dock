@@ -272,9 +272,13 @@ impl WizardView {
                 tr("Devices on the same Wi-Fi or network connect through this PC"),
             ),
         ];
-        let rows = rows.map(|(to, icon, name, what)| {
-            self.choice(&format!("{to:?}"), (icon, name, what), w.to == to, cx, move |w| w.to = to)
-        });
+        // (the PC's own proxy is set on the PC)
+        let rows = rows.into_iter().filter(|r| !crate::WEB || r.0 != Use::Pc);
+        let rows: Vec<_> = rows
+            .map(|(to, icon, name, what)| {
+                self.choice(&format!("{to:?}"), (icon, name, what), w.to == to, cx, move |w| w.to = to)
+            })
+            .collect();
         list(Theme::colors(cx).surface_container_highest, rows).into_any_element()
     }
 

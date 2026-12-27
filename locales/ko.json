@@ -2874,5 +2874,9 @@
  "Other devices cannot connect": "다른 기기에서 접속할 수 없습니다",
  "Other devices": "다른 기기",
  "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended": "휴대폰과 다른 PC에서 HTTPS로만 접속합니다. 앱 잠금의 2단계 코드도 켜 두는 것을 권합니다",
- "Web app address for other devices": "다른 기기에서 여는 웹 앱 주소"
+ "Web app address for other devices": "다른 기기에서 여는 웹 앱 주소",
+ "Saved. Type a new one to replace it": "저장되어 있습니다. 바꾸려면 새 값을 입력하세요",
+ "The web app stops too, and the devices using it are cut off": "웹 앱도 멈추고 접속 중인 기기의 연결이 끊겨요",
+ "Browser": "브라우저",
+ "This PC": "이 PC"
 }

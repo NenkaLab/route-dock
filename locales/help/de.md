@@ -327,6 +327,14 @@ Sprache (8), **Fachbegriffe** (Netzwerkwörter wie Inbound, Outbound und Router 
 
 **Web-Dashboard** (Port, Adresse, auf der es lauscht, seine Adresse, HTTPS), **Anmeldung** und **Abonnement für andere Geräte**, jeweils eine eigene Karte. Was sie tun, steht oben unter **Latenz**.
 
+Die **Web-App** ist dieses Fenster im Browser: Start, die Leinwand mit ihrem Blockeditor, Verbindungen, Statistik, Tests und das Protokoll.
+
+- Sie braucht die **App-Sperre** mit einem Passwort, mit dem sich ein Browser anmeldet (und den Zwei-Schritt-Code, falls es einen gibt). Fehlen sie, stoppt sie, alle werden getrennt und ihre Seite sagt nur das; danach hier wieder einschalten.
+- Auf diesem PC öffnet sie sich über HTTP. **Andere Geräte** kommen nur über HTTPS hinein, mit dem unter HTTPS gewählten Zertifikat; die Adresse gibt es als QR-Code.
+- Sie benutzt Port 8892 wie das Web-Dashboard, also läuft nur eines von beiden, außer du **änderst den Port**.
+- Passwörter, Schlüssel und Abo-Adressen verlassen den PC nie: Der Editor zeigt nur, dass etwas gespeichert ist, und nimmt einen neuen Wert an. Dateien dieses PCs, Routinen, Updates und die Einstellungen von Sperre, Web-App und Dashboard gibt es nur am PC. Mit der **Admin-Sperre** kann der Admin die übrigen Einstellungen öffnen.
+- Die angemeldeten Browser stehen hier und lassen sich einzeln abmelden. Nach der Leerlaufzeit der Sperre (30 Minuten, wenn sie aus ist) und nach 12 Stunden wird ein Browser von selbst abgemeldet.
+
 ## Engine
 
 Die Version des mitgelieferten sing-box steht unter **Über**. **Neuestes sing-box verwenden** (experimentell, unter **System und Start**) lädt die neueste Version im Hintergrund herunter.

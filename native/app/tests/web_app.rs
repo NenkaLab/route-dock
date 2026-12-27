@@ -17,7 +17,15 @@ static SERIAL: Mutex<()> = Mutex::new(());
 static USER: LazyLock<String> = LazyLock::new(|| routedock_core::util::random_hex(8));
 static ADMIN: LazyLock<String> = LazyLock::new(|| routedock_core::util::random_hex(8));
 /// what must never reach a browser
-const SECRETS: [&str; 4] = ["card-pass-7731", "server-pass-9914", "sub-secret-5520", "dash-secret-6637"];
+const SECRETS: [&str; 7] = [
+    "card-pass-7731",
+    "server-pass-9914",
+    "sub-secret-5520",
+    "dash-secret-6637",
+    "3b1f6c52-77aa-4c3e-9d10-aa55aa55aa55",
+    "plugin-pass-4418",
+    "sub-token-2296",
+];
 
 type News = Receiver<Value>;
 
@@ -78,9 +86,22 @@ impl App {
                 "web_app_port_own": true, "web_app_port": port, "timeout": 60},
             "graph": {
                 "inbounds": [{"id": "a1", "name": "card", "inbound": {"type": "http", "host": "127.0.0.1",
-                    "port": card, "auth_enabled": true, "username": "u", "password": SECRETS[0]}, "target": "s"}],
+                    "port": card, "auth_enabled": true, "username": "u", "password": SECRETS[0],
+                    "tls_key": "C:\\Users\\me\\AppData\\key.pem"}, "target": "s"}],
                 "outbounds": [{"id": "s", "name": "Up", "outbound": {"type": "socks5", "host": "192.0.2.1",
-                    "port": 1080, "auth_enabled": true, "username": "u", "password": SECRETS[1]}}],
+                    "port": 1080, "auth_enabled": true, "username": "u", "password": SECRETS[1]}},
+                    {"id": "v", "name": "Vless", "outbound": {"type": "vless", "host": "192.0.2.2", "port": 443,
+                        "uuid": SECRETS[4]}},
+                    {"id": "p", "name": "Plug", "outbound": {"type": "shadowsocks", "host": "192.0.2.3", "port": 443,
+                        "ss_method": "aes-256-gcm", "ss_password": SECRETS[1], "ss_plugin": "obfs-local",
+                        "ss_plugin_opts": format!("obfs=http;password={}", SECRETS[5])}},
+                    {"id": "h", "name": "Ssh", "outbound": {"type": "ssh", "host": "192.0.2.4", "port": 22,
+                        "username": "u", "password": SECRETS[1]}},
+                    {"id": "sub", "name": "Sub", "outbound": {"type": "subscription",
+                        "sub_url": format!("https://127.0.0.1:9/{}", SECRETS[6])}}],
+                "routers": [{"id": "r", "name": "Rules", "default": "s", "rules": [{"id": "r1", "name": "List",
+                    "target": "s", "match": {"rule_list": ["C:\\Users\\me\\AppData\\work.srs"],
+                        "process_name": ["C:\\Users\\me\\AppData\\game.exe"]}}]}],
             },
         });
         let path = home.join("config.json");
@@ -129,6 +150,35 @@ impl App {
     /// The lock file's count of wrong tries.
     fn fails(&self) -> u32 {
         routedock_core::lock::Vault::load(&self.home).unwrap().fails
+    }
+
+    /// Quits and starts again on the same settings, as after an update.
+    fn again(mut self) -> App {
+        self.h.quit(Duration::from_secs(10));
+        self.h = controller::spawn(self.home.join("config.json")).unwrap();
+        self.w = TcpStream::connect(("127.0.0.1", self.h.port)).unwrap();
+        self.pc(json!({"cmd": "hello", "token": self.h.token}));
+        self.rx = reader(&self.w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        self.pc_expect(is("hello"));
+        self
+    }
+
+    /// Turns the dashboard on at `port`, kept there.
+    fn dashboard(&mut self, port: u16) {
+        let mut values = self.settings.clone();
+        (values["web_ui"], values["web_ui_port_auto"], values["web_ui_port"]) =
+            (json!(true), json!(false), json!(port));
+        values["web_ui_host"] = json!("127.0.0.1");
+        self.confirmed(json!({"cmd": "settings_save", "values": values}), &USER);
+        self.pc_expect(|v| v["settings"]["values"]["web_ui_url"].as_str().is_some_and(|u| !u.is_empty()));
+    }
+
+    /// What the PC's own editor holds in field `key` of block `id`.
+    fn field(&mut self, id: &str, key: &str) -> Value {
+        self.pc(json!({"cmd": "edit_open", "id": id}));
+        let form = self.pc_expect(|v| v["ev"] == "form" && v["id"] == *id);
+        self.pc(json!({"cmd": "edit_close"}));
+        field(&form, key)["value"].clone()
     }
 
     fn end(self) {
@@ -182,7 +232,7 @@ impl Browser {
         write!(
             s,
             "GET /{path}ws HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nConnection: Upgrade\r\nUpgrade: \
-             websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
+             websocket\r\nUser-Agent: X (X11; Linux x86_64) Firefox/145.0\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
         )
         .unwrap();
         let mut head = vec![];
@@ -315,9 +365,8 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
 
     // only on the PC
     for v in [
-        json!({"cmd": "edit_open", "id": "a1"}),
         json!({"cmd": "copy_client", "id": "a1"}),
-        json!({"cmd": "node_action", "key": "a1", "action": "edit"}),
+        json!({"cmd": "wizard_make", "use": "pc", "port": 7890, "exit": {"kind": "direct"}}),
         json!({"cmd": "node_action", "key": "a1", "action": "copy"}),
         json!({"cmd": "node_action", "key": "a1", "action": "pc"}),
         json!({"cmd": "connect", "from": "pc", "to": "a1"}),
@@ -367,6 +416,170 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
 
     for b in [&b, &other, &again] {
         b.told_no_secret();
+    }
+    app.end();
+}
+
+fn field<'a>(form: &'a Value, key: &str) -> &'a Value {
+    form["fields"].as_array().unwrap().iter().find(|f| f["key"] == key).unwrap_or(&Value::Null)
+}
+
+#[test]
+fn the_editor_keeps_what_is_secret_on_the_pc() {
+    let mut app = App::start("edit");
+    app.lock();
+    let url = app.web_on(&USER);
+    let mut b = Browser::open(&url);
+    b.sign_in(&USER);
+    let open = |b: &mut Browser, id: &str| {
+        b.send(json!({"cmd": "edit_open", "id": id}));
+        b.expect(|v| v["ev"] == "form" && v["id"] == *id)
+    };
+
+    // a password: only that there is one
+    for (id, key) in [
+        ("a1", "inbound.password"),
+        ("s", "outbound.password"),
+        ("v", "outbound.uuid"),
+        ("p", "outbound.ss_plugin_opts"),
+        ("p", "outbound.ss_password"),
+        ("sub", "outbound.sub_url"),
+    ] {
+        let form = open(&mut b, id);
+        let f = field(&form, key);
+        assert_eq!((&f["kind"], &f["value"], &f["saved"]), (&json!("secret"), &json!(""), &json!(true)), "{key}");
+    }
+    // files of the PC: none, or their names to look at
+    let form = open(&mut b, "a1");
+    assert!(field(&form, "inbound.tls_key").is_null() && field(&form, "ui.browse.inbound.tls_key").is_null());
+    let form = open(&mut b, "r");
+    let list = field(&form, "rules.0.match.rule_list");
+    assert_eq!((&list["kind"], &list["value"]), (&json!("info"), &json!("work.srs")), "{form}");
+    assert_eq!(field(&form, "rules.0.match.process_name")["value"], "game.exe");
+
+    // saved with nothing typed for it, the password stays; what the form does not have is not taken
+    open(&mut b, "a1");
+    let values = json!({"name": "from afar", "inbound.password": "", "inbound.tls_key": "C:/x.pem", "id": "b2"});
+    b.send(json!({"cmd": "edit_save", "id": "a1", "values": values}));
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    b.expect(is("form_saved"));
+    assert_eq!(app.field("a1", "name"), "from afar");
+    assert_eq!(app.field("a1", "inbound.password"), SECRETS[0]);
+    assert!(app.field("a1", "inbound.tls_key").as_str().unwrap().ends_with("key.pem"));
+    // a new one takes its place
+    let new = routedock_core::util::random_hex(8);
+    open(&mut b, "a1");
+    b.send(json!({"cmd": "edit_preview", "id": "a1", "values": {"inbound.password": new}}));
+    assert_eq!(b.expect(is("form"))["dirty"], true);
+    b.send(json!({"cmd": "edit_save", "id": "a1", "values": {}}));
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    b.expect(is("form_saved"));
+    assert_eq!(app.field("a1", "inbound.password"), new);
+    assert!(!b.all.lock().unwrap().contains(&new));
+
+    // a path in place of a key or an address is not taken, nor a button the form does not have
+    for (id, key, value) in [
+        ("h", "outbound.ssh_private_key", "C:/id_rsa"),
+        ("a1", "", "wgdev.conf.0"),
+        ("a1", "", "ui.browse.inbound.tls_key"),
+    ] {
+        open(&mut b, id);
+        let (values, action) = if key.is_empty() { (json!({}), value) } else { (json!({key: value}), "probe") };
+        b.send(json!({"cmd": "edit_action", "id": id, "action": action, "values": values}));
+        b.expect(is("form_errors"));
+        b.expect(is("lock_refused"));
+    }
+    // an answer that comes later is for it too, without the address
+    open(&mut b, "sub");
+    b.send(json!({"cmd": "edit_action", "id": "sub", "action": "sub.update", "values": {}}));
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    assert_eq!(b.expect(is("notice"))["ok"], false);
+
+    // signed out, its draft is gone
+    open(&mut b, "a1");
+    b.send(json!({"cmd": "lock_now"}));
+    b.expect(is("lock"));
+    std::thread::sleep(Duration::from_millis(1100));
+    b.password(&USER);
+    b.expect(is("hello"));
+    b.send(json!({"cmd": "edit_save", "id": "a1", "values": {"name": "no"}}));
+    b.expect(is("form_gone"));
+    b.told_no_secret();
+    app.end();
+}
+
+#[test]
+fn a_browser_makes_a_card() {
+    let mut app = App::start("make");
+    app.lock();
+    let url = app.web_on(&USER);
+    let mut b = Browser::open(&url);
+    b.sign_in(&USER);
+    b.send(json!({"cmd": "wizard_info"}));
+    let info = b.expect(is("wizard_info"));
+    assert_eq!((&info["pc_can"], &info["exits"][0][1]), (&json!(false), &json!("Up")));
+    let spec =
+        json!({"cmd": "wizard_make", "use": "app", "name": "pc", "port": info["port"], "exit": {"kind": "direct"}});
+    b.send(spec);
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    assert_eq!(b.expect(is("wizard"))["address"]["name"], "pc");
+    // one added on the board opens its editor
+    b.send(json!({"cmd": "add", "what": "router", "x": 0, "y": 0}));
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    assert_eq!(b.expect(is("form"))["kind"], "router");
+    b.told_no_secret();
+    app.end();
+}
+
+#[test]
+fn the_pc_sees_who_is_signed_in_and_signs_one_out() {
+    let mut app = App::start("who");
+    app.lock();
+    let url = app.web_on(&USER);
+    let (mut a, mut b) = (Browser::open(&url), Browser::open(&url));
+    a.sign_in(&USER);
+    b.sign_in(&USER);
+    let all = |v: &Value| v["settings"]["values"]["web_app_browsers"].as_array().cloned().unwrap_or_default();
+    let two = all(&app.pc_expect(|v| all(v).len() == 2));
+    assert_eq!((&two[0]["here"], &two[0]["name"]), (&json!(true), &json!("Firefox · Linux")));
+    app.confirmed(json!({"cmd": "web_app_sign_out", "id": two[0]["id"]}), &USER);
+    assert_eq!(all(&app.pc_expect(|v| all(v).len() == 1))[0]["id"], two[1]["id"]);
+    a.expect(|v| v["ev"] == "web_session" && v["session"] == "");
+    b.send(json!({"cmd": "connections"}));
+    b.expect(is("connections"));
+    app.end();
+}
+
+#[test]
+fn the_dashboard_and_the_web_app_share_a_port_one_at_a_time() {
+    let mut app = App::start("dash");
+    app.lock();
+    let port = app.port;
+    app.dashboard(port);
+    // the dashboard has it: the web app waits until told to take its place
+    app.confirmed(json!({"cmd": "web_app", "on": true}), &USER);
+    app.pc_expect(is("error"));
+    let told = app.pc_expect(is("settings"))["settings"]["values"].clone();
+    assert_eq!((&told["web_app"], &told["web_app_dashboard"]), (&json!("off"), &json!(true)));
+    app.confirmed(json!({"cmd": "web_app_instead"}), &USER);
+    let told = app.pc_expect(|v| v["settings"]["values"]["web_app"] == "on")["settings"]["values"].clone();
+    assert_eq!(told["web_ui"], false);
+    assert!(get(told["web_app_url"].as_str().unwrap()).contains("200 OK"));
+
+    // the dashboard on a port of its own: both
+    let mut other = routedock_core::util::free_port().unwrap();
+    while other == port {
+        other = routedock_core::util::free_port().unwrap();
+    }
+    app.dashboard(other);
+    app.pc(json!({"cmd": "web_app", "on": true}));
+    for p in [port, other] {
+        assert!(TcpStream::connect(("127.0.0.1", p)).is_ok(), "{p}");
     }
     app.end();
 }
@@ -468,6 +681,10 @@ fn without_the_lock_only_a_notice_is_left() {
     let mut said = [0; 12];
     s.read_exact(&mut said).unwrap();
     assert_eq!(&said, b"HTTP/1.1 403");
+
+    // (after a restart too)
+    let mut app = app.again();
+    assert!(get(&url).contains("The web app is stopped"));
 
     // a lock again: only the user turns it on again, and nobody is signed in still
     app.lock();
