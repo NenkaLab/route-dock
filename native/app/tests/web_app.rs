@@ -379,6 +379,7 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
         json!({"cmd": "lock_disable", "kind": "password", "text": *USER}),
         json!({"cmd": "routines_save", "routines": []}),
         json!({"cmd": "settings_save", "values": {"timeout": 5}}),
+        json!({"cmd": "backup_now", "what": "settings"}),
         json!({"cmd": "lock_settings_open"}),
         json!({"cmd": "quit"}),
         json!({"cmd": "never heard of"}),
@@ -419,6 +420,60 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
     for b in [&b, &other, &again] {
         b.told_no_secret();
     }
+    app.end();
+}
+
+#[test]
+fn a_browser_has_words_of_its_own() {
+    let mut app = App::start("words");
+    app.lock();
+    let url = app.web_on(&USER);
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello", "session": "", "language": "ko", "tech_terms": false}));
+    b.expect(is("hello"));
+    b.password(&USER);
+    b.expect(is("web_session"));
+    let hello = b.expect(is("hello"));
+    let mut plain = Browser::open(&url);
+    let (_, english) = plain.sign_in(&USER);
+    let said = |text: &str| routedock_core::i18n::in_words("ko", false, || routedock_core::i18n::tr(text));
+    let theme = |v: &Value| v["settings"]["themes"][1].clone();
+    assert_eq!((theme(&hello), theme(&english)), (json!(said("Light")), json!("Light")));
+    assert_ne!(hello["add_menu"], english["add_menu"]);
+    assert_ne!(hello["canvas"], english["canvas"]);
+
+    // the board after a change, a form, a refusal and the log: each in its own
+    b.send(json!({"cmd": "rename", "key": "a1", "name": "renamed"}));
+    b.expect(is("lock_confirm"));
+    b.password(&USER);
+    let renamed = |v: &Value| v["ev"] == "graph" && v["cards"][0]["name"] == "renamed";
+    let state = |v: Value| v["canvas"]["pc_status"][1].clone();
+    let (own, here, pc) = (state(b.expect(renamed)), state(plain.expect(renamed)), state(app.pc_expect(renamed)));
+    assert!(own != here && here == pc, "{own} {here} {pc}");
+    b.send(json!({"cmd": "quit"}));
+    assert_eq!(b.expect(is("error"))["message"], said("This can only be done in RouteDock on the PC"));
+    plain.send(json!({"cmd": "quit"}));
+    assert_eq!(plain.expect(is("error"))["message"], "This can only be done in RouteDock on the PC");
+    let form = |b: &mut Browser| {
+        b.send(json!({"cmd": "edit_open", "id": "a1"}));
+        b.expect(is("form"))["fields"].clone()
+    };
+    assert_ne!(form(&mut b), form(&mut plain));
+
+    // while it is asked for a password too: another tab chose
+    let mut waiting = Browser::open(&url);
+    waiting.send(json!({"cmd": "hello"}));
+    waiting.expect(is("hello"));
+    waiting.send(json!({"cmd": "web_words", "language": "de"}));
+    assert_eq!(waiting.expect(is("hello"))["lock"]["locked"], true);
+
+    // others while it is open; one that is not ours is this PC's again
+    let menu = |b: &Browser| b.expect(is("hello"))["add_menu"].clone();
+    b.send(json!({"cmd": "web_words", "language": "de", "tech_terms": true}));
+    let german = menu(&b);
+    assert!(german != hello["add_menu"] && german != english["add_menu"]);
+    b.send(json!({"cmd": "web_words", "language": "../x"}));
+    assert_eq!(menu(&b), english["add_menu"]);
     app.end();
 }
 
@@ -676,9 +731,19 @@ fn the_settings_open_for_the_admin_alone() {
     b.password(&ADMIN);
     let open = b.expect(|v| v["ev"] == "settings" && v["settings"]["closed"] == false);
     assert_eq!(open["settings"]["values"]["timeout"], 60);
-    // what it may not set stays, with what it may
-    let values = json!({"timeout": 77, "web_ui": true, "web_app_port": 1, "log_dir": "C:/x", "run_as_admin": true});
-    b.send(json!({"cmd": "settings_save", "values": values}));
+    // one with anything it may not set is not taken at all
+    for (key, value) in [
+        ("web_ui", json!(true)),
+        ("web_app_port", json!(1)),
+        ("log_dir", json!("C:/x")),
+        ("run_as_admin", json!(true)),
+        ("settings_backup_plain", json!(true)),
+        ("singbox_latest", json!(true)),
+        ("language", json!(1)),
+    ] {
+        b.refused(json!({"cmd": "settings_save", "values": {"timeout": 76, key: value}}));
+    }
+    b.send(json!({"cmd": "settings_save", "values": {"timeout": 77, "check_updates": false}}));
     b.expect(is("lock_confirm"));
     b.password(&ADMIN);
     b.expect(|v| v["ev"] == "settings" && v["settings"]["values"]["timeout"] == 77);
@@ -686,6 +751,12 @@ fn the_settings_open_for_the_admin_alone() {
     let now = &pc["settings"]["values"];
     assert_eq!((&now["web_ui"], &now["web_app_port"]), (&json!(false), &json!(app.port)));
     assert_eq!((&now["log_dir"], &now["run_as_admin"]), (&json!(""), &json!(false)));
+    assert_eq!((&now["language"], &now["check_updates"]), (&json!(0), &json!(false)));
+    // a backup now, where this PC keeps them
+    b.send(json!({"cmd": "backup_now", "what": "settings"}));
+    b.expect(is("lock_confirm"));
+    b.password(&ADMIN);
+    b.expect(|v| v["settings"]["settings_backup_last"].as_str().is_some_and(|t| !t.is_empty()));
     b.told_no_secret();
     app.end();
 }

@@ -94,8 +94,8 @@ impl SettingsPage {
             if !self.settings.is_web() {
                 all.extend(self.window_finds());
                 all.extend(self.lock.read(cx).finds());
-                all.extend(self.about_finds());
             }
+            all.extend(self.about_finds());
             all.sort_by_key(|h| h.tab as usize);
             self.find.hits = find(&typed, &all);
         }

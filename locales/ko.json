@@ -2847,6 +2847,8 @@
  "The web app is using that port": "웹 앱이 해당 포트를 쓰고 있습니다",
  "The web dashboard was turned off: the web app uses its port": "웹 대시보드를 껐습니다: 웹 앱이 그 포트를 씁니다",
  "This can only be done in RouteDock on the PC": "PC의 RouteDock에서만 할 수 있습니다",
+ "Can only be changed on the PC": "PC에서만 바꿀 수 있습니다",
+ "Kept in this browser": "이 브라우저에만 저장됩니다",
  "Turn the web app on again in RouteDock on the PC.": "PC의 RouteDock에서 웹 앱을 다시 켜 주세요.",
  "Web app turned on": "웹 앱 켬",
  "Web app turned off": "웹 앱 끔",

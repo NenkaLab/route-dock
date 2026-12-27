@@ -42,6 +42,9 @@ impl About {
             .map(|e| {
                 let text = match (e[1].as_str(), e[2].as_str()) {
                     (None, _) => tr("Not found"),
+                    (Some(""), v) => {
+                        v.map_or_else(|| tr("Version unknown"), |v| tr("Version {version}").replace("{version}", v))
+                    }
                     (Some(path), Some(v)) => format!("{}\n{path}", tr("Version {version}").replace("{version}", v)),
                     (Some(path), None) => format!("{}\n{path}", tr("Version unknown")),
                 };

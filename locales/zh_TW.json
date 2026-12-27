@@ -2790,6 +2790,8 @@
  "The web app is using that port": "網頁應用程式正在使用該連接埠",
  "The web dashboard was turned off: the web app uses its port": "已關閉網頁儀表板：網頁應用程式使用其連接埠",
  "This can only be done in RouteDock on the PC": "只能在電腦上的 RouteDock 中進行",
+ "Can only be changed on the PC": "只能在電腦上變更",
+ "Kept in this browser": "儲存在此瀏覽器中",
  "Turn the web app on again in RouteDock on the PC.": "請在電腦上的 RouteDock 中重新開啟網頁應用程式。",
  "Web app turned on": "已開啟網頁應用程式",
  "Web app turned off": "已關閉網頁應用程式",

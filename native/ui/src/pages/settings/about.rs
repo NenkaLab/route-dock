@@ -47,6 +47,7 @@ impl SettingsPage {
         let c = *Theme::colors(cx);
         let color = c.surface_container;
         let icon = |name: &'static str| crate::ui::Icon::new(name).size(px(24.)).color(c.on_surface_variant);
+        let web_app = self.settings.is_web();
         let app = [
             ListItem::new("about-version", "RouteDock").supporting(self.about.version()).leading("shield"),
             ListItem::new("about-help", tr("How to use"))
@@ -61,6 +62,8 @@ impl SettingsPage {
                 .mark(self.find.mark("about-cli"))
                 .on_click(cx.listener(|this, _, window, cx| this.read_command_line(window, cx))),
         ];
+        // (the programs are on the PC)
+        let app = app.into_iter().take(if web_app { 2 } else { 3 });
         let words = div()
             .type_style(typescale::BODY_MEDIUM)
             .text_color(c.on_surface_variant)
@@ -81,7 +84,7 @@ impl SettingsPage {
                         .on_click(move |_, _, cx| cx.open_with_system(std::path::Path::new(&open))),
                 )
             });
-        let web = links().into_iter().map(|(id, name, to)| {
+        let pages = links().into_iter().map(|(id, name, to)| {
             ListItem::new(format!("about-{id}"), name)
                 .supporting(to.trim_start_matches("https://").to_string())
                 .leading("info")
@@ -96,15 +99,17 @@ impl SettingsPage {
                 .mark(mark)
                 .on_click(cx.listener(move |this, _, window, cx| this.read_license(i, window, cx)))
         });
-        let (engines, web, texts) = (list(color, engines), list(color, web), list(color, texts));
+        let (engines, pages, texts) = (list(color, engines), list(color, pages), list(color, texts));
         let group = |title: &str, cx: &App| super::super::group(tr(title), None, cx);
-        vec![
+        let folder = (!web_app).then(|| group("Settings folder", cx).child(list(color, [data])).into_any_element());
+        let mut out = vec![
             group("About", cx).child(words).child(list(color, app)).into_any_element(),
             group("Engines", cx).child(engines).into_any_element(),
-            group("Settings folder", cx).child(list(color, [data])).into_any_element(),
-            group("Links", cx).child(web).into_any_element(),
+            group("Links", cx).child(pages).into_any_element(),
             group("Licenses", cx).child(texts).into_any_element(),
-        ]
+        ];
+        out.splice(2..2, folder);
+        out
     }
 
     /// What the search finds here.
@@ -113,7 +118,7 @@ impl SettingsPage {
             let desc = if desc.is_empty() { String::new() } else { tr(desc) };
             Hit::new(key, tr(name), desc, Tab::About, String::new())
         };
-        vec![
+        let mut all = vec![
             of("about-help", "How to use", ""),
             of("about-cli", "Command line", "How each RouteDock program is used"),
             of("about-folder", "Settings folder", "Settings and data"),
@@ -122,7 +127,11 @@ impl SettingsPage {
                 "Licenses",
                 "Licenses of the fonts and open source components included in this program",
             ),
-        ]
+        ];
+        if self.settings.is_web() {
+            all.retain(|h| !matches!(h.key.as_str(), "about-cli" | "about-folder"));
+        }
+        all
     }
 
     fn read_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {

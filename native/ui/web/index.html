@@ -11,8 +11,11 @@
 <style>
 /* the app's own colours (theme/color.rs, the brand's seed), so that nothing jumps when it takes over */
 :root { color-scheme: light dark; --surface: #f9f9fe; --on: #2e333a; --variant: #5a5f67; --primary: #3f6188; --track: #d7e3f8; --on-primary: #f7f9ff; }
+:root[data-theme="1"] { color-scheme: light; }
+/* (the same twice: the system's dark, unless this browser was set to light, and the one chosen here) */
+:root[data-theme="2"] { color-scheme: dark; --surface: #0c0e12; --on: #e1e5ef; --variant: #a7abb4; --primary: #afc9eb; --track: #303c4c; --on-primary: #28425e; }
 @media (prefers-color-scheme: dark) {
-  :root { --surface: #0c0e12; --on: #e1e5ef; --variant: #a7abb4; --primary: #afc9eb; --track: #303c4c; --on-primary: #28425e; }
+  :root:not([data-theme="1"]) { --surface: #0c0e12; --on: #e1e5ef; --variant: #a7abb4; --primary: #afc9eb; --track: #303c4c; --on-primary: #28425e; }
 }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); }
 #wait {
@@ -52,6 +55,7 @@ const files = %FILES%;
 const known = (c) => Object.keys(files.languages).find((l) => l === c);
 const ofBrowser = navigator.languages.map((l) =>
   /^zh\b/i.test(l) ? (/hant|tw|hk|mo/i.test(l) ? "zh_TW" : "zh_CN") : known(l.split("-")[0].toLowerCase())).find(Boolean);
+try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("routedock-own"))?.theme ?? 0; } catch {}
 let remembered;
 try { remembered = localStorage.getItem("routedock-language"); } catch {}
 const language = known(remembered) ?? ofBrowser ?? "en";

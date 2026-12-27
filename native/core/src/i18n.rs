@@ -182,7 +182,10 @@ type Made = (String, bool, Table);
 static TABLES: std::sync::Mutex<Vec<Made>> = std::sync::Mutex::new(Vec::new());
 
 fn table_of(code: &str) -> Arc<HashMap<String, String>> {
-    let prof = technical_terms();
+    table_in(code, technical_terms())
+}
+
+fn table_in(code: &str, prof: bool) -> Table {
     let mut tables = TABLES.lock().unwrap();
     if let Some((_, _, t)) = tables.iter().find(|(c, p, _)| c == code && *p == prof) {
         return t.clone();
@@ -194,7 +197,12 @@ fn table_of(code: &str) -> Arc<HashMap<String, String>> {
 
 /// `f` with `tr` in the language `code` on this thread (another device's page, say), with the app's words
 pub fn in_language<R>(code: &str, f: impl FnOnce() -> R) -> R {
-    let t = table_of(code);
+    in_words(code, technical_terms(), f)
+}
+
+/// The same with words of its own, plain or technical.
+pub fn in_words<R>(code: &str, prof: bool, f: impl FnOnce() -> R) -> R {
+    let t = table_in(code, prof);
     let old = OVERRIDE.with(|o| o.replace(Some((code.to_string(), t))));
     let r = f();
     OVERRIDE.with(|o| *o.borrow_mut() = old);

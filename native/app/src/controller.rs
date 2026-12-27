@@ -721,6 +721,10 @@ struct Step {
     prefab: Option<(String, Option<routedock_core::prefabs::Prefab>)>,
 }
 
+fn themes() -> [String; 3] {
+    ["System", "Light", "Dark"].map(tr)
+}
+
 fn entry_json(e: &Entry) -> Value {
     json!({"time": e.time, "level": e.level.tag(), "message": e.message, "name": e.proxy_name, "id": e.proxy_id})
 }
@@ -758,6 +762,7 @@ impl Controller {
     }
 
     fn add_log(&mut self, e: Entry) {
+        let entries = |e: &Entry| json!({"ev": "log", "entries": [entry_json(e)]});
         if cfg!(debug_assertions) {
             eprintln!(
                 "[{}] {:<5} {}{}",
@@ -767,7 +772,7 @@ impl Controller {
                 e.message
             );
         }
-        self.broadcast(&json!({"ev": "log", "entries": [entry_json(&e)]}));
+        self.broadcast_as(&entries(&e), |_, w| entries(&w.entry(&e)));
         self.web_log(&e);
         // (the files get the addresses hidden when the user asked; the window always shows them)
         if self.file_log.is_some() || log::is_event(e.level) {
@@ -970,7 +975,7 @@ impl Controller {
                 "ui_font": g["ui_font"], "mono_font": g["mono_font"],
             },
             "languages": routedock_core::i18n::LANGUAGES.iter().map(|(_, n)| *n).collect::<Vec<_>>(),
-            "themes": [tr("System"), tr("Light"), tr("Dark")],
+            "themes": themes(),
             "text_sizes": config::TEXT_SIZES.iter().map(|s| format!("{s}%") + &if *s == 115 { tr(" (default)") } else { String::new() }).collect::<Vec<_>>(),
             "scales": config::UI_SCALES.iter().map(|s| format!("{s}%") + &if *s == 100 { tr(" (default)") } else { String::new() }).collect::<Vec<_>>(),
             "engine": self.engine_text,
@@ -3292,21 +3297,7 @@ impl Controller {
     /// cards and canvas from the graph
     fn rebuild(&mut self) {
         self.proxies = graph::compile(&self.graph).into_iter().map(Value::Object).collect();
-        let summaries: HashMap<String, String> =
-            self.proxies.iter().map(|p| (p["id"].as_str().unwrap_or("").to_string(), manager::summary(p))).collect();
-        let unlinked: std::collections::HashSet<String> = self
-            .proxies
-            .iter()
-            .filter(|p| p["unlinked"] == json!(true))
-            .map(|p| p["id"].as_str().unwrap_or("").to_string())
-            .collect();
-        self.view = canvas::build(&self.graph, &|id| summaries.get(id).cloned().unwrap_or_default(), &|id| {
-            unlinked.contains(id)
-        });
-        let (_, pc_text) = self.pc_status();
-        if let Some(n) = self.view.nodes.iter_mut().find(|n| n.key == "pc") {
-            n.detail = pc_text;
-        }
+        self.view = self.view_now();
         self.publish_cards();
         // (Settings > Hotkeys lists the IF switches and groups by name)
         let q = self.quick.locked().clone();
@@ -3320,6 +3311,26 @@ impl Controller {
             self.hotkey_targets = now;
             self.send_settings();
         }
+    }
+
+    /// The canvas of the graph, its texts in the language `tr` speaks now.
+    fn view_now(&self) -> canvas::View {
+        let summaries: HashMap<String, String> =
+            self.proxies.iter().map(|p| (p["id"].as_str().unwrap_or("").to_string(), manager::summary(p))).collect();
+        let unlinked: std::collections::HashSet<String> = self
+            .proxies
+            .iter()
+            .filter(|p| p["unlinked"] == json!(true))
+            .map(|p| p["id"].as_str().unwrap_or("").to_string())
+            .collect();
+        let mut view = canvas::build(&self.graph, &|id| summaries.get(id).cloned().unwrap_or_default(), &|id| {
+            unlinked.contains(id)
+        });
+        let (_, pc_text) = self.pc_status();
+        if let Some(n) = view.nodes.iter_mut().find(|n| n.key == "pc") {
+            n.detail = pc_text;
+        }
+        view
     }
 
     fn save(&mut self) {
@@ -3429,8 +3440,8 @@ impl Controller {
     }
 
     /// the canvas for the window, each block with its right-click menu
-    fn canvas_json(&self) -> Value {
-        let mut canvas = canvas::to_json(&self.view, &|id| state_name(&self.manager.state(id)));
+    fn canvas_json(&self, view: &canvas::View) -> Value {
+        let mut canvas = canvas::to_json(view, &|id| state_name(&self.manager.state(id)));
         canvas["groups"] = self.groups_json();
         canvas["fills"] = self.graph.get("fills").cloned().unwrap_or(json!({}));
         canvas["notes"] = self.graph.get("notes").cloned().unwrap_or(json!([]));
@@ -3513,8 +3524,12 @@ impl Controller {
     }
 
     fn graph_json(&self) -> Value {
+        self.graph_json_of(&self.view)
+    }
+
+    fn graph_json_of(&self, view: &canvas::View) -> Value {
         let cards: Vec<Value> = self.proxies.iter().map(|p| self.card_json(p)).collect();
-        json!({"ev": "graph", "cards": cards, "canvas": self.canvas_json(), "stat_meta": self.stat_meta()})
+        json!({"ev": "graph", "cards": cards, "canvas": self.canvas_json(view), "stat_meta": self.stat_meta()})
     }
 
     fn send_canvas(&mut self) {
@@ -3720,6 +3735,8 @@ impl Controller {
     /// An answer to this client alone.
     fn send_to(&mut self, client: u64, msg: &Value) {
         let closed = self.settings_closed();
+        let spoken = self.web_words(client).map(|w| self.web_spoken(&w, msg, Some(client)));
+        let msg = spoken.as_ref().unwrap_or(msg);
         let quoted = self.web_quotes(client, msg);
         if let Some(cl) = self.clients.get_mut(&client) {
             let _ = cl.answer(quoted.as_ref().unwrap_or(msg), closed);
@@ -4703,11 +4720,15 @@ impl Controller {
 
     /// what a window is sent first (and again when the app lock opens the settings); `logs`: the recent log lines
     fn window_hello(&self, logs: bool) -> Value {
+        self.window_hello_of(logs, &self.view, entry_json)
+    }
+
+    fn window_hello_of(&self, logs: bool, view: &canvas::View, entry: impl Fn(&Entry) -> Value) -> Value {
         let cards: Vec<Value> = self.proxies.iter().map(|p| self.card_json(p)).collect();
         let skip = self.logs.len().saturating_sub(LOG_SEND);
         let sent = self.logs.iter().enumerate().filter(|(i, e)| *i >= skip || e.proxy_id == log::WEB);
-        let logs: Vec<Value> = if logs { sent.map(|(_, e)| entry_json(e)).collect() } else { vec![] };
-        let canvas = self.canvas_json();
+        let logs: Vec<Value> = if logs { sent.map(|(_, e)| entry(e)).collect() } else { vec![] };
+        let canvas = self.canvas_json(view);
         json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"], "cards": cards, "logs": logs, "stats": self.stats_json(), "canvas": canvas, "undo": !self.undo.is_empty(), "redo": !self.redo.is_empty(),
             "add_menu": self.add_menu_json(), "welcome": self.welcome_due(), "profiles": self.profiles_json(),
             "settings": self.settings_json(), "latency": self.latency_json(),
@@ -4780,12 +4801,27 @@ impl Controller {
     }
 
     fn broadcast(&mut self, v: &Value) {
+        self.broadcast_as(v, |c, w| c.web_spoken(w, v, None));
+    }
+
+    /// `v` for all, and what `spoken` makes of it for browsers in other words than this PC's.
+    fn broadcast_as(&mut self, v: &Value, spoken: impl Fn(&Controller, &webapp::Words) -> Value) {
+        let mut others: Vec<(webapp::Words, Value)> = vec![];
+        for w in self.clients.keys().filter_map(|n| self.web_words(*n)) {
+            if !others.iter().any(|(o, _)| *o == w) {
+                let said = spoken(self, &w);
+                others.push((w, said));
+            }
+        }
+        let theirs: HashMap<u64, usize> = (self.clients.keys())
+            .filter_map(|n| self.web_words(*n).and_then(|w| Some((*n, others.iter().position(|(o, _)| *o == w)?))))
+            .collect();
         // (a status panel only follows the settings, the language and the lock, and closes with the windows)
         let panel_too = matches!(v["ev"].as_str(), Some("settings" | "language" | "close_window" | "lock"));
         let mut gone = vec![];
         let closed = self.settings_closed();
         for (id, c) in self.clients.iter_mut().filter(|(_, c)| c.ready && (panel_too || !c.panel)) {
-            if c.send(v, closed).is_err() {
+            if c.send(theirs.get(id).map_or(v, |i| &others[*i].1), closed).is_err() {
                 gone.push(*id);
             }
         }

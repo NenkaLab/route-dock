@@ -302,6 +302,13 @@ impl AppView {
                 cx.notify();
             });
         }
+        // (another tab of the browser, or the PC's window, showed or hid it)
+        if let Some(on) = v["values"]["canvas_minimap"].as_bool() {
+            self.canvas.update(cx, |p, cx| {
+                p.set_minimap(on);
+                cx.notify();
+            });
+        }
     }
 
     /// The user closes the window (the core closing it, or Ctrl+Q, is not that): its place is kept, and the whole app
