@@ -549,6 +549,10 @@ impl Controller {
             match Server::start(port, &secret, &web_folder(), pem.as_ref(), on) {
                 Ok(s) => {
                     s.set_robots(self.config_path.with_file_name("robots.txt"));
+                    if let Some(e) = &s.v6_error {
+                        let why = routedock_core::probe::describe_error(e);
+                        self.app_log(Level::Warn, &format!("{}: {why}", tr("Web app: IPv6 is off")));
+                    }
                     if let Some(e) = &s.h3_error {
                         self.app_log(Level::Warn, &format!("{}: {e}", tr("Web app: HTTP/3 is off")));
                     }

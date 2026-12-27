@@ -2078,6 +2078,7 @@
  "Certificate": "인증서",
  "Dashboard HTTPS: a self-signed certificate is used for now": "대시보드 HTTPS: 당분간 자체 서명 인증서를 씁니다",
  "Web dashboard: a new certificate is in use": "웹 대시보드: 새 인증서를 쓰기 시작했습니다",
+ "Web app: IPv6 is off": "웹 앱: IPv6 꺼짐",
  "Web app: HTTP/3 is off": "웹 앱: HTTP/3 꺼짐",
  "Web dashboard: HTTP/3 is off": "웹 대시보드: HTTP/3 꺼짐",
  "Web dashboard: a new address was made; the old one no longer works": "웹 대시보드: 새 주소를 발급했습니다. 이전 주소는 더 이상 쓸 수 없습니다",

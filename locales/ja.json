@@ -1997,6 +1997,7 @@
  "Certificate": "証明書",
  "Dashboard HTTPS: a self-signed certificate is used for now": "ダッシュボードの HTTPS: 当面は自己署名証明書を使います",
  "Web dashboard: a new certificate is in use": "Web ダッシュボード: 新しい証明書を使用中です",
+ "Web app: IPv6 is off": "Web アプリ: IPv6 はオフです",
  "Web app: HTTP/3 is off": "Web アプリ: HTTP/3 はオフです",
  "Web dashboard: HTTP/3 is off": "Web ダッシュボード: HTTP/3 はオフです",
  "Web dashboard: a new address was made; the old one no longer works": "Web ダッシュボード: 新しいアドレスを発行しました。古いアドレスはもう使えません",

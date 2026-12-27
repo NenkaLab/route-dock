@@ -2183,6 +2183,7 @@
  "Certificate": "Zertifikat",
  "Dashboard HTTPS: a self-signed certificate is used for now": "Dashboard-HTTPS: vorerst wird ein selbstsigniertes Zertifikat verwendet",
  "Web dashboard: a new certificate is in use": "Web-Dashboard: ein neues Zertifikat ist in Gebrauch",
+ "Web app: IPv6 is off": "Web-App: IPv6 ist aus",
  "Web app: HTTP/3 is off": "Web-App: HTTP/3 ist aus",
  "Web dashboard: HTTP/3 is off": "Web-Dashboard: HTTP/3 ist aus",
  "Web dashboard: a new address was made; the old one no longer works": "Web-Dashboard: eine neue Adresse wurde erstellt; die alte funktioniert nicht mehr",

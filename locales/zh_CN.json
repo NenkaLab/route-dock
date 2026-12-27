@@ -1871,6 +1871,7 @@
  "Certificate": "证书",
  "Dashboard HTTPS: a self-signed certificate is used for now": "仪表板 HTTPS：暂时使用自签名证书",
  "Web dashboard: a new certificate is in use": "网页仪表板：已启用新证书",
+ "Web app: IPv6 is off": "网页应用：IPv6 已关闭",
  "Web app: HTTP/3 is off": "网页应用：HTTP/3 已关闭",
  "Web dashboard: HTTP/3 is off": "网页仪表板：HTTP/3 已关闭",
  "Web dashboard: a new address was made; the old one no longer works": "网页仪表板：已生成新地址，旧地址已失效",

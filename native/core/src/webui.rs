@@ -373,7 +373,7 @@ pub(crate) fn quic_beside(pem: &Pem, tcp: &std::net::TcpListener) -> Result<quin
     quic_endpoint(pem, socket)
 }
 
-fn quic_endpoint(pem: &Pem, socket: std::net::UdpSocket) -> Result<quinn::Endpoint, String> {
+pub(crate) fn quic_endpoint(pem: &Pem, socket: std::net::UdpSocket) -> Result<quinn::Endpoint, String> {
     let runtime = quinn::default_runtime().ok_or("no async runtime")?;
     quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(quic_config(pem)?), socket, runtime)
         .map_err(|e| e.to_string())

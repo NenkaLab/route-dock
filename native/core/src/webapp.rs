@@ -209,9 +209,11 @@ struct Ctx {
 pub struct Server {
     pub port: u16,
     ctx: Arc<Ctx>,
-    quic: Option<quinn::Endpoint>,
+    quic: Vec<quinn::Endpoint>,
     /// why there is no HTTP/3 beside HTTPS
     pub h3_error: Option<String>,
+    /// why it has IPv4 alone, on a computer that has IPv6
+    pub v6_error: Option<std::io::Error>,
     rt: Option<tokio::runtime::Runtime>,
 }
 
@@ -230,17 +232,33 @@ impl Server {
             .thread_name("web-app")
             .enable_all()
             .build()?;
-        let quic = pem.map(|p| {
-            let _in = rt.enter();
-            crate::webui::quic_beside(p, &listener)
-        });
-        let (quic, h3_error) = match quic.transpose() {
-            Ok(q) => (q, None),
-            Err(e) => (None, Some(e)),
+        let ip = if tls.is_some() { Ipv6Addr::UNSPECIFIED } else { Ipv6Addr::LOCALHOST };
+        let (listener6, v6_error) = match bind6(ip, port, socket2::Type::STREAM) {
+            Ok(s) => (Some(std::net::TcpListener::from(s)), None),
+            // (anything else is a computer without IPv6)
+            Err(e) => {
+                use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+                (None, Some(e).filter(|e| matches!(e.kind(), AddrInUse | PermissionDenied)))
+            }
         };
+        let (mut quic, mut h3_error) = (vec![], None);
+        if let Some(p) = pem {
+            let _in = rt.enter();
+            match crate::webui::quic_beside(p, &listener) {
+                Ok(q) => quic.push(q),
+                Err(e) => h3_error = Some(e),
+            }
+            // (without it a browser that came over IPv6 stays with HTTP/2)
+            if listener6.is_some()
+                && let Ok(s) = bind6(ip, port, socket2::Type::DGRAM)
+                && let Ok(q) = crate::webui::quic_endpoint(p, s.into())
+            {
+                quic.push(q);
+            }
+        }
         let ctx = Arc::new(Ctx {
             port,
-            h3: quic.is_some(),
+            h3: h3_error.is_none() && !quic.is_empty(),
             tls: RwLock::new(tls),
             others: Mutex::default(),
             secret: secret.into(),
@@ -251,22 +269,24 @@ impl Server {
             next: AtomicU64::new(FIRST),
             open: AtomicUsize::new(0),
         });
-        if let Some(q) = &quic {
+        for q in &quic {
             rt.spawn(quic_accept(q.clone(), ctx.clone()));
         }
-        let c = ctx.clone();
-        rt.spawn(async move {
-            let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
-            loop {
-                match listener.accept().await {
-                    Ok((s, peer)) => {
-                        tokio::spawn(connection(s, peer, c.clone()));
+        for listener in [Some(listener), listener6].into_iter().flatten() {
+            let c = ctx.clone();
+            rt.spawn(async move {
+                let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
+                loop {
+                    match listener.accept().await {
+                        Ok((s, peer)) => {
+                            tokio::spawn(connection(s, peer, c.clone()));
+                        }
+                        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
                     }
-                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
                 }
-            }
-        });
-        Ok(Server { port, ctx, quic, h3_error, rt: Some(rt) })
+            });
+        }
+        Ok(Server { port, ctx, quic, h3_error, v6_error, rt: Some(rt) })
     }
 
     pub fn secret(&self) -> &str {
@@ -294,7 +314,7 @@ impl Server {
     /// Another certificate, for connections from now on. (Whether there is one at all is decided at the start.)
     pub fn set_cert(&self, pem: &Pem) -> Result<(), String> {
         let new = Tls::new(pem)?;
-        if let Some(q) = &self.quic {
+        for q in &self.quic {
             q.set_server_config(Some(crate::webui::quic_config(pem)?));
         }
         *self.ctx.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
@@ -314,13 +334,30 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(q) = &self.quic {
+        for q in &self.quic {
             q.close(0u32.into(), b"");
         }
         if let Some(rt) = self.rt.take() {
             rt.shutdown_timeout(Duration::from_secs(1));
         }
     }
+}
+
+/// A socket for IPv6 alone, beside the one for IPv4. (On some systems it would take both.)
+fn bind6(ip: Ipv6Addr, port: u16, kind: socket2::Type) -> std::io::Result<socket2::Socket> {
+    let s = socket2::Socket::new(socket2::Domain::IPV6, kind, None)?;
+    s.set_only_v6(true)?;
+    // (as std does: else the port is not free for a while after a restart. On Windows it means sharing the port)
+    #[cfg(unix)]
+    if kind == socket2::Type::STREAM {
+        s.set_reuse_address(true)?;
+    }
+    s.bind(&SocketAddr::from((ip, port)).into())?;
+    if kind == socket2::Type::STREAM {
+        s.listen(128)?;
+    }
+    s.set_nonblocking(true)?;
+    Ok(s)
 }
 
 type Answer = http::Response<http_body_util::Full<Bytes>>;
@@ -531,7 +568,7 @@ fn one(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 fn own_host(h: &HeaderMap, port: u16) -> Option<&str> {
     let host = one(h, header::HOST)?;
     let (name, at) = host.rsplit_once(':').unwrap_or((host, "80"));
-    (matches!(name, "127.0.0.1" | "localhost") && at.parse() == Ok(port)).then_some(host)
+    (matches!(name, "127.0.0.1" | "localhost" | "[::1]") && at.parse() == Ok(port)).then_some(host)
 }
 
 /// The same over HTTPS: an address, or a name in the certificate. The port may be a router's own.
@@ -1226,6 +1263,46 @@ mod tests {
                 assert_eq!(String::from_utf8(body).unwrap(), text);
             }
         });
+    }
+
+    #[test]
+    fn ipv6_beside_ipv4_by_the_same_rules() {
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return eprintln!("no IPv6: skipped");
+        }
+        let six = |port, host: &str| {
+            let mut s = TcpStream::connect((Ipv6Addr::LOCALHOST, port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s, "GET /{SECRET}/ HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut out = vec![];
+            let _ = s.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        let (s, _) = server();
+        assert!(s.v6_error.is_none(), "{:?}", s.v6_error);
+        for name in ["[::1]", "localhost"] {
+            assert!(six(s.port, &format!("{name}:{}", s.port)).starts_with("HTTP/1.1 200"), "{name}");
+        }
+        assert!(six(s.port, &format!("[2001:db8::1]:{}", s.port)).starts_with("HTTP/1.1 403"));
+
+        let (s, _) = secure();
+        assert_eq!(s.quic.len(), 2);
+        let got = ask_tls(Ipv6Addr::LOCALHOST.into(), s.port, "[2001:db8::1]:9", &format!("/{SECRET}/"), "").unwrap();
+        assert!(got.starts_with("HTTP/1.1 200") && got.contains("wss://[2001:db8::1]:9"), "{got}");
+        let port = s.port;
+        drop(s);
+        // (nothing of it is left on the port)
+        assert!(bind6(Ipv6Addr::UNSPECIFIED, port, socket2::Type::STREAM).is_ok());
+        assert!(bind6(Ipv6Addr::UNSPECIFIED, port, socket2::Type::DGRAM).is_ok());
+    }
+
+    #[test]
+    fn a_taken_ipv6_port_leaves_ipv4() {
+        let Ok(held) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
+        let port = held.local_addr().unwrap().port();
+        let Ok(s) = Server::start(port, SECRET, &site(), None, Arc::new(|_| {})) else { return };
+        assert!(s.v6_error.is_some());
+        assert!(ask(port, &format!("/{SECRET}/"), &format!("127.0.0.1:{port}"), "").starts_with("HTTP/1.1 200"));
     }
 
     #[test]

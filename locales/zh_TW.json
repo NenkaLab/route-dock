@@ -2030,6 +2030,7 @@
  "Certificate": "憑證",
  "Dashboard HTTPS: a self-signed certificate is used for now": "儀表板 HTTPS：暫時使用自我簽署憑證",
  "Web dashboard: a new certificate is in use": "網頁儀表板：已啟用新憑證",
+ "Web app: IPv6 is off": "網頁應用程式：IPv6 已關閉",
  "Web app: HTTP/3 is off": "網頁應用程式：HTTP/3 已關閉",
  "Web dashboard: HTTP/3 is off": "網頁儀表板：HTTP/3 已關閉",
  "Web dashboard: a new address was made; the old one no longer works": "網頁儀表板：已產生新位址，舊位址已失效",
