@@ -17,6 +17,14 @@ use crate::{
     ui::{self, StyledExt},
 };
 
+/// Whether the browser is on a Mac (or an iPad, with a Mac's keyboard).
+pub fn mac() -> bool {
+    thread_local!(static MAC: bool = web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| ["Mac", "iP"].iter().any(|k| p.starts_with(k))));
+    MAC.with(|m| *m)
+}
+
 struct WebRoot {
     app: Entity<AppView>,
     drawn: bool,

@@ -585,6 +585,26 @@ fn the_dashboard_and_the_web_app_share_a_port_one_at_a_time() {
 }
 
 #[test]
+fn a_port_in_use_at_the_start_is_taken_once_it_is_free() {
+    let mut app = App::start("busy");
+    app.lock();
+    let url = app.web_on(&USER);
+    app.h.quit(Duration::from_secs(10));
+    let held = std::net::TcpListener::bind(("127.0.0.1", app.port)).unwrap();
+    let mut app = app.again();
+    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": *USER}));
+    let note = |v: &Value| v["settings"]["values"]["web_app_note"].as_str().unwrap_or("").to_string();
+    app.pc_expect(|v| note(v).contains("could not start"));
+    drop(held);
+    app.pc_expect(|v| v["settings"]["values"]["web_app_url"] == *url);
+    assert!(get(&url).contains("200 OK"));
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello"}));
+    assert!(b.expect(is("hello"))["web"]["build"].as_str().is_some_and(|b| b.starts_with("'sha256-")));
+    app.end();
+}
+
+#[test]
 fn the_settings_open_for_the_admin_alone() {
     let mut app = App::start("admin");
     app.lock();

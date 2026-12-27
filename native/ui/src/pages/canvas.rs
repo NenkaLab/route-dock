@@ -548,8 +548,11 @@ impl CanvasPage {
                     let mut entries = core_menu(n, m, self.board.selected.len(), leave, at, page.clone());
                     if tail {
                         // (between Duplicate and Delete)
-                        entries.insert(entries.len() - 1, self.snippet_entry(cx));
-                        if let Some(make) = self.prefab_entry(cx) {
+                        // (blocks kept for later stay on the PC)
+                        if !crate::WEB {
+                            entries.insert(entries.len() - 1, self.snippet_entry(cx));
+                        }
+                        if let Some(make) = self.prefab_entry(cx).filter(|_| !crate::WEB) {
                             entries.insert(entries.len() - 1, make);
                         }
                         if self.board.selected.len() == 1 && self.board.renaming(id).is_some() {
@@ -668,9 +671,11 @@ impl CanvasPage {
                     entries.push(MenuEntry::Separator);
                     let list = p.update(cx, |p, cx| p.entries(cx));
                     entries.push(MenuEntry::submenu(tr("Profiles"), list).icon("folder_open"));
-                    entries.extend(self.to_file_menu(cx));
-                    entries.extend(self.snippet_delete_menu(cx));
-                    entries.extend(self.prefab_delete_menu(cx));
+                    if !crate::WEB {
+                        entries.extend(self.to_file_menu(cx));
+                        entries.extend(self.snippet_delete_menu(cx));
+                        entries.extend(self.prefab_delete_menu(cx));
+                    }
                 }
                 entries
             }
@@ -1056,7 +1061,7 @@ fn act(page: WeakEntity<CanvasPage>, f: impl Fn(&mut CanvasPage) -> bool + 'stat
 }
 
 fn mods(m: &Modifiers) -> Mods {
-    Mods { shift: m.shift, ctrl: if cfg!(target_os = "macos") { m.platform } else { m.control }, alt: m.alt }
+    Mods { shift: m.shift, ctrl: if crate::mac() { m.platform } else { m.control }, alt: m.alt }
 }
 
 /// How a block is coloured. Its surface and text: the theme's, or with a fill colour of its own (the core's

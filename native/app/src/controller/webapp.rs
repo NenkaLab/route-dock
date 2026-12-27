@@ -21,6 +21,7 @@ const IDLE_MINUTES: u32 = 30;
 /// a right password waits this long for its code
 const CODE_TIME: Duration = Duration::from_secs(120);
 const MOST_WAIT: u64 = 60;
+const PORT_AGAIN: Duration = Duration::from_secs(5);
 /// addresses whose wrong tries are remembered, and for how long
 const TRIERS: usize = 1000;
 const TRIER_TIME: Duration = Duration::from_secs(3600);
@@ -262,6 +263,8 @@ pub(super) struct WebApp {
     lock_was: String,
     /// why the port could not be opened
     failed: String,
+    /// another program had it: when to look again
+    retry: Option<Instant>,
     /// the certificate other devices get, as it is and what it says
     pem: Option<Pem>,
     cert: Option<CertInfo>,
@@ -506,6 +509,7 @@ impl Controller {
     /// The server as the settings say. Called before the dashboard's, which gives way on the same port.
     pub(super) fn apply_webapp(&mut self) {
         self.webapp.failed.clear();
+        self.webapp.retry = None;
         if self.web_app_state() == "off" || !self.lock.data_open {
             self.web_app_sign_out_all();
             self.webapp.server = None;
@@ -551,6 +555,9 @@ impl Controller {
                     self.app_log(Level::Setting, &tr("Web app: {url}").replace("{url}", &url));
                 }
                 Err(e) => {
+                    if routedock_core::webapp::port_taken(port, pem.is_some()) {
+                        self.webapp.retry = Some(Instant::now() + PORT_AGAIN);
+                    }
                     let why = routedock_core::probe::describe_error(&e);
                     self.webapp.failed = format!("{}: {why}", tr("The web app could not start"));
                     let msg = self.webapp.failed.clone();
@@ -673,7 +680,20 @@ impl Controller {
     }
 
     pub(super) fn web_app_tick(&mut self) {
+        // (a change of the lock is told by itself)
+        if self.web_app_state() == "off" && self.webapp.server.is_none() {
+            return;
+        }
         self.web_app_look();
+        if self.webapp.retry.is_some_and(|t| t <= Instant::now()) {
+            let others = self.webapp.pem.is_some();
+            if routedock_core::webapp::port_taken(self.web_app_port(), others) {
+                self.webapp.retry = Some(Instant::now() + PORT_AGAIN);
+            } else {
+                self.apply_webui();
+                self.send_settings();
+            }
+        }
         let minutes = self.lock.policy.settings_minutes;
         let settings = Duration::from_secs(u64::from(minutes) * 60);
         let (now, idle) = (Instant::now(), self.web_app_idle());
@@ -826,7 +846,7 @@ impl Controller {
         let hello = self.window_hello(true);
         let Some(w) = self.web(n) else { return };
         let Some(mut hello) = shown(&hello, admin, false) else { return };
-        hello["web"] = json!({"admin": self.web_admin(n)});
+        hello["web"] = json!({"admin": self.web_admin(n), "build": self.web_build()});
         hello["lock"] = self.web_lock(n, false);
         let _ = w.peer.send(&hello);
     }
@@ -1063,8 +1083,12 @@ impl Controller {
         }
         let looks = pick(&self.settings_json()["values"], &["theme", "theme_color"]);
         let hello = json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"],
-            "settings": {"values": looks}, "web": {"admin": "off"}, "lock": self.web_lock(n, true)});
+            "settings": {"values": looks}, "web": {"admin": "off", "build": self.web_build()}, "lock": self.web_lock(n, true)});
         self.web_tell(n, hello);
+    }
+
+    fn web_build(&self) -> &str {
+        self.webapp.server.as_ref().map_or("", Server::build)
     }
 
     fn web_failed(&mut self, n: u64) {

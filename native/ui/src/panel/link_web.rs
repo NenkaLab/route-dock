@@ -2,7 +2,7 @@
 //! message. A phone drops it whenever the page is out of sight, so it comes back by itself, and shows the core what
 //! this tab was given when it signed in.
 
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{App, AsyncApp, Global};
 use serde_json::{Value, json};
@@ -15,6 +15,9 @@ pub const ENV: &str = "ROUTEDOCK_IPC";
 const SESSION: &str = "routedock-session";
 /// the core is told at most this often that somebody is here
 const TOUCH: Duration = Duration::from_secs(20);
+/// the core says something at least each 25 seconds: past this the line is dead, though nobody closed it (a phone that
+/// slept, another network)
+const SILENCE: Duration = Duration::from_secs(60);
 
 /// Whether the core is there: drawn by `web.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,14 +60,17 @@ pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Value>) {
     cx.set_global(Here { core: core.clone(), told: Instant::now() });
     cx.set_global(Online::Yes);
     cx.spawn(async move |cx| {
-        let mut wait = 1;
+        let (mut wait, mut build) = (1, None);
         loop {
             let began = Instant::now();
-            talk(&commands, &to_app, cx).await;
+            let opened = talk(&commands, &to_app, &mut build, cx).await;
             if to_app.is_closed() {
                 break;
             }
             cx.update(|cx| cx.set_global(Online::No));
+            if !opened && elsewhere().await {
+                return reload();
+            }
             wait = if began.elapsed() > Duration::from_secs(10) { 1 } else { (wait * 2).min(15) };
             cx.background_executor().timer(Duration::from_secs(wait)).await;
             // (what was pressed meanwhile was pressed on an old picture)
@@ -81,12 +87,38 @@ enum News {
     Closed,
 }
 
-/// One connection, until it closes.
-async fn talk(commands: &async_channel::Receiver<Value>, to_app: &async_channel::Sender<Value>, cx: &mut AsyncApp) {
-    let Some(url) = address() else { return };
-    let Ok(socket) = WebSocket::new(&url) else { return };
+fn reload() {
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().reload();
+    }
+}
+
+/// Whether the page is no longer the app: the web app was stopped, or has another address.
+async fn elsewhere() -> bool {
+    let Some(asked) = web_sys::window().map(|w| w.fetch_with_str("./")) else { return false };
+    let answer = wasm_bindgen_futures::JsFuture::from(asked).await.ok();
+    answer.and_then(|a| a.dyn_into::<web_sys::Response>().ok()).is_some_and(|a| matches!(a.status(), 404 | 503))
+}
+
+/// One connection, until it closes. Whether it opened at all. `build`: the page's, as the core told it first.
+async fn talk(
+    commands: &async_channel::Receiver<Value>,
+    to_app: &async_channel::Sender<Value>,
+    build: &mut Option<String>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let Some(url) = address() else { return false };
+    let Ok(socket) = WebSocket::new(&url) else { return false };
     let (tx, news) = async_channel::unbounded();
-    let (opened, closed) = (tx.clone(), tx.clone());
+    let (opened, closed, silent) = (tx.clone(), tx.clone(), tx.clone());
+    let heard = Rc::new(Cell::new(Instant::now()));
+    let last = heard.clone();
+    let _watch = cx.spawn(async move |cx| {
+        while last.get().elapsed() < SILENCE {
+            cx.background_executor().timer(SILENCE / 4).await;
+        }
+        let _ = silent.try_send(News::Closed);
+    });
     let on_open = Closure::<dyn FnMut()>::new(move || {
         let _ = opened.try_send(News::Open);
     });
@@ -105,6 +137,7 @@ async fn talk(commands: &async_channel::Receiver<Value>, to_app: &async_channel:
     let commands = commands.clone();
     let mut sending = None;
     while let Ok(n) = news.recv().await {
+        heard.set(Instant::now());
         match n {
             News::Open => {
                 let _ = out.send_with_str(&json!({"cmd": "hello", "session": kept()}).to_string());
@@ -119,14 +152,20 @@ async fn talk(commands: &async_channel::Receiver<Value>, to_app: &async_channel:
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                 match v["ev"].as_str().unwrap_or("") {
                     "web_session" => keep(v["session"].as_str().unwrap_or("")),
+                    "web_ping" => {}
                     // (the page says itself why it is closed)
                     "web_closed" => {
-                        if let Some(w) = web_sys::window() {
-                            let _ = w.location().reload();
-                        }
-                        return;
+                        reload();
+                        return true;
                     }
                     ev => {
+                        // (RouteDock was updated: this page is the old one's)
+                        if let Some(now) = v["web"]["build"].as_str()
+                            && build.get_or_insert_with(|| now.into()) != now
+                        {
+                            reload();
+                            return true;
+                        }
                         if ev == "hello" {
                             cx.update(|cx| cx.set_global(Online::Yes));
                         }
@@ -141,11 +180,13 @@ async fn talk(commands: &async_channel::Receiver<Value>, to_app: &async_channel:
             News::Closed => break,
         }
     }
+    let opened = sending.is_some();
     drop(sending);
     socket.set_onopen(None);
     socket.set_onmessage(None);
     socket.set_onclose(None);
     let _ = socket.close();
+    opened
 }
 
 /// "ws" beside the page: under its secret path.

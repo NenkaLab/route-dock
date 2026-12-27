@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>RouteDock 웹 시험</title>
+<title>RouteDock</title>
 <style>
 /* the app's own colours (theme/color.rs, the brand's seed), so that nothing jumps when it takes over */
 :root { color-scheme: light dark; --surface: #f9f9fe; --on: #2e333a; --variant: #5a5f67; --primary: #3f6188; --track: #d7e3f8; --on-primary: #f7f9ff; }
@@ -64,6 +64,9 @@ const [loading, starting, failed, again] = {
   fr: ["Chargement…", "Presque prêt…", "Impossible d’ouvrir RouteDock", "Réessayer"],
   es: ["Cargando…", "Casi listo…", "No se pudo abrir RouteDock", "Reintentar"],
 }[language];
+
+const icon = document.querySelector("#box svg").outerHTML;
+document.head.append(Object.assign(document.createElement("link"), { rel: "icon", href: "data:image/svg+xml," + encodeURIComponent(icon) }));
 
 const $ = (id) => document.getElementById(id);
 const wait = $("wait"), bar = $("bar"), still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -136,6 +139,33 @@ addEventListener("pointerup", (e) => {
   if (e.pointerType !== "touch" || !e.isPrimary) return;
   document.querySelector("canvas")?.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", clientX: -1, clientY: -1 }));
 });
+
+// A finger held still is a right press, which opens the menu of what is under it: GPUI has none for a touch.
+let held;
+const letGo = (e) => {
+  if (e && held?.id !== e.pointerId) return;
+  clearTimeout(held?.timer);
+  held = undefined;
+};
+addEventListener("pointerdown", (e) => {
+  letGo();
+  if (e.pointerType !== "touch" || !e.isPrimary || e.target.tagName !== "CANVAS") return;
+  const canvas = e.target, at = { clientX: e.clientX, clientY: e.clientY, bubbles: true };
+  const timer = setTimeout(() => {
+    held = undefined;
+    // (the touch itself does nothing any more)
+    canvas.dispatchEvent(new PointerEvent("pointercancel", { ...at, pointerType: "touch", pointerId: e.pointerId, isPrimary: true }));
+    for (const [type, buttons] of [["pointermove", 0], ["pointerdown", 2], ["pointerup", 0]]) {
+      canvas.dispatchEvent(new PointerEvent(type, { ...at, pointerType: "mouse", pointerId: e.pointerId, button: type === "pointermove" ? -1 : 2, buttons }));
+    }
+  }, 500);
+  held = { id: e.pointerId, x: e.clientX, y: e.clientY, timer };
+}, true);
+addEventListener("pointermove", (e) => {
+  if (held?.id === e.pointerId && Math.hypot(e.clientX - held.x, e.clientY - held.y) > 10) letGo(e);
+}, true);
+addEventListener("pointerup", letGo, true);
+addEventListener("pointercancel", letGo, true);
 
 // ?webgl: as in a browser without WebGPU
 if (new URLSearchParams(location.search).has("webgl")) {

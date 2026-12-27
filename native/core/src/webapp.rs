@@ -37,6 +37,9 @@ const STRANGER_MAX: usize = 16 * 1024;
 const QUEUE: usize = 2048;
 /// an answer to a ping is due within two of these
 const PING: Duration = Duration::from_secs(25);
+/// what a browser that has not signed in may say: so much at once, and so much more each second
+const WORDS: f32 = 60.;
+const WORDS_EACH: f32 = 1.;
 /// client numbers: far from the windows', which count up from 0
 const FIRST: u64 = 1 << 40;
 
@@ -204,6 +207,11 @@ impl Server {
 
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/{}/", self.port, self.ctx.secret)
+    }
+
+    /// Which build of the page is served: a page of another one is out of date.
+    pub fn build(&self) -> &str {
+        &self.ctx.files.script
     }
 
     /// Whether other devices are taken.
@@ -451,7 +459,8 @@ fn notice_page(title: &str, text: &str) -> Answer {
         safe(title),
         safe(text)
     );
-    let mut r = plain(200, "text/html; charset=utf-8", page);
+    // (the app, if it is still open somewhere, tells by it that it is not served now)
+    let mut r = plain(503, "text/html; charset=utf-8", page);
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"),
@@ -542,8 +551,9 @@ async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ct
     let known = Arc::new(AtomicBool::new(false));
     let n = ctx.next.fetch_add(1, Ordering::Relaxed);
     (ctx.on)(Event::Open(n, Peer { from, name, tx, known: known.clone() }));
-    let mut ping = tokio::time::interval(PING);
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let mut heard = tokio::time::Instant::now();
+    let mut words = WORDS;
     loop {
         tokio::select! {
             msg = rx.recv() => {
@@ -555,10 +565,12 @@ async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ct
                 }
             }
             msg = inp.next() => {
+                words = (words + heard.elapsed().as_secs_f32() * WORDS_EACH).min(WORDS);
                 heard = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if !known.load(Ordering::Relaxed) && text.len() > STRANGER_MAX {
+                        words -= 1.;
+                        if !known.load(Ordering::Relaxed) && (words < 0. || text.len() > STRANGER_MAX) {
                             break;
                         }
                         if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -570,7 +582,12 @@ async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ct
                 }
             }
             _ = ping.tick() => {
-                if heard.elapsed() > PING * 2 || out.send(Message::Ping(Bytes::new())).await.is_err() {
+                // (a page sees no pings, so it is told in words too that the line is alive)
+                let both = async {
+                    out.send(Message::Ping(Bytes::new())).await?;
+                    out.send(Message::text(r#"{"ev":"web_ping"}"#)).await
+                };
+                if heard.elapsed() > PING * 2 || !matches!(tokio::time::timeout(PING, both).await, Ok(Ok(()))) {
                     break;
                 }
             }
@@ -708,12 +725,45 @@ mod tests {
     }
 
     #[test]
+    fn who_has_not_signed_in_cannot_talk_without_end() {
+        let (s, seen) = server();
+        let host = format!("127.0.0.1:{}", s.port);
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            c,
+            "GET /{SECRET}/ws HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://{host}\r\n\r\n"
+        )
+        .unwrap();
+        // ("{}", masked with zeros)
+        for _ in 0..500 {
+            if c.write_all(&[0x81, 0x82, 0, 0, 0, 0, b'{', b'}']).is_err() {
+                break;
+            }
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let closed = || seen.lock().unwrap().iter().any(|e| matches!(e, Event::Closed(_)));
+        while !closed() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(closed());
+        let said = seen.lock().unwrap().iter().filter(|e| matches!(e, Event::Text(..))).count();
+        assert!((WORDS as usize..WORDS as usize + 10).contains(&said), "{said}");
+    }
+
+    #[test]
     fn a_notice_takes_the_place_of_everything() {
         let (s, _) = server();
         let host = format!("127.0.0.1:{}", s.port);
         s.set_notice(Some(("No <lock>".into(), "Turn it on".into())));
         let page = ask(s.port, &format!("/{SECRET}/"), &host, "");
-        assert!(page.contains("No &lt;lock&gt;") && page.contains("Turn it on") && !page.contains("start()"));
+        assert!(
+            page.starts_with("HTTP/1.1 503")
+                && page.contains("No &lt;lock&gt;")
+                && page.contains("Turn it on")
+                && !page.contains("start()")
+        );
         assert!(ask(s.port, &format!("/{SECRET}/app.1.wasm"), &host, "").starts_with("HTTP/1.1 404"));
         let ws = ask(s.port, &format!("/{SECRET}/ws"), &host, &format!("Origin: http://{host}\r\n"));
         assert!(ws.starts_with("HTTP/1.1 403"));

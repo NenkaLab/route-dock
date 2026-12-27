@@ -6,21 +6,22 @@
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
 
 /// The keys of a shortcut with the system's own modifier: Cmd on macOS, Ctrl elsewhere.
-#[cfg(target_os = "macos")]
 macro_rules! secondary {
     ($key:literal) => {
-        concat!("cmd-", $key)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! secondary {
-    ($key:literal) => {
-        concat!("ctrl-", $key)
+        if crate::mac() { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
 
 /// in a browser: what only the PC can do is not offered
 pub const WEB: bool = cfg!(target_family = "wasm");
+
+/// The keyboard is a Mac's. (in a browser: of the device it is on)
+pub fn mac() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web::mac();
+    #[cfg(not(target_family = "wasm"))]
+    cfg!(target_os = "macos")
+}
 
 mod app_view;
 #[cfg(not(target_family = "wasm"))]

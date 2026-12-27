@@ -1,4 +1,4 @@
-# The part of routedock-core the window needs in a browser (a trial: docs/design/web-app.md). The core itself does
+# The part of routedock-core the window needs in a browser (docs/design/web-app.md). The core itself does
 # not build for wasm: sockets, QUIC, ring. The files that are pure are the core's own; the rest stands in.
 [package]
 name = "routedock-web-core"
