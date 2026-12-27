@@ -25,20 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-
-      # (wasm-bindgen: built once for each version)
-      - uses: actions/cache@v6
-        with:
-          path: native/ui/target/tools
-          key: web-tools-${{ runner.os }}-${{ hashFiles('native/ui/Cargo.lock') }}
-
-      - name: The window for a browser
-        run: |
-          pip install fonttools==4.69.1 brotli==1.2.0
-          python native/ui/web/build.py
+      - uses: ./.github/actions/web
 
       - uses: actions/upload-artifact@v7
         with:
@@ -73,19 +60,10 @@ jobs:
         with:
           python-version: "3.14"
 
-      # Linux: the window (fontconfig, xkbcommon, wayland; the tray needs none: ksni is D-Bus in Rust); file for
-      # appimagetool
-      - name: System packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config file libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev
-
-      # (GPUI compiles its shaders; Xcode 26 and later bring that compiler only when asked)
-      - name: Metal compiler
-        if: runner.os == 'macOS'
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      # (file: for appimagetool)
+      - uses: ./.github/actions/window-tools
+        with:
+          packages: file
 
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/v')

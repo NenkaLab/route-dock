@@ -4,7 +4,7 @@
 
 ## 자동 테스트
 
-모두 `native/` 폴더에서 실행합니다. GitHub Actions의 CI(`.github/workflows/ci.yml`)는 main push·PR마다 먼저 Linux에서 포맷·clippy를 한 번 돌리고(lint), 통과하면 Windows·Linux·macOS에서 테스트(test, Windows·macOS는 그 OS의 clippy 포함)와 릴리스 빌드(release-build, `routedock`, `routedock-ui` 아티팩트)를 따로 동시에 돌립니다. 창(`native/ui`)은 따로 된 workspace라 테스트도 따로 돌리고(test-window), Linux·macOS에서는 릴리스 빌드의 창을 띄워 사진을 남깁니다(`window-<OS>` 아티팩트). 릴리스(`release.yml`)는 세 OS의 설치본(Windows 설치기·zip, Linux AppImage·tar.gz, macOS dmg·zip)을 만들며, Linux·macOS는 실제 기기에서 아직 확인하지 않아 실패해도 Windows만으로 릴리스됩니다.
+모두 `native/` 폴더에서 실행합니다. GitHub Actions의 CI(`.github/workflows/ci.yml`)는 main push·PR마다 먼저 Linux에서 포맷·clippy를 한 번 돌리고(lint), 통과하면 Windows·Linux·macOS에서 테스트(test, Windows·macOS는 그 OS의 clippy 포함)와 릴리스 빌드(release-build, `routedock`, `routedock-ui` 아티팩트)를 따로 동시에 돌립니다. 브라우저용 창(web)은 lint와 함께 시작하며 `web` 아티팩트로 따로 올라갑니다. CI의 아티팩트는 7일 동안 남습니다. 창(`native/ui`)은 따로 된 workspace라 테스트도 따로 돌리고(test-window), Linux·macOS에서는 릴리스 빌드의 창을 띄워 사진을 남깁니다(`window-<OS>` 아티팩트). 릴리스(`release.yml`)는 세 OS의 설치본(Windows 설치기·zip, Linux AppImage·tar.gz, macOS dmg·zip)을 만들며, Linux·macOS는 실제 기기에서 아직 확인하지 않아 실패해도 Windows만으로 릴리스됩니다.
 
 ```powershell
 python ..\tools\fetch_singbox.py      # sing-box·Hysteria 엔진 (처음 한 번, bin\windows-amd64)
