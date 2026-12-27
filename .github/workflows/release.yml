@@ -130,6 +130,11 @@ jobs:
       - name: Build, archive and installer (.exe / .AppImage / .dmg)
         run: python tools/build_rust.py --web-built
 
+      - name: Setup installs, over itself too, and goes
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: tools/check_setup.ps1
+
       - name: No app lock bypass in the release build
         run: python tools/check_release_bypass.py
 
