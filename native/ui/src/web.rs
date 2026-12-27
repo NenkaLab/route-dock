@@ -27,20 +27,6 @@ pub fn mac() -> bool {
     MAC.with(|m| *m)
 }
 
-/// Has GPUI write its hidden `<textarea>` again when letters of a secret are in it. Nothing else reaches that: it does
-/// so after the end of a composition, and this one composed nothing.
-pub fn hide_typed() {
-    let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
-    let Ok(Some(input)) = page.query_selector("textarea") else { return };
-    let Ok(input) = input.dyn_into::<web_sys::HtmlTextAreaElement>() else { return };
-    if input.value().chars().all(|c| c == ui::text_field::DOT) {
-        return;
-    }
-    if let Ok(end) = web_sys::CompositionEvent::new("compositionend") {
-        let _ = input.dispatch_event(&end);
-    }
-}
-
 struct WebRoot {
     app: Entity<AppView>,
     drawn: bool,
