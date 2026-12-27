@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "admin_separate": true,
+  "slots": [
+    {
+      "id": "9212c6c7",
+      "kind": "recovery",
+      "label": "",
+      "salt": "kMy2EbjKBFaMLKAQEgDXTQ==",
+      "kdf": [
+        0,
+        0,
+        0
+      ],
+      "wrapped": "jMBkU6ZFdSglMhfF2AGU+2qmo7OjyfoS3dnrIdV1Ds748AL8HPfZIeiPEltfFWsf+3Z4cymcjM5hSD0H",
+      "admin": "Ce9g04r43QCkaX7hF8pmqI6kwjjQA05DKi+MKJJQQq8mm/zDesDwNLlEq4n6oUYQS8SzbLH65fuvhjbC",
+      "created": 1798361871
+    },
+    {
+      "id": "97f62480",
+      "kind": "password",
+      "label": "",
+      "salt": "J/xAnTpULOEqjoHkkA8PNg==",
+      "kdf": [
+        65536,
+        3,
+        1
+      ],
+      "wrapped": "QXo4c/BqCBposJNkZn3SylGk+N3J24O4OlJtHsI+CDTCEirUsP57x0CgUCdk2YAnJ4exbF7I8w+GL463",
+      "created": 1798361871
+    },
+    {
+      "id": "f66e0e85",
+      "kind": "password",
+      "label": "",
+      "salt": "gAwfs6Q80DlN7PToNAdXsA==",
+      "kdf": [
+        65536,
+        3,
+        1
+      ],
+      "wrapped": "sATb0KzKt5Bu/x/uyO8GpDJoJ6YYA4Cp2P/sBCXyEZ+bQTqr1ulyzdKQDjJ2COnlgzmt0qRjegu9Ll66",
+      "admin": "kZrslSUoP49At/P7RPK+jmjutR3hg9Y0jHlv8JqbwpJsKBcwfKqnmH7XG0SVHWSFGohi6Gr7IJQ2W04y",
+      "created": 1798361871
+    }
+  ],
+  "policy": {
+    "lock_on_open": true,
+    "idle_minutes": 10,
+    "lock_on_os_lock": true,
+    "grace_minutes": 5,
+    "wipe_after": 0,
+    "autostart": "prompt"
+  },
+  "fails": 0,
+  "wait_until": 0,
+  "mac": "+5wIJdVtCFCfW7ClsNs6Jq9EywS+sanE2OYJYEFM7iM=",
+  "ui": {},
+  "otp_last": 0
+}

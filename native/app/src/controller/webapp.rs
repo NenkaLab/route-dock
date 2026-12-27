@@ -261,6 +261,8 @@ pub(super) struct WebApp {
     fails: HashMap<IpAddr, (u32, Instant)>,
     /// what the lock was when the sessions began: another password or code ends them
     lock_was: String,
+    /// every password is the admin's: the sign-in page says so, as those who open the PC with a PIN have none
+    admin_password: bool,
     /// why the port could not be opened
     failed: String,
     /// another program had it: when to look again
@@ -485,6 +487,10 @@ fn lock_mark(vault: &Vault) -> String {
     hash(&format!("{slots:?}{}{}", vault.admin_separate, vault.otp))
 }
 
+fn admin_password(vault: &Vault) -> bool {
+    vault.admin_separate && vault.slots.iter().all(|s| s.kind() != Some(Kind::Password) || s.is_admin())
+}
+
 impl Controller {
     fn web_app_state(&self) -> &str {
         self.glob["web_app"].as_str().unwrap_or("off")
@@ -687,6 +693,7 @@ impl Controller {
                 self.glob_saved();
                 self.web_note(Level::Warn, &tr("The web app stopped: the app lock was turned off or has no password"));
             } else if let Ok(vault) = Vault::load(&self.lock_dir()) {
+                self.webapp.admin_password = admin_password(&vault);
                 let mark = lock_mark(&vault);
                 if mark != self.webapp.lock_was {
                     self.webapp.lock_was = mark;
@@ -834,7 +841,7 @@ impl Controller {
 
     /// The lock as this browser is told: its own, and the one way it can be opened from here.
     fn web_lock(&self, n: u64, locked: bool) -> Value {
-        json!({"enabled": true, "locked": locked, "wait": self.web_wait(n),
+        json!({"enabled": true, "locked": locked, "wait": self.web_wait(n), "admin_password": self.webapp.admin_password,
             "slots": [{"id": "password", "kind": "password", "label": ""}]})
     }
 

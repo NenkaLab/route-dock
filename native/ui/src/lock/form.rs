@@ -111,6 +111,10 @@ impl LockForm {
     }
 
     /// The lock as the core last told it.
+    pub fn admin_password(&self) -> bool {
+        self.state.admin_password
+    }
+
     pub fn set_state(&mut self, state: LockState, cx: &mut Context<Self>) {
         self.state = state;
         self.relabel(cx);

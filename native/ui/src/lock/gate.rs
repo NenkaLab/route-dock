@@ -171,6 +171,11 @@ impl LockGate {
         let shown = !self.leaving;
         // (a low window: a smaller badge, so the button stays in view)
         let (badge, pad) = if window.viewport_size().height < px(600.) { (56., 16.) } else { (96., 24.) };
+        let why = if self.form.read(cx).admin_password() {
+            tr("Sign in with the admin's password. A PIN or another way does not work here")
+        } else {
+            tr("The cards keep running. Unlock to see and change them")
+        };
         let column = div()
             .w_full()
             .max_w(px(420.))
@@ -178,7 +183,7 @@ impl LockGate {
             .flex_col()
             .items_center()
             .gap(px(16.))
-            .children(intro(badge, tr("The cards keep running. Unlock to see and change them"), &c))
+            .children(intro(badge, why, &c))
             .child(div().w_full().pt(px(8.)).child(self.form.clone()));
         let scroll = crate::ui::focus::scroll("lock-screen", window, cx);
         let page = div()

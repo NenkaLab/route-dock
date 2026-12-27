@@ -88,6 +88,8 @@ pub struct LockSettings {
     lock: Manage,
     state: LockState,
     open: Option<Open>,
+    /// the way being added is the admin's
+    for_admin: bool,
     closing: bool,
     /// where the keys were before the dialog
     before: Option<FocusHandle>,
@@ -133,6 +135,7 @@ impl LockSettings {
             lock: Manage::default(),
             state: LockState::default(),
             open: None,
+            for_admin: false,
             closing: false,
             before: None,
             to_field: None,
@@ -427,18 +430,32 @@ impl LockSettings {
         }
     }
 
+    /// Whether a way of this kind is asked who it is for: it can open the window, and the admin lock is on.
+    fn asks_who(&self, kind: &str) -> bool {
+        self.lock.admin_separate() && !matches!(kind, "os" | "network" | "tang")
+    }
+
+    /// The command that adds a way.
+    fn adding(&self, kind: &str, text: &str, label: &str) -> Value {
+        let mut v = json!({"cmd": "lock_add", "kind": kind, "text": text, "label": label});
+        if self.lock.admin_separate() {
+            v["admin"] = json!(self.for_admin && self.asks_who(kind));
+        }
+        v
+    }
+
     fn add(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let label = self.text(NAME, cx).trim().to_string();
         let (one, two) = (self.text(1, cx), self.text(2, cx));
         match kind {
             "password" | "pin" | "os" => {
-                self.send(json!({"cmd": "lock_add", "kind": kind, "text": one, "label": label}));
+                self.send(self.adding(kind, &one, &label));
             }
             "keyfile" => self.key_file(false, cx),
             "network" => {
                 let rules = json!({"gateway_mac": one, "ip_range": two, "ssid": self.text(3, cx),
                     "dns_suffix": self.text(4, cx)});
-                self.send(json!({"cmd": "lock_add", "kind": kind, "text": rules.to_string(), "label": label}));
+                self.send(self.adding(kind, &rules.to_string(), &label));
             }
             "tang" => {
                 let Some(url) = tang::clean_url(&one) else { return self.refuse("tang_url", 0, None, cx) };
@@ -446,14 +463,14 @@ impl LockSettings {
                     tang::provision(&url, two.trim()).map(|(b, k)| tang::text(&b, &k)).map_err(|e| e.code())
                 });
                 self.wait_for(tr("Asking the key server..."), asked, cx, move |this, text, _| {
-                    this.send(json!({"cmd": "lock_add", "kind": "tang", "text": text.as_str(), "label": label}));
+                    this.send(this.adding("tang", text.as_str(), &label));
                 });
             }
             _ => {
                 let answer = device::register(kind, &self.state, window);
                 let asked = cx.background_spawn(async move { answer.recv().unwrap_or(Err("key_failed")) });
                 self.wait_for(device::adding(kind), asked, cx, move |this, text, _| {
-                    this.send(json!({"cmd": "lock_add", "kind": kind, "text": text.as_str(), "label": label}));
+                    this.send(this.adding(kind, text.as_str(), &label));
                 });
             }
         }
@@ -521,9 +538,9 @@ impl LockSettings {
             let _ = this.update(cx, |this, _| {
                 if this.turn == turn {
                     let path = path.to_string_lossy();
-                    this.send(
-                        json!({"cmd": "lock_add", "kind": "keyfile", "text": path, "make": make, "label": label}),
-                    );
+                    let mut v = this.adding("keyfile", &path, &label);
+                    v["make"] = json!(make);
+                    this.send(v);
                 }
             });
         })
@@ -693,6 +710,7 @@ impl LockSettings {
         let add = Button::new("ways-add", tr("Add a way")).style(ButtonStyle::Tonal).icon("add").on_click(cx.listener(
             |this, _, window, cx| {
                 this.before = window.focused(cx);
+                this.for_admin = false;
                 this.choose_kind("password", cx);
             },
         ));
@@ -942,6 +960,27 @@ mod tests {
         tell(&lock, json!({"ev": "lock", "lock": more}), cx);
         // (gone, and nothing typed is left in it)
         assert!(lock.read_with(cx, |l, cx| !l.asks() && l.fields[1].read(cx).text().is_empty()));
+    }
+
+    #[gpui::test]
+    fn with_the_admin_lock_on_a_new_way_is_the_users_unless_chosen(cx: &mut TestAppContext) {
+        let (lock, sent, cx) = open(cx);
+        let mut state = on();
+        state["admin_separate"] = json!(true);
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        let mut add = |kind: &'static str, admin: bool| {
+            lock.update(cx, |l, cx| {
+                l.for_admin = admin;
+                l.choose_kind(kind, cx);
+            });
+            put(&lock, &[(1, "123456")], cx);
+            sent.borrow().last().unwrap()["admin"].clone()
+        };
+        assert_eq!(add("pin", false), json!(false));
+        assert_eq!(add("pin", true), json!(true));
+        // it only opens the data: never the admin's, whatever was chosen for the kind before
+        assert_eq!(add("os", true), json!(false));
+        assert!(lock.read_with(cx, |l, _| l.asks_who("password") && !l.asks_who("os") && !l.asks_who("network")));
     }
 
     #[gpui::test]

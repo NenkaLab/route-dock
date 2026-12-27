@@ -203,6 +203,22 @@ impl LockSettings {
                         }),
                 )
                 .when(!what.is_empty(), |d| d.child(note(what, &c)))
+                .when(self.asks_who(kind), |d| {
+                    let page = cx.entity().downgrade();
+                    let who = ButtonGroup::new("add-who", tr("Who it is for"), usize::from(self.for_admin))
+                        .item(tr("User"), None)
+                        .item(tr("Admin"), None)
+                        .on_select(move |i, _, cx| {
+                            let admin = *i == 1;
+                            let _ = page.update(cx, |p, cx| {
+                                p.for_admin = admin;
+                                cx.notify();
+                            });
+                        });
+                    let says =
+                        if self.for_admin { "Opens RouteDock and changes settings" } else { "Only opens RouteDock" };
+                    d.child(who).child(note(tr(says), &c))
+                })
                 .when(!net.is_empty(), |d| d.child(note(net.clone(), &c)))
                 .children(fields)
                 .when(*kind == "network", |d| {

@@ -58,6 +58,8 @@ pub struct LockState {
     pub fido_creds: Vec<String>,
     pub passkey_creds: Vec<String>,
     pub challenge: String,
+    /// in a browser: only the admin has a password, and nothing else signs in
+    pub admin_password: bool,
 }
 
 impl LockState {
@@ -89,6 +91,7 @@ impl LockState {
             fido_creds: list("fido_creds"),
             passkey_creds: list("passkey_creds"),
             challenge: text(&v["challenge"]),
+            admin_password: on("admin_password"),
         }
     }
 }
