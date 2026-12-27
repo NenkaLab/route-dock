@@ -47,6 +47,7 @@ impl LockSettings {
             Open::Renew(_) => (tr("Recovery phrase"), tr("Make a new phrase")),
             Open::Otp { .. } => (tr("Two-step code"), tr("Turn on")),
             Open::Admin => (tr("Admin lock"), tr("Turn on")),
+            Open::Minutes(_, label) => (label.clone(), tr("Apply")),
             Open::Pause { .. } => (tr("Pause the lock"), tr("Pause")),
             Open::Off => (tr("Turn off the lock"), String::new()),
         };
@@ -227,7 +228,13 @@ impl LockSettings {
                 })
             }
             Open::Rename(_) => out.children(fields),
-            Open::Remove(_, title) => out.child(note(title.clone(), &c)),
+            // (a wrong number is answered with the same words)
+            Open::Minutes(..) => {
+                out.children(fields).when(self.error.is_none(), |d| d.child(note(manage::own_range(), &c)))
+            }
+            Open::Remove(id, title) => out
+                .child(note(title.clone(), &c))
+                .when(self.lock.stops_web_app(Some(id)), |d| d.child(note(web_app_stops(), &c))),
             Open::Renew(n) => out
                 .child(note(
                     tr("Words that open the settings when every other way is lost. More words are harder to guess"),
@@ -289,9 +296,14 @@ impl LockSettings {
             }
             Open::Off => out
                 .child(note(tr("Decrypts the settings again. The admin's way is asked again"), &c))
+                .when(self.lock.stops_web_app(None), |d| d.child(note(web_app_stops(), &c)))
                 .child(self.off.clone()),
         }
     }
+}
+
+fn web_app_stops() -> String {
+    tr("The web app stops too, and the devices using it are cut off")
 }
 
 /// The fields a dialog shows: (which, its label, dots).
@@ -324,6 +336,7 @@ pub(super) fn labels(open: &Open) -> Vec<(usize, String, bool)> {
         }
         Open::Rename(_) => vec![name],
         Open::Otp { .. } => vec![(1, tr("Code"), false)],
+        Open::Minutes(..) => vec![(1, tr("Minutes"), false)],
         Open::Admin => vec![(1, tr("The admin's password"), true), (2, tr("Type it again"), true)],
         _ => Vec::new(),
     }

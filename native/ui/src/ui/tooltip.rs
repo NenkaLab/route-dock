@@ -2,7 +2,8 @@
 //! rests on its element or the keyboard focus moves there, stays a while after they leave, and goes at once when
 //! another comes, or at a press, a scroll or a key that does something.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{
     App, AvailableSpace, Bounds, Context, DispatchPhase, Entity, Global, InteractiveElement, IntoElement,

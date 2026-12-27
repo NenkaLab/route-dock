@@ -25,6 +25,7 @@ mod prefabs;
 mod routines;
 mod setfile;
 mod shortcut;
+mod webapp;
 mod webdash;
 mod wizard;
 
@@ -446,6 +447,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
         subserve: None,
         webui: None,
         web: Default::default(),
+        webapp: Default::default(),
         net_last: None,
         net_busy: false,
         next_net: Instant::now(),
@@ -493,14 +495,47 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
     Ok(Handle { tx, port, token, cards, glob: shared_glob, pc, quick })
 }
 
+/// how a client is reached
+enum Line {
+    /// a process of this PC
+    Window(TcpStream),
+    /// a browser: it gets and does less (webapp.rs)
+    Web(Box<webapp::WebClient>),
+}
+
 struct Client {
-    stream: TcpStream,
+    line: Line,
     /// said hello with the right token
     ready: bool,
     /// the tray's status panel (a small window): only its own state, the settings and the language
     panel: bool,
     /// asks for the lock before a desktop shortcut's action (a panel too)
     ask: bool,
+}
+
+impl Client {
+    /// `closed`: the settings page of this PC's window is locked.
+    fn send(&mut self, v: &Value, closed: bool) -> std::io::Result<()> {
+        match &mut self.line {
+            Line::Window(s) => match closed.then(|| applock::without_settings(v)).flatten() {
+                Some(v) => ipc::send(s, &v),
+                None => ipc::send(s, v),
+            },
+            Line::Web(w) => w.send(v),
+        }
+    }
+
+    /// `v`, which is for it alone.
+    fn answer(&mut self, v: &Value, closed: bool) -> std::io::Result<()> {
+        match &mut self.line {
+            Line::Web(w) => w.answer(v),
+            Line::Window(_) => self.send(v, closed),
+        }
+    }
+
+    fn is_web(&self) -> bool {
+        matches!(self.line, Line::Web(_))
+    }
 }
 
 struct Controller {
@@ -622,6 +657,7 @@ struct Controller {
     webui: Option<routedock_core::webui::Server>,
     /// the dashboard's log, results, certificate and Let's Encrypt state
     web: webdash::WebDash,
+    webapp: webapp::WebApp,
     /// switching by network: the network last seen (None = act on the next look), a look under way, the next one
     net_last: Option<routedock_core::netwatch::NetState>,
     net_busy: bool,
@@ -701,11 +737,20 @@ pub fn conn_of_line(message: &str) -> Option<(String, Option<String>)> {
 
 impl Controller {
     fn app_log(&mut self, level: Level, message: &str) {
+        self.log_about("", level, message);
+    }
+
+    /// The same of the web app and the web dashboard.
+    fn web_note(&mut self, level: Level, message: &str) {
+        self.log_about(log::WEB, level, message);
+    }
+
+    fn log_about(&mut self, about: &str, level: Level, message: &str) {
         let e = Entry {
             time: log::now_text(),
             level,
             message: log::clean(message),
-            proxy_id: String::new(),
+            proxy_id: about.into(),
             proxy_name: String::new(),
             keys: log::keys_of(level, message),
         };
@@ -743,7 +788,9 @@ impl Controller {
         }
         self.logs.push_back(e);
         while self.logs.len() > LOG_KEEP {
-            self.logs.pop_front();
+            let web = self.logs.iter().take_while(|e| e.proxy_id == log::WEB).count();
+            // (the web's lines are few and stay longer: a busy card would push them out)
+            self.logs.remove(if web > log::WEB_KEEP { 0 } else { web });
         }
     }
 
@@ -950,6 +997,7 @@ impl Controller {
         });
         if let Some(v) = out["values"].as_object_mut() {
             v.extend(self.web_settings_values());
+            v.extend(self.web_app_values());
         }
         out
     }
@@ -1805,6 +1853,25 @@ impl Controller {
             self.broadcast(&msg);
             return;
         }
+        // (the web app's own port, or the dashboard's too)
+        let own = vals["web_app_port_own"] == json!(true);
+        let app_port = vals["web_app_port"].as_u64().filter(|_| own).map_or(webapp::PORT, |p| p as u16);
+        let app_on = self.glob["web_app"] != json!("off");
+        let dash = vals["web_ui"] == json!(true) && vals["web_ui_port_auto"] != json!(true);
+        let shared = app_on && dash && vals["web_ui_port"].as_u64() == Some(u64::from(app_port));
+        let others = vals["web_app_remote"] == json!(true);
+        let opened = others && self.glob["web_app_remote"] != json!(true);
+        let moved = app_on && (app_port != self.web_app_port() || opened);
+        let why = match self.web_app_port_free(app_port, others) {
+            _ if shared && moved => Some(tr("The web dashboard is using that port")),
+            _ if shared => Some(tr("The web app is using that port")),
+            Err(e) if moved => Some(e),
+            _ => None,
+        };
+        if let Some(why) = why {
+            self.broadcast(&json!({"ev": "error", "message": why}));
+            return;
+        }
         if web_host.parse::<std::net::IpAddr>().is_err() {
             let msg = json!({"ev": "error", "message": tr("Dashboard listens on: use an IP address of this PC, such as 0.0.0.0 (every network) or 127.0.0.1 (this PC only)")});
             self.broadcast(&msg);
@@ -1845,6 +1912,9 @@ impl Controller {
             "sub_serve",
             "web_ui",
             "web_ui_port_auto",
+            "web_app_port_own",
+            "web_app_remote",
+            "web_app_cards_only",
         ] {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
@@ -1869,6 +1939,7 @@ impl Controller {
             "watch_minutes",
             "sub_serve_port",
             "web_ui_port",
+            "web_app_port",
         ] {
             if let Some(n) = vals[k].as_i64() {
                 g.insert(k.into(), json!(n));
@@ -3457,11 +3528,7 @@ impl Controller {
     /// `preview`: the typed values go into the draft and the form comes back, as which fields show depends on them.
     /// `action`: a button on the draft.
     fn editor(&mut self, client: u64, cmd: &str, v: &Value) {
-        let reply = |c: &mut Self, msg: Value| {
-            if let Some(cl) = c.clients.get_mut(&client) {
-                let _ = ipc::send(&mut cl.stream, &msg);
-            }
-        };
+        let reply = |c: &mut Self, msg: Value| c.send_to(client, &msg);
         let mut values = v["values"].as_object().cloned().unwrap_or_default();
         if cmd == "edit_open" {
             let key = v["id"].as_str().unwrap_or("");
@@ -3614,7 +3681,15 @@ impl Controller {
     /// `board`: it comes because the board changed, not as an answer (what is typed and not sent yet stays), and
     /// whether rows of its lists have other places now.
     fn send_form_as(&mut self, client: u64, board: Option<bool>) {
-        let Some((kind, node)) = self.drafts.get(&client).cloned() else { return };
+        let Some(mut msg) = self.form_json(client) else { return };
+        if let Some(moved) = board {
+            msg["board"] = json!({"moved": moved});
+        }
+        self.send_to(client, &msg);
+    }
+
+    fn form_json(&self, client: u64) -> Option<Value> {
+        let (kind, node) = self.drafts.get(&client).cloned()?;
         let id = node["id"].as_str().unwrap_or("").to_string();
         let fields: Vec<Value> = form::form(&self.graph, &self.glob, kind, &node)
             .iter()
@@ -3639,16 +3714,15 @@ impl Controller {
             graph::find(&self.graph, &id).and_then(|(_, n)| n["name"].as_str().map(String::from)).unwrap_or_default()
         };
         let dirty = self.draft_base.get(&client).is_some_and(|base| *base != node);
-        let mut msg = json!({"ev": "form", "id": id, "kind": kind, "title": title, "fields": fields, "dirty": dirty});
-        if let Some(moved) = board {
-            msg["board"] = json!({"moved": moved});
-        }
-        self.send_to(client, &msg);
+        Some(json!({"ev": "form", "id": id, "kind": kind, "title": title, "fields": fields, "dirty": dirty}))
     }
 
+    /// An answer to this client alone.
     fn send_to(&mut self, client: u64, msg: &Value) {
+        let closed = self.settings_closed();
+        let quoted = self.web_quotes(client, msg);
         if let Some(cl) = self.clients.get_mut(&client) {
-            let _ = ipc::send(&mut cl.stream, msg);
+            let _ = cl.answer(quoted.as_ref().unwrap_or(msg), closed);
         }
     }
 
@@ -4619,6 +4693,11 @@ impl Controller {
 
     /// a window is open (the status panel does not count)
     fn has_window(&self) -> bool {
+        self.clients.values().any(|c| c.ready && !c.panel && !c.is_web())
+    }
+
+    /// a window or a browser draws what happens
+    fn is_watched(&self) -> bool {
         self.clients.values().any(|c| c.ready && !c.panel)
     }
 
@@ -4626,7 +4705,8 @@ impl Controller {
     fn window_hello(&self, logs: bool) -> Value {
         let cards: Vec<Value> = self.proxies.iter().map(|p| self.card_json(p)).collect();
         let skip = self.logs.len().saturating_sub(LOG_SEND);
-        let logs: Vec<Value> = if logs { self.logs.iter().skip(skip).map(entry_json).collect() } else { vec![] };
+        let sent = self.logs.iter().enumerate().filter(|(i, e)| *i >= skip || e.proxy_id == log::WEB);
+        let logs: Vec<Value> = if logs { sent.map(|(_, e)| entry_json(e)).collect() } else { vec![] };
         let canvas = self.canvas_json();
         json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"], "cards": cards, "logs": logs, "stats": self.stats_json(), "canvas": canvas, "undo": !self.undo.is_empty(), "redo": !self.redo.is_empty(),
             "add_menu": self.add_menu_json(), "welcome": self.welcome_due(), "profiles": self.profiles_json(),
@@ -4690,7 +4770,7 @@ impl Controller {
         let msg = json!({"ev": "panel", "state": self.panel_json()});
         let mut gone = vec![];
         for (id, c) in self.clients.iter_mut().filter(|(_, c)| c.ready && c.panel) {
-            if ipc::send(&mut c.stream, &msg).is_err() {
+            if c.send(&msg, false).is_err() {
                 gone.push(*id);
             }
         }
@@ -4703,8 +4783,9 @@ impl Controller {
         // (a status panel only follows the settings, the language and the lock, and closes with the windows)
         let panel_too = matches!(v["ev"].as_str(), Some("settings" | "language" | "close_window" | "lock"));
         let mut gone = vec![];
+        let closed = self.settings_closed();
         for (id, c) in self.clients.iter_mut().filter(|(_, c)| c.ready && (panel_too || !c.panel)) {
-            if ipc::send(&mut c.stream, v).is_err() {
+            if c.send(v, closed).is_err() {
                 gone.push(*id);
             }
         }
@@ -4731,7 +4812,7 @@ impl Controller {
                 }
                 Msg::ClientGone(n) => {
                     let gone = self.clients.remove(&n);
-                    let window = gone.as_ref().is_some_and(|c| c.ready && !c.panel);
+                    let window = gone.as_ref().is_some_and(|c| c.ready && !c.panel && !c.is_web());
                     self.lock.forget(n);
                     self.drop_draft(n);
                     if gone.is_some_and(|c| c.ask) {
@@ -4782,6 +4863,7 @@ impl Controller {
                     let _ = self.usage.save(&self.config_path.with_file_name("usage.json"));
                     // (their ports are free once this has quit: the next controller opens them again)
                     self.webui = None;
+                    self.webapp = Default::default();
                     self.subserve = None;
                     let _ = done.send(());
                     break;
@@ -4794,7 +4876,7 @@ impl Controller {
 
     fn on_client(&mut self, n: u64, s: TcpStream) {
         // (a window says hello within seconds; anything else on this port is cut off before it costs much)
-        if self.clients.values().filter(|c| !c.ready).count() >= 4 {
+        if self.clients.values().filter(|c| !c.ready && !c.is_web()).count() >= 4 {
             let _ = s.shutdown(std::net::Shutdown::Both);
             return;
         }
@@ -4824,10 +4906,13 @@ impl Controller {
             }
             let _ = tx.send(Msg::ClientGone(n));
         });
-        self.clients.insert(n, Client { stream: s, ready: false, panel: false, ask: false });
+        self.clients.insert(n, Client { line: Line::Window(s), ready: false, panel: false, ask: false });
     }
 
     fn on_command(&mut self, n: u64, v: &Value) {
+        if self.is_web(n) {
+            return self.web_app_command(n, v);
+        }
         let cmd = v["cmd"].as_str().unwrap_or("");
         let ready = self.clients.get(&n).is_some_and(|c| c.ready);
         if !ready {
@@ -4835,7 +4920,7 @@ impl Controller {
                 // `routedock-ctl`: a bare hello; it follows nothing (as a status panel: few events)
                 if let Some(c) = self.clients.get_mut(&n) {
                     c.panel = true;
-                    c.ready = ipc::send(&mut c.stream, &json!({"ev": "hello"})).is_ok();
+                    c.ready = c.send(&json!({"ev": "hello"}), false).is_ok();
                 }
             } else if cmd == "hello"
                 && ipc::same(v["token"].as_str().unwrap_or(""), &self.token)
@@ -4847,20 +4932,25 @@ impl Controller {
                 if ask {
                     hello["ask"] = json!(self.shortcut_text());
                 }
+                let closed = self.settings_closed();
                 if let Some(c) = self.clients.get_mut(&n) {
                     c.panel = true;
                     c.ask = ask;
-                    c.ready = ipc::send(&mut c.stream, &hello).is_ok();
+                    c.ready = c.send(&hello, closed).is_ok();
                 }
             } else if cmd == "hello" && ipc::same(v["token"].as_str().unwrap_or(""), &self.token) {
                 self.lock_window_opens();
                 let hello = self.window_hello(true);
+                let closed = self.settings_closed();
                 if let Some(c) = self.clients.get_mut(&n) {
-                    c.ready = ipc::send(&mut c.stream, &hello).is_ok();
+                    c.ready = c.send(&hello, closed).is_ok();
                 }
                 self.file_waiting(n);
             } else if let Some(c) = self.clients.remove(&n) {
-                let _ = c.stream.shutdown(std::net::Shutdown::Both); // wrong token: drop it
+                // (wrong token)
+                if let Line::Window(s) = &c.line {
+                    let _ = s.shutdown(std::net::Shutdown::Both);
+                }
             }
             return;
         }
@@ -4868,9 +4958,14 @@ impl Controller {
             self.lock_command(n, cmd, v);
             return;
         }
-        if !self.lock_gate(n, cmd, v) {
-            return;
+        if self.lock_gate(n, cmd, v) {
+            self.do_command(n, v);
         }
+    }
+
+    /// Does what was allowed.
+    fn do_command(&mut self, n: u64, v: &Value) {
+        let cmd = v["cmd"].as_str().unwrap_or("");
         let id = v["id"].as_str().unwrap_or("");
         match cmd {
             "start" => {
@@ -4954,6 +5049,7 @@ impl Controller {
                 self.send_to(n, &msg);
             }
             "note" => self.note(v),
+            c if c.starts_with("web_app") => self.web_app_set(n, c, v),
             c if c.starts_with("web_ui_") || c == "sub_serve_rotate" => {
                 self.web_command(n, c, v);
             }
@@ -6079,6 +6175,7 @@ impl Controller {
             self.app_log(Level::Setting, &tr("Network: {net}").replace("{net}", &now.label()));
         }
         self.net_last = Some(now);
+        self.web_app_ways();
         self.routines.network_changed();
         self.routines_look();
         // (the Routines page shows the network)
@@ -6098,6 +6195,7 @@ impl Controller {
 
     fn on_tick(&mut self) {
         self.lock_tick();
+        self.web_app_tick();
         if self.update_watch.is_some() {
             self.report_update();
         }
@@ -6244,7 +6342,7 @@ impl Controller {
             (self.hooks.tooltip)(&tip);
             self.tooltip = tip;
         }
-        if self.has_window() {
+        if self.is_watched() {
             let stats = self.stats_json();
             self.broadcast(&json!({"ev": "stats", "stats": stats, "point": point}));
             self.send_flow();

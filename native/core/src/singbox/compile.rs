@@ -10,6 +10,9 @@ use std::net::IpAddr;
 
 pub const IN_TAG: &str = "in";
 pub const BANS_TAG: &str = "bans";
+/// the web app of this PC as a card's clients may ask for it: let through, or refused (`guard::set_web_app`)
+pub const WEB_DOOR: &str = "web-app";
+pub const WEB_SHUT: &str = "web-app-shut";
 pub const TUN_DIRECT: &str = "tun-direct";
 pub const TUN_ADDRESS: [&str; 2] = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
 pub const DNS_TAG: &str = "dns";
@@ -1560,6 +1563,41 @@ pub fn switch_ruleset(on: bool) -> Value {
     json!({"version": 3, "rules": [{"domain": ["switch.invalid"], "invert": on}]})
 }
 
+/// the file of [`WEB_DOOR`] or [`WEB_SHUT`]
+pub fn web_path(bans_path: &str, tag: &str) -> std::path::PathBuf {
+    std::path::Path::new(bans_path).with_file_name(format!("{tag}.json"))
+}
+
+/// What the web app's two rule-sets match. `port`: the web app's (0: it is off). `addresses`, `names`: where a card's
+/// clients reach it (none: it takes only what it always took).
+pub fn web_rulesets(port: u16, addresses: &[std::net::IpAddr], names: &[String]) -> [(&'static str, Value); 2] {
+    let nothing = json!({"domain": ["web-app.invalid"]});
+    let mut door = serde_json::Map::new();
+    let cidrs: Vec<String> = addresses.iter().map(|a| format!("{a}/{}", if a.is_ipv4() { 32 } else { 128 })).collect();
+    let (wild, plain): (Vec<_>, Vec<_>) = names.iter().partition(|n| n.starts_with("*."));
+    for (k, list) in [
+        ("ip_cidr", cidrs),
+        ("domain", plain.into_iter().cloned().collect()),
+        ("domain_suffix", wild.iter().map(|n| n[1..].to_string()).collect()),
+    ] {
+        if !list.is_empty() {
+            door.insert(k.into(), json!(list));
+        }
+    }
+    let open = port != 0 && !door.is_empty();
+    door.insert("port".into(), json!([port]));
+    // what is plain HTTP, for this PC alone, must not be brought to another device by a card
+    let shut = json!({"type": "logical", "mode": "and", "rules": [
+        {"domain": ["localhost"], "ip_cidr": ["127.0.0.0/8", "0.0.0.0/32", "::1/128", "::/128"], "port": [port]},
+        {"source_ip_cidr": ["127.0.0.0/8", "::1/128"], "invert": true},
+    ]});
+    let set = |rule: Value| json!({"version": 3, "rules": [rule]});
+    [
+        (WEB_DOOR, set(if open { Value::Object(door) } else { nothing.clone() })),
+        (WEB_SHUT, set(if port != 0 { shut } else { nothing })),
+    ]
+}
+
 /// the file of a switch's rule-set, next to the bans'
 pub fn switch_path(bans_path: &str, card: &str, tag: &str) -> std::path::PathBuf {
     std::path::Path::new(bans_path).with_file_name(format!("{card}-{tag}.json"))
@@ -1866,6 +1904,8 @@ pub struct BuildEnv<'a> {
     /// RouteDock's own on / off switch (None: no such rules): Some(on) adds a first rule that refuses everything in
     /// Clash mode "kill" and a marker rule for mode "on"; the engine switches the mode at run time, without a restart
     pub app_switch: Option<bool>,
+    /// the rules of the web app ([`WEB_DOOR`], [`WEB_SHUT`]) are in it; what they match is in files beside the bans'
+    pub web_app: bool,
     /// VPN bypass instance -> where its VM is reached (the card started them)
     pub bypass: &'a [(String, crate::bypass::hub::Endpoint)],
     /// the automatic IP version's measuring ([`crate::ipver`]): its probe port and password, and the folder of the
@@ -1951,6 +1991,25 @@ pub fn build(proxy: &Value, cfg: &Value, env: &BuildEnv) -> R<(Value, Vec<Option
     // a Block exit that answers in its own way: the outbound its rule sends TCP to
     if r["rules"].as_array().into_iter().flatten().any(|x| x["outbound"] == json!(SINK_TAG)) {
         obs.push(json!({"type": "direct", "tag": SINK_TAG}));
+    }
+    // (a TUN card's own PC does not go through it to itself, and a DNS card only answers lookups)
+    if env.web_app
+        && !tun
+        && proxy["inbound"]["type"] != json!("dns")
+        && let Some(at) = reasons.iter().position(|x| *x == Some(Reason::Banned))
+    {
+        let rules = r["rules"].as_array_mut().unwrap();
+        // (before the card's own rules: a way out through another server, or "no private addresses", would keep it away)
+        rules.insert(at + 1, json!({"rule_set": WEB_DOOR, "action": "route", "outbound": WEB_DOOR}));
+        reasons.insert(at + 1, None);
+        rules.insert(at + 1, json!({"rule_set": WEB_SHUT, "action": "reject"}));
+        reasons.insert(at + 1, Some(Reason::Private));
+        for tag in [WEB_DOOR, WEB_SHUT] {
+            let path = web_path(env.bans_path, tag).display().to_string();
+            r["rule_set"].as_array_mut().unwrap().push(json!({"type": "local", "tag": tag, "format": "source",
+                "path": path}));
+        }
+        obs.push(json!({"type": "direct", "tag": WEB_DOOR}));
     }
     if env.app_switch.is_some()
         && let Some(rules) = r["rules"].as_array_mut()
@@ -2313,6 +2372,7 @@ mod tests {
         assert_eq!((&ib["host"], &ib["port"], &ib["sniff"]), (&json!("0.0.0.0"), &json!(1194), &json!(true)));
         ib["ovpn_pki"] = json!(ovpn::new_pki().unwrap());
         let env = BuildEnv {
+            web_app: false,
             bans_path: "bans.json",
             api_port: 1,
             api_secret: "s",
@@ -2357,6 +2417,7 @@ mod tests {
             let p = json!({"id": "w", "inbound": ib, "outbound": {"type": "direct"}, "routes": []});
             let cfg = Value::Object(crate::config::resolve(&p, &crate::config::global_defaults()));
             let env = BuildEnv {
+                web_app: false,
                 bans_path: "bans.json",
                 api_port: 1,
                 api_secret: "s",
@@ -2395,6 +2456,7 @@ mod tests {
         let ep = |port| Endpoint { port, user: "u".into(), pass: "p".into() };
         let eps = [("".to_string(), ep(5001)), ("game".to_string(), ep(5002))];
         let env = BuildEnv {
+            web_app: false,
             bans_path: "B",
             api_port: 1,
             api_secret: "s",

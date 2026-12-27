@@ -11,6 +11,7 @@
 //! sent there; only clients that cannot get plain HTTP.
 
 use crate::dashcert::{self, Pem};
+use crate::util::sha256_hex;
 use bytes::{Buf, Bytes};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -94,11 +95,6 @@ pub struct Shared {
 
 fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-fn sha256_hex(b: &[u8]) -> String {
-    use sha2::Digest;
-    crate::util::hex(&sha2::Sha256::digest(b))
 }
 
 impl Shared {
@@ -282,41 +278,14 @@ impl Server {
             .thread_name("dashboard")
             .enable_all()
             .build()?;
-        // with TLS, the same port over UDP for HTTP/3. A port the system picks comes from the UDP side first (it
-        // skips the ranges Windows keeps for UDP alone), then TCP takes the same one; a port set by hand stays,
-        // without HTTP/3 if its UDP side is taken
+        // with TLS, the same port over UDP for HTTP/3; a port set by hand stays, without HTTP/3 if its UDP side is taken
         let mut quic = Err(String::new());
-        let listener = match pem {
-            Some(p) if port == 0 => {
-                let _g = rt.enter();
-                let mut found = None;
-                for _ in 0..100 {
-                    let u = std::net::UdpSocket::bind(SocketAddr::new(ip, 0))?;
-                    if let Ok(l) = std::net::TcpListener::bind(u.local_addr()?) {
-                        quic = quic_endpoint(p, u);
-                        found = Some(l);
-                        break;
-                    }
-                }
-                match found {
-                    Some(l) => l,
-                    None => {
-                        quic = Err("no port free for both TCP and UDP".to_string());
-                        std::net::TcpListener::bind(SocketAddr::new(ip, 0))?
-                    }
-                }
-            }
-            _ => {
-                let l = std::net::TcpListener::bind(SocketAddr::new(ip, port))?;
-                if let Some(p) = pem {
-                    let _g = rt.enter();
-                    quic = std::net::UdpSocket::bind(l.local_addr()?)
-                        .map_err(|e| e.to_string())
-                        .and_then(|u| quic_endpoint(p, u));
-                }
-                l
-            }
-        };
+        let port = if port == 0 && pem.is_some() { crate::util::free_port_tcp_udp(ip)? } else { port };
+        let listener = std::net::TcpListener::bind(SocketAddr::new(ip, port))?;
+        if let Some(p) = pem {
+            let _g = rt.enter();
+            quic = quic_beside(p, &listener);
+        }
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -384,7 +353,7 @@ impl Drop for Server {
     }
 }
 
-fn quic_config(pem: &Pem) -> Result<quinn::ServerConfig, String> {
+pub(crate) fn quic_config(pem: &Pem) -> Result<quinn::ServerConfig, String> {
     let tls = dashcert::server_config(pem, &[b"h3"], true)?;
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -392,11 +361,19 @@ fn quic_config(pem: &Pem) -> Result<quinn::ServerConfig, String> {
     tr.max_idle_timeout(Some(
         Duration::from_secs(30).try_into().map_err(|e: quinn::VarIntBoundsExceeded| e.to_string())?,
     ));
+    // (a browser opens three streams of its own beside the requests)
+    tr.max_concurrent_bidi_streams(64u32.into()).max_concurrent_uni_streams(8u32.into());
     cfg.transport_config(Arc::new(tr));
     Ok(cfg)
 }
 
-fn quic_endpoint(pem: &Pem, socket: std::net::UdpSocket) -> Result<quinn::Endpoint, String> {
+/// HTTP/3's side of a server: the same port over UDP. (within a tokio runtime)
+pub(crate) fn quic_beside(pem: &Pem, tcp: &std::net::TcpListener) -> Result<quinn::Endpoint, String> {
+    let socket = tcp.local_addr().and_then(std::net::UdpSocket::bind).map_err(|e| e.to_string())?;
+    quic_endpoint(pem, socket)
+}
+
+pub(crate) fn quic_endpoint(pem: &Pem, socket: std::net::UdpSocket) -> Result<quinn::Endpoint, String> {
     let runtime = quinn::default_runtime().ok_or("no async runtime")?;
     quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(quic_config(pem)?), socket, runtime)
         .map_err(|e| e.to_string())
@@ -1065,7 +1042,7 @@ $("#title").textContent=T.title;load();setInterval(load,2000);
 </script></body></html>"##;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpStream;
@@ -1254,7 +1231,7 @@ mod tests {
     }
 
     /// accepts any certificate, offers `alpn`, and can be held to TLS 1.2
-    fn client(alpn: &[&[u8]], tls12_only: bool) -> Arc<rustls::ClientConfig> {
+    pub(crate) fn client(alpn: &[&[u8]], tls12_only: bool) -> Arc<rustls::ClientConfig> {
         use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
         use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
         #[derive(Debug)]

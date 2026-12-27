@@ -28,6 +28,8 @@ pub enum Asks {
     Unlock,
     /// a change waits; `admin`: only the admin's way will do
     Confirm { admin: bool },
+    /// the settings page, for the admin
+    Settings,
 }
 
 pub struct LockGate {
@@ -94,6 +96,7 @@ impl LockGate {
         match v["ev"].as_str().unwrap_or("") {
             // (the way sent for a change was right: a refusal comes as "lock_error", a code as "lock_otp")
             "lock" if open && !locked && (!enabled || self.form.read(cx).sent) => self.leave(cx),
+            "lock_confirm" if !locked && v["page"] == Value::Bool(true) => self.open(Asks::Settings, cx),
             "lock_confirm" if !locked => self.open(Asks::Confirm { admin: v["admin"] == Value::Bool(true) }, cx),
             "lock_otp" => {
                 if !open {
@@ -123,6 +126,7 @@ impl LockGate {
         self.move_focus = Some(true);
         self.form.update(cx, |f, cx| {
             f.confirming = asks != Asks::Unlock;
+            f.button = (asks == Asks::Settings).then(|| tr("Unlock").into());
             f.reset(cx);
         });
     }
@@ -203,14 +207,16 @@ impl LockGate {
             .when(shown, |d| d.child(crate::ui::scrollbar::over("lock-screen", &scroll)))
     }
 
-    fn confirm(&self, admin: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn confirm(&self, asks: Asks, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let code = self.form.read(cx).step == Step::Code;
-        let title = if code { tr("Two-step code") } else { tr("Confirm the change") };
-        let why = if admin {
-            tr("Only the admin can change settings: confirm with the admin's way")
-        } else {
-            tr("Settings are changed only after the lock is confirmed")
+        let (title, why) = match asks {
+            Asks::Settings => (tr("The settings are locked"), tr("Only the admin can see and change them")),
+            Asks::Confirm { admin: true } => {
+                (tr("Confirm the change"), tr("Only the admin can change settings: confirm with the admin's way"))
+            }
+            _ => (tr("Confirm the change"), tr("Settings are changed only after the lock is confirmed")),
         };
+        let title = if code { tr("Two-step code") } else { title };
         let form = self.form.clone();
         let dialog = Dialog::new("lock-confirm", title)
             .shown(!self.leaving)
@@ -254,7 +260,7 @@ impl Render for LockGate {
         let layer = match self.asks {
             None => return div(),
             Some(Asks::Unlock) => self.screen(window, cx).into_any_element(),
-            Some(Asks::Confirm { admin }) => self.confirm(admin, cx).into_any_element(),
+            Some(asks) => self.confirm(asks, cx).into_any_element(),
         };
         div().absolute().inset_0().child(layer)
     }

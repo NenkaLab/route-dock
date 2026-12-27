@@ -98,7 +98,7 @@ pub(super) fn menu(
         out.insert(4, MenuEntry::Separator);
         out.splice(5..5, looks);
     }
-    if on_core {
+    if on_core && !crate::WEB {
         out.insert(4, super::prefabs::group_entry(key, prefab, &page));
     }
     out

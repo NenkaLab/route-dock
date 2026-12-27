@@ -63,7 +63,7 @@ pub fn open<T: Edits + 'static>(
     cx: &mut Context<T>,
 ) {
     let focus = this.focus_handle(cx);
-    let keys = |k: &str| if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") };
+    let keys = |k: &str| if crate::mac() { format!("⌘{k}") } else { format!("Ctrl+{k}") };
     let item = |label: &str, key: &str, action: Box<dyn Action>, focus: &FocusHandle| {
         let focus = focus.clone();
         // (the input's own action, as if its keys were pressed)
@@ -73,7 +73,8 @@ pub fn open<T: Edits + 'static>(
         })
         .shortcut(keys(key))
     };
-    let pastes = cx.read_from_clipboard().and_then(|i| i.text()).is_some_and(|t| !t.is_empty());
+    // (a browser tells what is there only once it is asked for)
+    let pastes = crate::WEB || cx.read_from_clipboard().and_then(|i| i.text()).is_some_and(|t| !t.is_empty());
     let entries = vec![
         item("Cut", "X", Box::new(Cut), &focus).disabled(!copies),
         item("Copy", "C", Box::new(Copy), &focus).disabled(!copies),

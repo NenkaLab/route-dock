@@ -4,7 +4,10 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use routedock_core::i18n::tr;
+use routedock_core::{
+    i18n::tr,
+    log::{WEB, WEB_KEEP},
+};
 use serde_json::Value;
 
 pub const CAP: usize = 5000;
@@ -27,7 +30,7 @@ pub const KINDS: [(&str, &[&str]); 11] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub seq: u64,
-    /// the card it is about ("": the app)
+    /// the card it is about ("": the app, `WEB`: the web app or the web dashboard)
     pub card: String,
     pub time: String,
     pub level: String,
@@ -55,7 +58,7 @@ impl Line {
     /// the way it took (controller.rs `conn_of_line`).
     pub fn has_way(&self) -> bool {
         let udp = || self.message.split_once(" UDP ").is_some_and(|(who, _)| !who.contains(' '));
-        !self.card.is_empty() && (self.message.contains(" -> ") || udp())
+        !self.card.is_empty() && self.card != WEB && (self.message.contains(" -> ") || udp())
     }
 }
 
@@ -97,7 +100,7 @@ impl Logs {
         if let Some(cards) = v["cards"].as_array() {
             let s = |c: &Value, k: &str| c[k].as_str().unwrap_or("").to_string();
             self.cards = cards.iter().map(|c| (s(c, "id"), s(c, "name"))).collect();
-            if self.card.as_ref().is_some_and(|c| !self.cards.iter().any(|x| x.0 == *c)) {
+            if self.card.as_ref().is_some_and(|c| c != WEB && !self.cards.iter().any(|x| x.0 == *c)) {
                 self.card = None;
                 self.filter();
                 same = false;
@@ -137,14 +140,16 @@ impl Logs {
         }
         let mut gone = 0;
         while self.lines.len() > CAP {
-            let old = self.lines.pop_front().expect("a line").seq;
+            // (as the core does: the web's lines are few and stay longer)
+            let web = self.lines.iter().take_while(|l| l.card == WEB).count();
+            let old = self.lines.remove(if web > WEB_KEEP { 0 } else { web }).expect("a line").seq;
             self.selected.remove(&old);
-            if self.shown.front() == Some(&old) {
-                self.shown.pop_front();
+            if let Ok(i) = self.shown.binary_search(&old) {
+                self.shown.remove(i);
                 gone += 1;
             }
         }
-        if self.longest.is_some_and(|(seq, _)| self.shown.front().is_none_or(|f| seq < *f)) {
+        if self.longest.is_some_and(|(seq, _)| self.line(seq).is_none()) {
             self.measure();
         }
         gone
@@ -319,6 +324,23 @@ mod tests {
 
     fn shown(l: &Logs) -> Vec<u64> {
         l.shown.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_webs_lines_have_their_own_view_and_stay_longer() {
+        let mut l = logs();
+        l.apply(&json!({"ev": "log", "entries": [entry("INFO", WEB, "Web app: x -> y")]}));
+        l.show_card(Some(WEB.into()));
+        l.apply(&json!({"ev": "cards", "cards": []}));
+        assert_eq!((shown(&l), l.at(0).unwrap().has_way()), (vec![4], false));
+        let many: Vec<Value> = (0..CAP).map(|_| entry("TCP", "a", "x")).collect();
+        l.apply(&json!({"ev": "log", "entries": many}));
+        assert_eq!((shown(&l), l.lines.len()), (vec![4], CAP));
+        let many: Vec<Value> = (0..CAP).map(|_| entry("INFO", WEB, "x")).collect();
+        l.apply(&json!({"ev": "log", "entries": many}));
+        assert_eq!((l.len(), l.at(0).unwrap().seq), (CAP, 5 + CAP as u64));
+        l.clear();
+        assert_eq!(l.lines.len(), 0);
     }
 
     #[test]

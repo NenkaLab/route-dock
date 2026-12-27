@@ -68,8 +68,54 @@ pub use text_area::TextArea;
 pub use text_field::TextField;
 
 /// The keys that go a word on in a text: Option on macOS, Ctrl elsewhere.
-pub const WORD_LEFT: &str = if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" };
-pub const WORD_RIGHT: &str = if cfg!(target_os = "macos") { "alt-right" } else { "ctrl-right" };
+pub fn word_keys() -> (&'static str, &'static str) {
+    if crate::mac() { ("alt-left", "alt-right") } else { ("ctrl-left", "ctrl-right") }
+}
+
+/// The keys that paste into a text field. A browser pastes there by itself, if its keys are left to it.
+pub fn paste_keys(context: &'static str) -> Option<gpui::KeyBinding> {
+    (!crate::WEB).then(|| gpui::KeyBinding::new(secondary!("v"), text_field::Paste, Some(context)))
+}
+
+/// Gives `then` the text on the clipboard ("": none). A browser hands it over later, and only where its user lets it.
+pub fn pasted<T: 'static>(
+    page: &mut T,
+    cx: &mut gpui::Context<T>,
+    then: impl FnOnce(&mut T, String, &mut gpui::Context<T>) + 'static,
+) {
+    if !crate::WEB {
+        let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+        return then(page, text, cx);
+    }
+    let read = cx.read_from_clipboard_async();
+    cx.spawn(async move |this, cx| {
+        let text = read.await.ok().flatten().and_then(|i| i.text()).unwrap_or_default();
+        let _ = this.update(cx, |page, cx| then(page, text, cx));
+    })
+    .detach();
+}
+
+/// The same for a text field.
+pub fn pasted_in<T: 'static>(
+    field: &mut T,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<T>,
+    then: impl FnOnce(&mut T, String, &mut gpui::Window, &mut gpui::Context<T>) + 'static,
+) {
+    let some = |text: Option<gpui::ClipboardItem>| text.and_then(|i| i.text()).filter(|t| !t.is_empty());
+    if !crate::WEB {
+        if let Some(text) = some(cx.read_from_clipboard()) {
+            then(field, text, window, cx);
+        }
+        return;
+    }
+    let read = cx.read_from_clipboard_async();
+    cx.spawn_in(window, async move |this, cx| {
+        let Some(text) = some(read.await.ok().flatten()) else { return };
+        let _ = this.update_in(cx, |field, window, cx| then(field, text, window, cx));
+    })
+    .detach();
+}
 
 /// An RGBA picture (straight alpha) as a GPUI image (which keeps BGRA).
 pub fn pixels(w: u32, h: u32, mut px: Vec<u8>) -> Option<std::sync::Arc<gpui::RenderImage>> {

@@ -75,7 +75,7 @@ fn on_off(w: &str) -> Option<bool> {
 }
 
 impl Controller {
-    fn certs(&self) -> PathBuf {
+    pub(super) fn certs(&self) -> PathBuf {
         self.data_dir().join("certs")
     }
 
@@ -151,7 +151,7 @@ impl Controller {
             }
             Err(e) => {
                 let msg = format!("{}: {e}", tr("Dashboard HTTPS: a self-signed certificate is used for now"));
-                self.app_log(Level::Warn, &msg);
+                self.web_note(Level::Warn, &msg);
                 self.web.fallback = msg;
                 let mut g = self.glob.clone();
                 g.insert("web_ui_tls".into(), json!("self"));
@@ -161,6 +161,7 @@ impl Controller {
     }
 
     pub(super) fn apply_webui(&mut self) {
+        self.apply_webapp();
         let ip: std::net::IpAddr =
             self.glob["web_ui_host"].as_str().and_then(|h| h.parse().ok()).unwrap_or([0, 0, 0, 0].into());
         let mut port = self.glob["web_ui_port"].as_u64().unwrap_or(8892) as u16;
@@ -172,11 +173,12 @@ impl Controller {
             && self.glob["web_ui_port_auto"] == json!(true)
             && self.webui.as_ref().map(|s| s.port) != Some(port)
             && (self.card_on_port(port).is_some()
+                || self.web_app_holds(port)
                 || std::net::TcpListener::bind((ip, port)).is_err()
                 || tls && std::net::UdpSocket::bind((ip, port)).is_err())
             && let Some(p) = (0..20)
                 .filter_map(|_| routedock_core::util::free_port_tcp_udp(ip).ok())
-                .find(|p| self.card_on_port(*p).is_none())
+                .find(|p| self.card_on_port(*p).is_none() && !self.web_app_holds(*p))
         {
             port = p;
             self.glob.insert("web_ui_port".into(), json!(p));
@@ -197,9 +199,9 @@ impl Controller {
                     Ok(()) => {
                         self.web.sig = sig;
                         self.web.cert = dashcert::info_pem(&p.cert).ok();
-                        self.app_log(Level::Setting, &tr("Web dashboard: a new certificate is in use"));
+                        self.web_note(Level::Setting, &tr("Web dashboard: a new certificate is in use"));
                     }
-                    Err(e) => self.app_log(Level::Warn, &format!("{}: {e}", tr("Web dashboard"))),
+                    Err(e) => self.web_note(Level::Warn, &format!("{}: {e}", tr("Web dashboard"))),
                 }
             }
             self.update_webui();
@@ -221,7 +223,7 @@ impl Controller {
                     let render: Render = Box::new(move || routedock_core::i18n::retranslate(&text, &keys, &from));
                     c.web.reply = Some((seq, ok, render));
                 }
-                c.app_log(
+                c.web_note(
                     if ok { Level::Setting } else { Level::Warn },
                     &tr("Web dashboard: {msg}").replace("{msg}", &msg),
                 );
@@ -231,7 +233,7 @@ impl Controller {
         match webui::Server::start(ip, port, pem.as_ref(), act) {
             Ok(s) => {
                 if let Some(e) = &s.h3_error {
-                    self.app_log(Level::Warn, &format!("{}: {e}", tr("Web dashboard: HTTP/3 is off")));
+                    self.web_note(Level::Warn, &format!("{}: {e}", tr("Web dashboard: HTTP/3 is off")));
                 }
                 let saved: Vec<(String, u64)> = self.glob["web_ui_sessions"]
                     .as_array()
@@ -248,7 +250,7 @@ impl Controller {
                 self.web.sig = sig;
                 self.update_webui();
                 let url = self.address_for_log(&self.webui_url(), "web_ui_secret");
-                self.app_log(Level::Setting, &tr("Web dashboard: {url}").replace("{url}", &url));
+                self.web_note(Level::Setting, &tr("Web dashboard: {url}").replace("{url}", &url));
             }
             Err(e) => {
                 let msg = format!(
@@ -256,7 +258,7 @@ impl Controller {
                     tr("The web dashboard could not open its port"),
                     routedock_core::probe::describe_error(&e)
                 );
-                self.app_log(Level::Warn, &msg);
+                self.web_note(Level::Warn, &msg);
                 self.broadcast(&json!({"ev": "error", "message": msg}));
             }
         }
@@ -483,7 +485,7 @@ impl Controller {
         self.glob.insert("web_ui_sessions".into(), json!([]));
     }
 
-    fn glob_saved(&mut self) {
+    pub(super) fn glob_saved(&mut self) {
         *self.shared_glob.locked() = self.glob.clone();
         self.save();
     }
@@ -497,7 +499,10 @@ impl Controller {
                 self.web_sign_out_all();
                 self.glob_saved();
                 self.update_webui();
-                self.app_log(Level::Setting, &tr("Web dashboard: a new address was made; the old one no longer works"));
+                self.web_note(
+                    Level::Setting,
+                    &tr("Web dashboard: a new address was made; the old one no longer works"),
+                );
                 self.send_settings();
             }
             "sub_serve_rotate" => {
@@ -513,7 +518,7 @@ impl Controller {
             "web_ui_sign_out_all" => {
                 self.web_sign_out_all();
                 self.glob_saved();
-                self.app_log(Level::Setting, &tr("Web dashboard: every device was signed out"));
+                self.web_note(Level::Setting, &tr("Web dashboard: every device was signed out"));
             }
             // a new key file at `path`: the app keeps only its hash
             "web_ui_key_make" => {
@@ -525,7 +530,7 @@ impl Controller {
                         self.web_sign_out_all();
                         self.glob_saved();
                         self.update_webui();
-                        self.app_log(
+                        self.web_note(
                             Level::Setting,
                             &tr("Web dashboard: a new key file was made: {path}").replace("{path}", path),
                         );
@@ -548,7 +553,8 @@ impl Controller {
             "web_ui_cert_read" => {
                 let path = v["path"].as_str().unwrap_or("").trim().to_string();
                 let r = if path.is_empty() {
-                    self.web.cert.clone().ok_or_else(|| tr("The dashboard uses no certificate now"))
+                    let used = self.web.cert.as_ref().or(self.web_app_cert_info());
+                    used.cloned().ok_or_else(|| tr("The dashboard uses no certificate now"))
                 } else {
                     std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|p| dashcert::info_pem(&p))
                 };
@@ -791,14 +797,15 @@ impl Controller {
         m.insert("web_ui_acme_cf_set".into(), json!(!g["web_ui_acme_cf_token"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_pass_set".into(), json!(!g["web_ui_pass_hash"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_key_set".into(), json!(!g["web_ui_key_hash"].as_str().unwrap_or("").is_empty()));
-        let mut cert = self.web.cert.as_ref().map(cert_text).unwrap_or_default();
-        if let Some(s) = &self.webui
-            && s.tls_on()
-        {
+        let shown = self.web.cert.as_ref().or(self.web_app_cert_info());
+        let mut cert = shown.map(cert_text).unwrap_or_default();
+        let dashboard = self.webui.as_ref().filter(|s| s.tls_on()).map(|s| s.h3_on());
+        let web_app = self.web_app_h3();
+        if let Some(h3) = dashboard.or(web_app) {
             // (browsers take HTTP/3 only with a certificate they trust: it is not offered with a self-signed one)
-            cert += &if !s.h3_on() {
+            cert += &if !h3 {
                 tr(" · HTTP/3 off")
-            } else if self.web.cert.as_ref().is_some_and(|c| c.self_signed) {
+            } else if shown.is_some_and(|c| c.self_signed) {
                 tr(" · HTTP/3 only with a trusted certificate")
             } else {
                 tr(" · HTTP/3 on")
@@ -817,7 +824,7 @@ impl Controller {
         let text = |k: &str| routedock_core::parse::strip(vals[k].as_str().unwrap_or("")).to_string();
         let tls = config::WEB_TLS.get(vals["web_ui_tls"].as_u64().unwrap_or(0) as usize).copied().unwrap_or("off");
         if tls == "files"
-            && vals["web_ui"] == json!(true)
+            && (vals["web_ui"] == json!(true) || vals["web_app_remote"] == json!(true))
             && (text("web_ui_cert_file").is_empty() || text("web_ui_key_file").is_empty())
         {
             return Err(tr("Choose the certificate file and its key file"));
@@ -924,7 +931,7 @@ impl Controller {
                     Ok(p) => {
                         let info = dashcert::info_pem(&p.cert).ok();
                         let text = info.as_ref().map(cert_text).unwrap_or_default();
-                        c.app_log(Level::Setting, &format!("{} {text}", tr("Let's Encrypt: certificate received.")));
+                        c.web_note(Level::Setting, &format!("{} {text}", tr("Let's Encrypt: certificate received.")));
                         c.acme_status(format!("{} {text}", tr("Let's Encrypt: certificate received.")));
                         c.web.acme_next = Some(Instant::now() + ACME_LOOK);
                         c.apply_webui();
@@ -932,7 +939,7 @@ impl Controller {
                     }
                     Err(e) => {
                         let msg = format!("{}: {e}", tr("Let's Encrypt failed"));
-                        c.app_log(Level::Warn, &msg);
+                        c.web_note(Level::Warn, &msg);
                         c.acme_status(msg.clone());
                         c.web.acme_next = Some(Instant::now() + ACME_RETRY);
                         if manual {
@@ -947,7 +954,8 @@ impl Controller {
     /// Once a minute: renews the Let's Encrypt certificate when it runs out within the days set
     pub(super) fn acme_tick(&mut self) {
         let g = &self.glob;
-        if g["web_ui"] != json!(true) || g["web_ui_tls"] != "acme" || g["web_ui_acme_auto_renew"] != json!(true) {
+        let used = g["web_ui"] == json!(true) || g["web_app"] == "on" && g["web_app_remote"] == json!(true);
+        if !used || g["web_ui_tls"] != "acme" || g["web_ui_acme_auto_renew"] != json!(true) {
             return;
         }
         let now = Instant::now();
@@ -957,7 +965,7 @@ impl Controller {
         self.web.acme_next = Some(now + ACME_LOOK);
         let days = g["web_ui_acme_renew_days"].as_u64().unwrap_or(30) as u32;
         if routedock_core::acme::due(&self.certs(), days) {
-            self.app_log(Level::Info, &tr("Let's Encrypt: renewing the dashboard's certificate"));
+            self.web_note(Level::Info, &tr("Let's Encrypt: renewing the dashboard's certificate"));
             self.acme_issue(false);
         }
     }

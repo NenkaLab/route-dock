@@ -54,6 +54,8 @@ pub struct Field {
     pub visible: bool,
     /// the form changes when this one does (it is sent at once)
     pub rerender: bool,
+    /// a secret there is one of, which stays unless another is typed (its value never comes to a browser)
+    pub saved: bool,
     /// a button whose work is running (its label says so)
     pub busy: bool,
     /// the description's tone (a probe's result: 0 normal, 1 good, 2 warning, 3 bad)
@@ -145,6 +147,7 @@ pub fn parse(v: &Value) -> Form {
                 value: f["value"].clone(),
                 visible: f["visible"] != Value::Bool(false),
                 rerender: f["rerender"] == Value::Bool(true),
+                saved: f["saved"] == Value::Bool(true),
                 busy: f["busy"] == Value::Bool(true),
                 tone: f["tone"].as_i64(),
             }

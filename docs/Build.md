@@ -40,6 +40,7 @@ The checks done by hand before a release: [TESTING.md](../TESTING.md) (Korean).
 ## Build the app
 
 ```powershell
+pip install fonttools brotli       # cut the fonts for the browser, and pack its files
 python tools\build_rust.py
 ```
 
@@ -51,6 +52,10 @@ file with a `.sha256` (the same names as the 2.x packages):
 | Windows | `dist/rust/RouteDock` | `RouteDock-<version>-windows-x64.zip`, `-setup.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`) |
 | Linux | `dist/rust/RouteDock` | `RouteDock-<version>-linux-<arch>.tar.gz`, `.AppImage` (appimagetool, downloaded if missing) |
 | macOS | `dist/rust/RouteDock.app` | `RouteDock-<version>-macos-<arch>.zip`, `.dmg` (hdiutil) |
+
+The web app (the window built for a browser, the same on every system) goes into `web/` beside the programs (macOS:
+`Contents/Resources/web`). `native/ui/web/build.py` makes it in `native/ui/target/web`, and installs Rust's wasm target and
+`wasm-bindgen` on its first run; `--web-built` takes what is there. A debug build shows the folder `ROUTEDOCK_WEB` names.
 
 `--no-installer` skips the installer / AppImage / disk image. The version is `native/Cargo.toml`'s. Linux needs the
 window's libraries to build (Debian / Ubuntu: `pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev

@@ -337,8 +337,8 @@ impl HomePage {
         if self.home.cards.is_empty() {
             return Vec::new();
         }
-        let new = self.new_proxy(ButtonStyle::Text, cx);
-        self.stop_all(cx).into_iter().chain([new]).map(RowAction::from).collect()
+        let new = Some(self.new_proxy(ButtonStyle::Text, cx));
+        self.stop_all(cx).into_iter().chain(new).map(RowAction::from).collect()
     }
 
     fn stop_all(&self, cx: &mut Context<Self>) -> Option<Button> {
@@ -426,7 +426,7 @@ impl Render for HomePage {
             .when(!self.home.switches.is_empty(), |d| d.child(section(tr("Switches"), cx).child(self.switches(cx))))
             .children(self.vms(cx))
             .child(self.profiles.clone())
-            .child(section(tr("Routines"), cx).child(self.routines(cx)))
+            .when(!crate::WEB, |d| d.child(section(tr("Routines"), cx).child(self.routines(cx))))
     }
 }
 

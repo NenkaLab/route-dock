@@ -132,8 +132,9 @@ impl RenderOnce for Dialog {
                 .disabled(!ready && i + 1 == last)
                 .on_click(f)
         });
-        // (56 from the window's edges, less where that would leave it too narrow)
-        let view = window.viewport_size();
+        // (56 from the window's edges, less where that would leave it too narrow; in what a phone's keyboard leaves)
+        let seen = window.visual_viewport_bounds();
+        let (view, below) = (seen.size, (window.viewport_size().height - seen.bottom()).max(px(0.)));
         let margin = ((view.width - px(280.)) / 2.).clamp(px(16.), px(56.)).min((view.height / 8.).max(px(16.)));
         // (names too long for one line: the buttons go under each other. Said outright, not by wrapping, which
         // would leave a box that fits its content a line too low)
@@ -282,6 +283,8 @@ impl RenderOnce for Dialog {
             .items_center()
             .justify_center()
             .p(margin)
+            .pt(margin + seen.top())
+            .pb(margin + below)
             .when(shown, |d| d.when_some(self.on_dismiss, |d, f| d.on_click(f)))
             .child(motion::scrim(scrim, SharedString::from(format!("{}-scrim", self.id)), shown))
             .child(body)
@@ -475,5 +478,28 @@ mod tests {
             assert!(content.bottom() <= buttons.top() + px(1.), "{width}: {content:?} {buttons:?}");
             assert!(buttons.right() <= px(width), "{width}: {buttons:?}");
         }
+    }
+
+    #[gpui::test]
+    fn it_stays_over_a_phone_s_keyboard(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::build(ThemeSettings::default(), gpui::WindowAppearance::Dark));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.add_window(|_, _| Long);
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(400.), px(900.)));
+        let buttons = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..4 {
+                window.update(cx, |_, _, cx| cx.notify()).unwrap();
+                cx.run_until_parked();
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            cx.debug_bounds("l-buttons").unwrap().bottom()
+        };
+        assert!(buttons(&mut cx) > px(500.));
+        let seen = gpui::Bounds::new(gpui::point(px(0.), px(20.)), gpui::size(px(400.), px(480.)));
+        cx.simulate_window_visual_viewport_change(window.into(), seen);
+        assert!(buttons(&mut cx) < px(500.));
     }
 }

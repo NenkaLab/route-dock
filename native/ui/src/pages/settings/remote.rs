@@ -28,7 +28,8 @@ impl SettingsPage {
         let copy = button("copy", "content_copy", "Copy").on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(Tell(json!({"ev": "show_text", "text": copied})));
         }));
-        let qr = (which == Address::Dashboard).then(|| {
+        // (a phone has no use for this PC's own address)
+        let qr = (which == Address::Dashboard || row.key == "web_app_url_far").then(|| {
             button("qr", "qr_code", "QR code").on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Tell(json!({"ev": "show_qr", "title": which.title(), "text": shown})));
             }))
@@ -42,6 +43,16 @@ impl SettingsPage {
             .wrap()
             .supporting(row.desc.clone())
             .actions([Some(copy), qr, Some(new)].into_iter().flatten())
+    }
+
+    /// A browser that is signed in to the web app.
+    pub(super) fn browser(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
+        let out = IconButton::new(format!("out-{id}"), "logout", format!("{}: {}", tr("Sign out"), row.label));
+        ListItem::new(format!("browser-{id}"), row.label).mark(self.find.mark(row.key)).supporting(row.desc).actions([
+            out.on_click(cx.listener(move |this, _, _, _| {
+                this.send(json!({"cmd": "web_app_sign_out", "id": id}));
+            })),
+        ])
     }
 
     /// The key file: one is made (saved where the user says), or the one there is stops working.

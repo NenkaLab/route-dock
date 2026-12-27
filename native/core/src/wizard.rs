@@ -11,6 +11,10 @@ use crate::{
     links,
 };
 
+#[path = "wizard_look.rs"]
+mod look;
+pub use look::TYPED;
+
 /// The card takes HTTP and SOCKS5 on one port: whichever an app asks for works.
 const INBOUND: &str = "mixed";
 const FIRST_PORT: i64 = 7890;
@@ -162,42 +166,19 @@ pub fn address(p: &Value, lan_ip: &str) -> Value {
     })
 }
 
-/// Whether what `spec` types in can be used, for the step it is typed in (nothing is made): the exit's name, or what
-/// is wrong. Empty fields are no error yet: None.
+/// `look::look` with the share link read through.
 pub fn look(exit: &Value) -> Option<Result<String, String>> {
-    let s = |k: &str| crate::parse::strip(exit[k].as_str().unwrap_or("")).to_string();
-    match exit["kind"].as_str().unwrap_or("") {
-        "link" => (!s("text").is_empty()).then(|| {
-            let (fields, name) = links::parse(&s("text"))?;
-            let ob = Value::Object(graph::validate_outbound_node(&json!({"id": "x", "outbound": fields})));
-            let errs = checks::outbound_errors(&ob["outbound"]);
-            if let Some(e) = errs.first() {
-                return Err(e.clone());
-            }
-            let kind = graph::outbound_label(ob["outbound"]["type"].as_str().unwrap_or(""));
-            Ok(if name.trim().is_empty() { kind } else { format!("{kind} · {}", name.trim()) })
-        }),
-        "subscription" => {
-            let url = s("url");
-            let low = url.to_lowercase();
-            (!url.is_empty()).then(|| match low.strip_prefix("https://").or(low.strip_prefix("http://")) {
-                Some(rest) if !rest.is_empty() => Ok(String::new()),
-                _ => Err(tr("Enter the subscription address (https://...)")),
-            })
+    look::look(exit, |text| {
+        let (fields, name) = links::parse(text)?;
+        let ob = Value::Object(graph::validate_outbound_node(&json!({"id": "x", "outbound": fields})));
+        let errs = checks::outbound_errors(&ob["outbound"]);
+        if let Some(e) = errs.first() {
+            return Err(e.clone());
         }
-        "server" => (!s("host").is_empty() && !exit["port"].is_null()).then(|| {
-            if (1..=65535).contains(&exit["port"].as_i64().unwrap_or(0)) {
-                Ok(String::new())
-            } else {
-                Err(tr("Enter the outbound server address and port"))
-            }
-        }),
-        _ => Some(Ok(String::new())),
-    }
+        let kind = graph::outbound_label(ob["outbound"]["type"].as_str().unwrap_or(""));
+        Ok(if name.trim().is_empty() { kind } else { format!("{kind} · {}", name.trim()) })
+    })
 }
-
-/// The types a server can be typed in as (the others have too much to type: their share links do it).
-pub const TYPED: [&str; 3] = ["socks5", "http", "https"];
 
 #[cfg(test)]
 mod tests {

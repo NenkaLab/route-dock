@@ -2,7 +2,9 @@
 //! its times and its bar in the waterfall; pressed, it opens to say what that means. The core tests
 //! (controller.rs `conn_test`); the state is `work::conn`, this only draws it.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use gpui::{
     App, Context, Entity, Focusable, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,

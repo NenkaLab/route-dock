@@ -3,22 +3,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // the design tokens and component options are a full set; the pages do not use all of them
 #![allow(dead_code)]
+#![cfg_attr(target_family = "wasm", allow(unused_imports))]
 
 /// The keys of a shortcut with the system's own modifier: Cmd on macOS, Ctrl elsewhere.
-#[cfg(target_os = "macos")]
 macro_rules! secondary {
     ($key:literal) => {
-        concat!("cmd-", $key)
+        if crate::mac() { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
-#[cfg(not(target_os = "macos"))]
-macro_rules! secondary {
-    ($key:literal) => {
-        concat!("ctrl-", $key)
-    };
+
+/// in a browser: what only the PC can do is not offered
+pub const WEB: bool = cfg!(target_family = "wasm");
+
+/// The keyboard is a Mac's. (in a browser: of the device it is on)
+pub fn mac() -> bool {
+    #[cfg(target_family = "wasm")]
+    return web::mac();
+    #[cfg(not(target_family = "wasm"))]
+    cfg!(target_os = "macos")
 }
 
 mod app_view;
+#[cfg(not(target_family = "wasm"))]
 mod ask;
 mod assets;
 mod canvas;
@@ -29,6 +35,7 @@ mod gamut;
 mod layout;
 mod lock;
 mod pages;
+#[cfg(not(target_family = "wasm"))]
 mod panel;
 mod progress_geom;
 mod ripple_geom;
@@ -40,10 +47,23 @@ mod ui;
 mod win;
 mod work;
 
-use gpui::{
-    App, AppContext, Bounds, KeyBinding, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    px, size,
-};
+/// the window in a browser (docs/design/web-app.md)
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+mod webfonts;
+#[cfg(target_family = "wasm")]
+mod weblang;
+#[cfg(target_family = "wasm")]
+mod panel {
+    #[path = "link_web.rs"]
+    pub mod link;
+    pub mod state;
+}
+use gpui::{App, KeyBinding, actions};
+#[cfg(not(target_family = "wasm"))]
+use gpui::{AppContext, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
+#[cfg(not(target_family = "wasm"))]
 use gpui_platform::application;
 
 actions!(routedock, [FocusNext, FocusPrev, Find, SaveNow, Quit, CloseWindow]);
@@ -71,6 +91,12 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys(pages.iter().enumerate().map(|(i, key)| KeyBinding::new(key, GoTo(i + 1), None)));
 }
 
+#[cfg(target_family = "wasm")]
+fn main() {
+    web::run();
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     if std::env::args().nth(1).is_some_and(|a| routedock_core::cli::is_help(&a)) {
         return routedock_core::cli::show_help(&routedock_core::cli::WINDOW);

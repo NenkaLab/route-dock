@@ -240,7 +240,11 @@ impl ProfilesView {
                     let typing = |(f, _): &(Entity<TextField>, _)| f.read(cx).focus_handle(cx).is_focused(window);
                     match e.keystroke.key.as_str() {
                         // (Enter in the field; a focused button takes its own)
-                        "enter" if this.name.as_ref().is_some_and(typing) => this.answer(true, window, cx),
+                        // (left unhandled, a browser makes a second Enter of it, for whatever has the focus then)
+                        "enter" if this.name.as_ref().is_some_and(typing) => {
+                            cx.stop_propagation();
+                            this.answer(true, window, cx);
+                        }
                         "escape" => {
                             cx.stop_propagation();
                             this.answer(false, window, cx);
@@ -308,7 +312,7 @@ impl Render for ProfilesView {
                             .style(ButtonStyle::Text)
                             .on_click(cx.listener(|this, _, window, cx| this.open(Ask::Name, window, cx))),
                     )
-                    .child(
+                    .children((!crate::WEB).then(|| {
                         Button::new("profile-open-file", tr("Open a RouteDock file…"))
                             .icon("folder_open")
                             .style(ButtonStyle::Text)
@@ -316,8 +320,8 @@ impl Render for ProfilesView {
                                 if let Some(core) = this.core.clone() {
                                     super::setfile::pick(move |v| core.send(&v), cx);
                                 }
-                            })),
-                    ),
+                            }))
+                    })),
             )
             .when_some(self.menu.as_ref(), |d, (menu, at, _)| {
                 d.child(

@@ -2,11 +2,9 @@
 //! figure, a chart per direction with the point under the pointer), the result's cards and this session's runs.
 //! The core measures (controller.rs `test_speed`); the run's state is `work::speed`, this only draws it.
 
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use web_time::Instant;
 
 use gpui::{
     Bounds, ClickEvent, Context, Entity, Focusable, Hsla, IntoElement, MouseMoveEvent, ParentElement, Pixels, Point,

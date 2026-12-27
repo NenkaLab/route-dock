@@ -9,6 +9,7 @@ use gpui::{
 use routedock_core::i18n::tr;
 
 use crate::{
+    WEB,
     form::sheet::{EditorSheet, SheetClosed},
     layout::{NavKind, SizeClass},
     lock::gate::{LockGate, Refused},
@@ -93,6 +94,8 @@ pub struct AppView {
     nav_focus: FocusHandle,
     /// a question is over the pages: the keys for them wait
     asking: bool,
+    /// in a browser: the core shows the settings there (the admin lock is on)
+    web_settings: bool,
 }
 
 impl AppView {
@@ -183,7 +186,7 @@ impl AppView {
         })
         .detach();
         cx.subscribe_in(&canvas, window, |this, _, _: &crate::pages::canvas::NewProxy, window, cx| {
-            this.wizard.update(cx, |w, cx| w.open(window, cx));
+            this.new_card(window, cx);
         })
         .detach();
         cx.subscribe_in(&canvas, window, |this, _, _: &crate::pages::canvas::Waits, window, cx| {
@@ -193,7 +196,7 @@ impl AppView {
         let home = cx.new(|_| HomePage::new(core.clone(), profiles.clone()));
         cx.subscribe_in(&home, window, |this, _, e: &crate::pages::home::Open, window, cx| {
             let to = match e {
-                crate::pages::home::Open::NewProxy => return this.wizard.update(cx, |w, cx| w.open(window, cx)),
+                crate::pages::home::Open::NewProxy => return this.new_card(window, cx),
                 crate::pages::home::Open::Stats => STATS_PAGE,
                 crate::pages::home::Open::Conns => CONNS_PAGE,
                 crate::pages::home::Open::Routines => ROUTINES_PAGE,
@@ -250,7 +253,29 @@ impl AppView {
             nav_in: false,
             nav_focus: cx.focus_handle(),
             asking: false,
+            web_settings: false,
         }
+    }
+
+    fn new_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.wizard.update(cx, |w, cx| w.open(window, cx));
+    }
+
+    /// The pages in the navigation, in its order.
+    fn pages(&self) -> Vec<usize> {
+        // (routines run programs on the PC: they are made and seen there)
+        let there = |p: &usize| !WEB || *p != ROUTINES_PAGE && (*p != SETTINGS_PAGE || self.web_settings);
+        (0..Self::items().len()).filter(there).collect()
+    }
+
+    /// "web" of a browser's core: {"admin": "off" | "locked" | "open"}.
+    fn web_state(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) {
+        let Some(admin) = v["admin"].as_str() else { return };
+        self.web_settings = admin != "off";
+        if !self.pages().contains(&self.page) {
+            self.page = 0;
+        }
+        cx.notify();
     }
 
     fn core_profiles(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) {
@@ -624,6 +649,7 @@ impl AppView {
                     cx.notify();
                 }
             }
+            "web" => self.web_state(v, cx),
             "reach" => self.routines.update(cx, |p, cx| p.reached(v, cx)),
             "settings" => {
                 self.home.update(cx, |p, cx| p.core_event(v, cx));
@@ -1025,12 +1051,14 @@ impl Render for AppView {
         let nav_kind = class.nav();
         let margin = class.margin();
 
-        let nav = Navigation::new(nav_kind, Self::items(), self.page).on_select(cx.listener(
-            |this, page: &usize, window, cx| {
-                this.close_nav(window, cx);
-                this.turn_to(*page, window, cx);
-            },
-        ));
+        let pages = self.pages();
+        let mut names: Vec<_> = Self::items().into_iter().map(Some).collect();
+        let items = pages.iter().filter_map(|p| names[*p].take()).collect();
+        let at = pages.iter().position(|p| *p == self.page).unwrap_or(0);
+        let nav = Navigation::new(nav_kind, items, at).on_select(cx.listener(move |this, i: &usize, window, cx| {
+            this.close_nav(window, cx);
+            this.turn_to(pages[*i], window, cx);
+        }));
 
         // the page fades in, and does not move (M3: between top-level places); keyed by page so each switch replays it
         let page = div().w_full().max_w(px(MAX_CONTENT)).child(self.page_view()).with_spring(
@@ -1166,9 +1194,9 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, to: &crate::GoTo, window, cx| {
-                let page = to.0 - 1;
+                let page = this.pages().get(to.0 - 1).copied();
                 let picking = this.editor.as_ref().is_some_and(|(e, _)| e.read(cx).picking());
-                if page < Self::items().len() && !picking && !this.covered(cx) {
+                if let Some(page) = page.filter(|_| !picking && !this.covered(cx)) {
                     this.turn_to(page, window, cx);
                 }
             }))
@@ -1240,30 +1268,45 @@ fn connect_core(
     speed: gpui::WeakEntity<SpeedPage>,
     cx: &mut Context<AppView>,
 ) -> Option<crate::panel::link::Sender> {
-    std::env::var_os(crate::panel::link::ENV)?;
-    let mut link = match crate::panel::link::Link::connect_as(crate::panel::link::Role::Window) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("no core: {e}");
-            return None;
-        }
+    #[cfg(target_family = "wasm")]
+    let (sender, rx) = crate::panel::link::connect(cx);
+    #[cfg(not(target_family = "wasm"))]
+    let (link, mut events, sender) = {
+        std::env::var_os(crate::panel::link::ENV)?;
+        let mut link = match crate::panel::link::Link::connect_as(crate::panel::link::Role::Window) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("no core: {e}");
+                return None;
+            }
+        };
+        let events = Some(link.take_events());
+        let sender = link.sender();
+        (link, events, sender)
     };
-    let mut events = Some(link.take_events());
-    let sender = link.sender();
     let _ = canvas.update(cx, |p, _| p.attach_core(sender.clone()));
     cx.spawn(async move |this, cx| {
         // (the link stays here: dropping it would close the connection)
+        #[cfg(not(target_family = "wasm"))]
         let _link = link;
         loop {
-            let rx = events.take().expect("events");
-            let (rx, ev) = cx
-                .background_spawn(async move {
-                    let ev = rx.recv().ok();
-                    (rx, ev)
-                })
-                .await;
-            events = Some(rx);
+            #[cfg(target_family = "wasm")]
+            let ev = rx.recv().await.ok();
+            #[cfg(not(target_family = "wasm"))]
+            let ev = {
+                let rx = events.take().expect("events");
+                let (rx, ev) = cx
+                    .background_spawn(async move {
+                        let ev = rx.recv().ok();
+                        (rx, ev)
+                    })
+                    .await;
+                events = Some(rx);
+                ev
+            };
             let Some(v) = ev else { break };
+            #[cfg(target_family = "wasm")]
+            cx.update(|cx| crate::webfonts::need(&v, cx));
             let go_on = cx.update(|cx| match v["ev"].as_str().unwrap_or("") {
                 "hello" | "graph" => {
                     if v.get("language").is_some() {
@@ -1283,6 +1326,7 @@ fn connect_core(
                     if v["ev"] == "hello" {
                         let _ = this.update(cx, |this, cx| {
                             this.awaiting_core = false;
+                            this.web_state(&v["web"], cx);
                             this.core_profiles(&v["profiles"], cx);
                             this.settings.update(cx, |p, cx| {
                                 p.update_event(&v, cx);

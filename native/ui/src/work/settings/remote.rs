@@ -1,7 +1,7 @@
 //! Settings > Remote access: the web dashboard (its address, HTTPS, sign-in) and the subscription other devices
 //! read, as rows. What the core keeps of a password or a token is only that there is one.
 
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, log::local_minute};
 use serde_json::{Value, json};
 
 use super::{Do, Kind, Row, Section, Settings};
@@ -19,6 +19,7 @@ const LETS_ENCRYPT: u64 = 3;
 /// An address with a secret in it, and what makes a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Address {
+    WebApp,
     Dashboard,
     Subscription,
 }
@@ -27,6 +28,10 @@ impl Address {
     /// What is asked before a new one is made, and what is sent on "yes".
     pub fn renew(self) -> (String, Value) {
         match self {
+            Address::WebApp => (
+                tr("Make a new web app address? The old one stops working at once and every browser signs in again."),
+                json!({"cmd": "web_app_rotate"}),
+            ),
             Address::Dashboard => (
                 tr("Make a new dashboard address? The old one stops working at once and every device signs in again."),
                 json!({"cmd": "web_ui_rotate"}),
@@ -42,6 +47,7 @@ impl Address {
 
     pub fn title(self) -> String {
         match self {
+            Address::WebApp => tr("Web app"),
             Address::Dashboard => tr("Web dashboard"),
             Address::Subscription => tr("Subscription for other devices"),
         }
@@ -60,6 +66,95 @@ impl Settings {
     pub fn cert_to_read(&self) -> &str {
         let files = self.value("web_ui_tls") == &json!(FILES);
         self.value("web_ui_cert_file").as_str().filter(|_| files).unwrap_or("")
+    }
+
+    /// The web app: on and off at once, its port with the other settings.
+    fn web_app(&self) -> Vec<Row> {
+        let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();
+        let on = told("web_app") == "on";
+        let mut switch = row(
+            "web_app",
+            "Web app",
+            "RouteDock's window in a browser. You sign in with the app lock's password",
+            Kind::Now(on),
+        );
+        switch.enabled = on || self.core["values"]["web_app_can"] == json!(true);
+        let note = told("web_app_note");
+        if !note.is_empty() {
+            switch.desc += &format!("\n{note}");
+        }
+        let mut out = vec![switch];
+        if told("web_app") == "stopped" {
+            out.push(row(
+                "web_app_off",
+                "The web app is stopped",
+                "Its page only says so. Turn it off to take the page away too",
+                Kind::Do(Do::WebAppOff),
+            ));
+        }
+        if !on && self.core["values"]["web_app_dashboard"] == json!(true) {
+            let mut busy = row(
+                "web_app_instead",
+                "The web dashboard is using that port",
+                "Turns off the dashboard and turns on the web app",
+                Kind::Do(Do::WebAppInstead),
+            );
+            busy.enabled = self.core["values"]["web_app_can"] == json!(true);
+            out.push(busy);
+        }
+        let url = told("web_app_url");
+        if !url.is_empty() {
+            let what = Kind::Address(Address::WebApp);
+            out.push(Row { desc: url, ..row("web_app_url", "Web app address", "", what) });
+        }
+        let mut remote = row(
+            "web_app_remote",
+            "Other devices",
+            "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended",
+            Kind::Switch,
+        );
+        let shut = told("web_app_shut");
+        if on && !shut.is_empty() && self.value("web_app_remote") == &json!(true) {
+            remote.desc += &format!("\n{shut}");
+        }
+        out.push(remote);
+        if self.value("web_app_remote") == &json!(true) {
+            out.push(row(
+                "web_app_cards_only",
+                "Only through a card",
+                "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused",
+                Kind::Switch,
+            ));
+        }
+        let url = told("web_app_url_far");
+        if !url.is_empty() {
+            let what = Kind::Address(Address::WebApp);
+            out.push(Row { desc: url, ..row("web_app_url_far", "Web app address for other devices", "", what) });
+        }
+        out.push(row(
+            "web_app_port_own",
+            "Change the port",
+            "Off: 8892, which the web dashboard uses too",
+            Kind::Switch,
+        ));
+        if self.value("web_app_port_own") == &json!(true) {
+            out.push(row("web_app_port", "Web app port", "", PORT));
+        }
+        let browsers = self.core["values"]["web_app_browsers"].as_array().map_or(&[][..], Vec::as_slice);
+        for b in browsers {
+            let text = |k: &str| b[k].as_str().unwrap_or("").to_string();
+            let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Browser"));
+            let from = if b["here"] == json!(true) { tr("This PC") } else { text("from") };
+            out.push(Row {
+                label: name,
+                desc: format!("{from} · {}", local_minute(b["since"].as_i64().unwrap_or(0))),
+                ..row("web_app_browser", "", "", Kind::Browser(text("id")))
+            });
+        }
+        if browsers.len() > 1 {
+            out.push(row("web_app_sign_out", "Sign out every browser", "", Kind::Do(Do::WebAppSignOut)));
+        }
+        out
     }
 
     pub(super) fn remote(&self) -> Vec<Section> {
@@ -150,6 +245,11 @@ impl Settings {
             out.push(section("Web dashboard", dash));
         }
 
+        out.push(section("Web app", self.web_app()));
+        // (one certificate for both)
+        if on("web_app_remote") && !on("web_ui") {
+            out.push(section("HTTPS", self.https()));
+        }
         let mut sub = vec![row(
             "sub_serve",
             "Subscription for other devices",
@@ -174,7 +274,7 @@ impl Settings {
         let mut rows = vec![row(
             "web_ui_tls",
             "HTTPS",
-            "Encrypts the dashboard. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. With HTTPS on, browsers that can use it are sent there; HTTP/3 is used with a certificate browsers trust",
+            "Encrypts the dashboard and the web app. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. With HTTPS on, browsers that can use it are sent there; HTTP/3 is used with a certificate browsers trust",
             Kind::Choice(["Off", "Self-signed", "Certificate files", "Let's Encrypt"].map(tr).to_vec()),
         )];
         let tls = self.value("web_ui_tls").as_u64().unwrap_or(0);
@@ -310,6 +410,49 @@ mod tests {
         s.set("web_ui", json!(false));
         assert!(!has(&s, "web_ui_tls") && !has(&s, "web_ui_login") && has(&s, "sub_serve"));
         assert!(Settings::default().sections(Tab::Remote).is_empty());
+    }
+
+    #[test]
+    fn the_web_app_for_others_brings_the_certificate() {
+        let mut s = from_core();
+        s.set("web_ui", json!(false));
+        assert!(!has(&s, "web_ui_tls"));
+        s.set("web_app_remote", json!(true));
+        assert!(has(&s, "web_ui_tls") && !has(&s, "web_app_url_far"));
+        s.set("web_ui", json!(true));
+        let rows = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows);
+        assert_eq!(rows.filter(|r| r.key == "web_ui_tls").count(), 1);
+        let mut told = core();
+        for (k, v) in [("web_app", "on"), ("web_app_shut", "no certificate"), ("web_app_url_far", "https://a/")] {
+            told["values"][k] = json!(v);
+        }
+        told["values"]["web_app_remote"] = json!(true);
+        s.read(&told);
+        s.revert();
+        assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
+        assert_eq!(s.row(Tab::Remote, "web_app_url_far").unwrap().desc, "https://a/");
+        assert!(has(&s, "web_app_cards_only"));
+        s.set("web_app_remote", json!(false));
+        assert!(!has(&s, "web_app_cards_only"));
+    }
+
+    #[test]
+    fn every_browser_signed_in_has_a_row() {
+        let mut told = core();
+        let b = |id: &str, name: &str, here: bool| json!({"id": id, "name": name, "from": "10.0.0.7", "here": here, "since": 1_700_000_000});
+        told["values"]["web_app_browsers"] = json!([b("a", "Chrome · Android", false)]);
+        let mut s = from_core();
+        s.read(&told);
+        let row = s.row(Tab::Remote, "web_app_browser").unwrap();
+        assert!(row.label == "Chrome · Android" && row.desc.starts_with("10.0.0.7 · "), "{}", row.desc);
+        assert!(row.kind == Kind::Browser("a".into()) && !has(&s, "web_app_sign_out"));
+        told["values"]["web_app_browsers"].as_array_mut().unwrap().push(b("b", "", true));
+        s.read(&told);
+        let rows: Vec<_> = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows).collect();
+        let last = rows.iter().rfind(|r| r.key == "web_app_browser").unwrap();
+        // (another test may change the language meanwhile)
+        assert!(!last.label.is_empty() && !last.desc.starts_with("10.0.0.7"));
+        assert!(has(&s, "web_app_sign_out"));
     }
 
     #[test]

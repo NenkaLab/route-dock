@@ -2,7 +2,7 @@
 //! while how much is done is not known, two lines running along it. Straight, or wavy for something that takes
 //! long. Its movement and geometry are in `progress_geom`.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{
     App, Bounds, Hsla, IntoElement, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, RenderOnce, Role, SharedString,

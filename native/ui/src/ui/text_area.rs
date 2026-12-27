@@ -25,17 +25,18 @@ const CONTEXT: &str = "TextArea";
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
+    let (word_left, word_right) = super::word_keys();
+    cx.bind_keys(super::paste_keys(CONTEXT));
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("left", Left, ctx),
         KeyBinding::new("right", Right, ctx),
-        KeyBinding::new(super::WORD_LEFT, WordLeft, ctx),
-        KeyBinding::new(super::WORD_RIGHT, WordRight, ctx),
+        KeyBinding::new(word_left, WordLeft, ctx),
+        KeyBinding::new(word_right, WordRight, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
         KeyBinding::new(secondary!("a"), SelectAll, ctx),
-        KeyBinding::new(secondary!("v"), Paste, ctx),
         KeyBinding::new(secondary!("c"), Copy, ctx),
         KeyBinding::new(secondary!("x"), Cut, ctx),
         KeyBinding::new("enter", Newline, ctx),
@@ -261,10 +262,10 @@ impl TextArea {
         self.changed(w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-            self.edit.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"));
-            self.changed(w, cx);
-        }
+        super::pasted_in(self, w, cx, |this, text, w, cx| {
+            this.edit.replace(None, &text.replace("\r\n", "\n").replace('\r', "\n"));
+            this.changed(w, cx);
+        });
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.edit.selected.is_empty() {
@@ -348,7 +349,8 @@ impl EntityInputHandler for TextArea {
     }
     fn replace_text_in_range(&mut self, r16: Option<Range<usize>>, text: &str, w: &mut Window, cx: &mut Context<Self>) {
         let r = r16.map(|r| self.edit.range_from_utf16(&r));
-        self.edit.replace(r, text);
+        // (a browser pastes through here)
+        self.edit.replace(r, &text.replace("\r\n", "\n").replace('\r', "\n"));
         self.changed(w, cx);
     }
     fn replace_and_mark_text_in_range(

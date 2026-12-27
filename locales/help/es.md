@@ -327,6 +327,14 @@ Idioma (8), **Términos técnicos** (palabras de red como inbound, outbound y ro
 
 El **panel web** (puerto, dirección en la que escucha, su dirección, HTTPS), el **inicio de sesión** y la **suscripción para otros dispositivos**, cada uno en su tarjeta. Lo que hace cada uno se explica arriba en **Latencia**.
 
+La **aplicación web** es esta ventana en un navegador: Inicio, el lienzo con su editor de bloques, conexiones, estadísticas, pruebas y el registro.
+
+- Necesita el **Bloqueo de la aplicación** con una contraseña, con la que un navegador inicia sesión (y el código en dos pasos, si lo hay). Sin ellos se detiene, se desconecta a todos y su página solo lo indica; después vuelve a activarla aquí.
+- En este PC se abre por HTTP. **Otros dispositivos** entran solo por HTTPS, con el certificado elegido en HTTPS; la dirección tiene un código QR.
+- Usa el puerto 8892, como el panel web, así que solo funciona uno de los dos, salvo que **cambies el puerto**.
+- Las contraseñas, claves y direcciones de suscripción nunca salen del PC: el editor solo muestra que hay una guardada y acepta una nueva. Los archivos de este PC, las rutinas, las actualizaciones y los ajustes del bloqueo, la aplicación web y el panel son solo para el PC. Con el **Bloqueo de administrador**, el administrador puede abrir los demás ajustes.
+- Aquí aparecen los navegadores con sesión iniciada y se puede cerrar la de cada uno. La sesión se cierra sola tras el tiempo de inactividad del bloqueo (30 minutos si está desactivado) y a las 12 horas.
+
 ## Motor
 
 La versión del sing-box incluido está en **Acerca de**. **Usar el último sing-box** (experimental, en **Sistema e inicio**) descarga la versión más reciente en segundo plano.

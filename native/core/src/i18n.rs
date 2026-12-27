@@ -20,6 +20,7 @@ pub const LANGUAGES: [(&str, &str); 8] = [
     ("es", "Español"),
 ];
 
+#[cfg(not(target_family = "wasm"))]
 fn source(code: &str) -> Option<&'static str> {
     Some(match code {
         "ko" => include_str!("../../../locales/ko.json"),
@@ -31,6 +32,29 @@ fn source(code: &str) -> Option<&'static str> {
         "es" => include_str!("../../../locales/es.json"),
         _ => return None,
     })
+}
+
+/// (a browser fetches the languages it shows: [`add_source`])
+#[cfg(target_family = "wasm")]
+static SOURCES: RwLock<Vec<(String, &'static str)>> = RwLock::new(Vec::new());
+
+#[cfg(target_family = "wasm")]
+fn source(code: &str) -> Option<&'static str> {
+    SOURCES.read().unwrap().iter().find(|(c, _)| c == code).map(|(_, text)| *text)
+}
+
+/// `text`, a `locales/<code>.json`, is the language `code` from now on. (Kept for good: once for a language.)
+#[cfg(target_family = "wasm")]
+pub fn add_source(code: &str, text: String) {
+    if source(code).is_none() {
+        SOURCES.write().unwrap().push((code.to_string(), text.leak()));
+        TABLES.lock().unwrap().retain(|(c, _, _)| c != code);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub fn has_source(code: &str) -> bool {
+    code == DEFAULT_LANGUAGE || source(code).is_some()
 }
 
 struct State {

@@ -2,7 +2,9 @@
 //! ("speed_start", "speed_progress", "speed_result") kept as the page shows them, and the charts' geometry. Pure:
 //! no GPUI here, so it is tested on its own.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use routedock_core::{i18n::tr, log::fmt_size};
 use serde_json::{Value, json};

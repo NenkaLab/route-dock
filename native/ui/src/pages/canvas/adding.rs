@@ -78,8 +78,7 @@ impl CanvasPage {
         let link = {
             let page = page.clone();
             MenuEntry::item(tr("From a share link (clipboard)"), move |_, cx| {
-                let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
-                let _ = page.update(cx, |p, _| p.add_link(&text, w));
+                let _ = page.update(cx, |p, cx| crate::ui::pasted(p, cx, move |p, text, _| p.add_link(&text, w)));
             })
         };
         let mut outbounds = vec![link.icon("content_copy"), MenuEntry::Separator];
@@ -115,6 +114,12 @@ impl CanvasPage {
             out.push(MenuEntry::submenu(tr("New card"), ready).icon("bolt"));
         }
         out.push(MenuEntry::Separator);
+        let note = add(tr("Note"), "note", "").icon("sticky_note");
+        // (the others are of files and saved blocks of the PC)
+        if crate::WEB {
+            out.push(note);
+            return out;
+        }
         out.push(self.snippets_menu(w, cx));
         out.push(self.prefabs_menu(w, cx));
         let to = page.clone();
@@ -128,7 +133,7 @@ impl CanvasPage {
             }
         };
         out.extend([
-            add(tr("Note"), "note", "").icon("sticky_note"),
+            note,
             MenuEntry::item(tr("Import a Clash / sing-box config..."), import).icon("folder_open"),
             MenuEntry::item(tr("Open a RouteDock file…"), open).icon("folder_open"),
         ]);

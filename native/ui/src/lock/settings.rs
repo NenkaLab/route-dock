@@ -71,6 +71,8 @@ enum Open {
         when: usize,
     },
     Admin,
+    /// a length of one's own for this part of the policy, and its name
+    Minutes(&'static str, String),
     Pause {
         timed: bool,
         on: [bool; PAUSES.len()],
@@ -179,6 +181,17 @@ impl LockSettings {
         }
     }
 
+    pub fn admin_separate(&self) -> bool {
+        self.lock.admin_separate()
+    }
+
+    /// The settings lock: its dialog goes (a recovery phrase stays, as it is shown only once).
+    pub fn put_away(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.open, Some(Open::Phrase { .. })) {
+            self.close(cx);
+        }
+    }
+
     /// A dialog is open: a refusal is shown in it.
     pub fn asks(&self) -> bool {
         self.open.is_some() && !self.closing
@@ -283,6 +296,9 @@ impl LockSettings {
             let text = match &open {
                 Some(Open::Rename(id)) if i == NAME => {
                     self.lock.slots.iter().find(|s| s.id == *id).map(|s| s.label.clone()).unwrap_or_default()
+                }
+                Some(Open::Minutes(key, _)) if i == 1 => {
+                    self.lock.minutes_now(key).filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default()
                 }
                 _ => String::new(),
             };
@@ -394,6 +410,17 @@ impl LockSettings {
                     self.close(cx);
                 }
             }
+            Open::Minutes(key, _) => match one.trim().parse::<u32>().ok().filter(|n| manage::OWN.contains(n)) {
+                Some(n) => {
+                    self.send(self.lock.policy(key, json!(n)));
+                    self.close(cx);
+                }
+                None => {
+                    self.error = Some(manage::own_range().into());
+                    self.refused += 1;
+                    cx.notify();
+                }
+            },
             Open::Off => {}
         }
     }
@@ -513,10 +540,16 @@ impl LockSettings {
             hit("lock-now-row", tr("Lock now"), tr(ABOUT_NOW), "Lock"),
             hit("lock-pause", tr("Pause the lock"), tr(ABOUT_PAUSE), "Lock"),
         ];
+        let (key, label, desc, _) = self.lock.web_switch();
+        out.push(hit(key, label, desc, "Lock"));
         out.extend(self.lock.switches().into_iter().map(|(key, label, desc, _)| hit(key, label, desc, "When to lock")));
         out.extend(self.lock.choices().into_iter().map(|c| hit(c.key, c.label, c.desc, "When to lock")));
         out.push(hit("two-step", tr("Two-step code"), tr(ABOUT_CODE), "Two-step code"));
         out.push(hit("lock-admin", tr("Admin lock"), tr(ABOUT_ADMIN), "Admin lock"));
+        if self.lock.admin_separate() {
+            let c = self.lock.settings_choice();
+            out.push(hit(c.key, c.label, c.desc, "Admin lock"));
+        }
         out.push(hit("lock-off", tr("Turn off the lock"), tr(ABOUT_OFF), "Turn off the lock"));
         out
     }
@@ -698,26 +731,29 @@ impl LockSettings {
                 },
             ),
         };
-        group(tr("Lock"), None, cx).child(list(Theme::colors(cx).surface_container, [lock, pause]))
+        group(tr("Lock"), None, cx).child(list(
+            Theme::colors(cx).surface_container,
+            [lock, self.policy_switch(self.lock.web_switch(), cx), pause],
+        ))
+    }
+
+    fn policy_switch(
+        &self,
+        (key, label, desc, on): (&'static str, String, String, bool),
+        cx: &Context<Self>,
+    ) -> ListItem {
+        let page = cx.entity().downgrade();
+        ListItem::new(format!("policy-{key}"), label).mark(self.found(key)).supporting(desc).wrap().switch(
+            on,
+            true,
+            move |on, _, cx| {
+                let _ = page.update(cx, |p, _| p.send(p.lock.policy(key, json!(on))));
+            },
+        )
     }
 
     fn when(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = cx.entity().downgrade();
-        let switches: Vec<_> = self
-            .lock
-            .switches()
-            .into_iter()
-            .map(|(key, label, desc, on)| {
-                let page = page.clone();
-                ListItem::new(format!("policy-{key}"), label).mark(self.found(key)).supporting(desc).wrap().switch(
-                    on,
-                    true,
-                    move |on, _, cx| {
-                        let _ = page.update(cx, |p, _| p.send(p.lock.policy(key, json!(on))));
-                    },
-                )
-            })
-            .collect();
+        let switches: Vec<_> = self.lock.switches().into_iter().map(|s| self.policy_switch(s, cx)).collect();
         let choices: Vec<_> = self.lock.choices().into_iter().map(|choice| self.choice(choice, cx)).collect();
         let rows = switches.into_iter().chain(choices);
         group(tr("When to lock"), None, cx).child(list(Theme::colors(cx).surface_container, rows))
@@ -729,8 +765,16 @@ impl LockSettings {
             ListItem::new(format!("policy-{}", choice.key), choice.label.clone()).mark(self.found(choice.key)).wrap();
         let row = if choice.desc.is_empty() { row } else { row.supporting(choice.desc.clone()) };
         let (items, now) = (choice.items.clone(), choice.now);
-        row.choice(&items, now, move |i, _, cx| {
-            let _ = page.update(cx, |p, _| p.send(p.lock.choose(&choice, *i)));
+        row.choice(&items, now, move |i, window, cx| {
+            let before = window.focused(cx);
+            let _ = page.update(cx, |p, cx| {
+                if choice.own && *i + 1 == choice.items.len() {
+                    p.before = before;
+                    p.show(Open::Minutes(choice.key, choice.label.clone()), cx);
+                } else {
+                    p.send(p.lock.choose(&choice, *i));
+                }
+            });
         })
     }
 
@@ -773,7 +817,9 @@ impl LockSettings {
                     }
                 });
             });
-        group(tr("Admin lock"), None, cx).child(list(Theme::colors(cx).surface_container, [row]))
+        let time = self.lock.admin_separate().then(|| self.choice(self.lock.settings_choice(), cx));
+        group(tr("Admin lock"), None, cx)
+            .child(list(Theme::colors(cx).surface_container, std::iter::once(row).chain(time)))
     }
 
     fn turn_off(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -923,6 +969,7 @@ mod tests {
             Open::Renew(2),
             Open::Otp { uri: "otpauth://totp/a?secret=AAAABBBB".into(), secret: "AAAABBBB".into(), when: 1 },
             Open::Admin,
+            Open::Minutes("idle_minutes", "Lock when idle".into()),
             Open::Pause { timed: true, on: [true; PAUSES.len()] },
             Open::Pause { timed: false, on: [false; PAUSES.len()] },
             Open::Off,
@@ -937,6 +984,43 @@ mod tests {
             // (setting it up goes once it is on)
             assert!(!lock.read_with(cx, |l, _| l.asks()));
         }
+    }
+
+    #[gpui::test]
+    fn a_length_of_ones_own_is_typed_and_then_in_the_list(cx: &mut TestAppContext) {
+        let (lock, sent, cx) = open(cx);
+        let mut state = on();
+        state["admin_separate"] = json!(true);
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        lock.update(cx, |l, cx| l.show(Open::Minutes("settings_minutes", "x".into()), cx));
+        for wrong in ["0", "1441", "x"] {
+            put(&lock, &[(1, wrong)], cx);
+            assert!(sent.borrow().is_empty() && lock.read_with(cx, |l, _| l.asks() && l.error.is_some()), "{wrong}");
+        }
+        put(&lock, &[(1, " 7 ")], cx);
+        assert_eq!(sent.borrow()[0]["policy"], json!({"idle_minutes": 10, "settings_minutes": 7}));
+        state["policy"]["settings_minutes"] = json!(7);
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        lock.read_with(cx, |l, _| {
+            let c = l.lock.settings_choice();
+            // (never, 1, 5, 7 ... and one's own last)
+            assert_eq!((c.now, c.items.len()), (3, 8));
+            assert_eq!(l.lock.choose(&c, 3)["policy"]["settings_minutes"], 7);
+        });
+    }
+
+    #[gpui::test]
+    fn locking_the_web_too_is_off_until_the_core_says_so(cx: &mut TestAppContext) {
+        let (lock, _, cx) = open(cx);
+        let mut state = on();
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        lock.read_with(cx, |l, _| {
+            assert!(!l.lock.web_switch().3);
+            assert_eq!(l.lock.policy("lock_web", json!(true))["policy"]["lock_web"], true);
+        });
+        state["policy"]["lock_web"] = json!(true);
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        assert!(lock.read_with(cx, |l, _| l.lock.web_switch().3));
     }
 
     #[gpui::test]

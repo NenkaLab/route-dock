@@ -1,0 +1,18 @@
+# The part of routedock-core the window needs in a browser (docs/design/web-app.md). The core itself does
+# not build for wasm: sockets, QUIC, ring. The files that are pure are the core's own; the rest stands in.
+[package]
+name = "routedock-web-core"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "routedock_core"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+zeroize = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[workspace]

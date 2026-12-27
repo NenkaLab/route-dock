@@ -97,21 +97,31 @@ impl Axes {
                     .whitespace_nowrap()
                     .child(text.clone())
             }));
-        let under = small().relative().w_full().h(line + px(4.)).children(self.along.iter().map(|(at, text)| {
-            // (in the middle under its line, but none out of the chart)
-            div()
-                .absolute()
-                .bottom_0()
-                .left(relative(*at))
-                .w(px(0.))
-                .flex()
-                .map(|d| match *at {
-                    a if a < 0.03 => d.justify_start(),
-                    a if a > 0.97 => d.justify_end(),
-                    _ => d.justify_center(),
-                })
-                .child(div().flex_none().whitespace_nowrap().child(text.clone()))
-        }));
+        let along = self.along.clone();
+        let under = small().w_full().h(line + px(4.)).child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, cx| {
+                    let style = window.text_style();
+                    let size = style.font_size.to_pixels(window.rem_size());
+                    let shaped: Vec<_> = along
+                        .into_iter()
+                        .map(|(at, text)| {
+                            let run = style.to_run(text.len());
+                            (at, window.text_system().shape_line(text.into(), size, &[run], None))
+                        })
+                        .collect();
+                    let widths: Vec<_> = shaped.iter().map(|(at, l)| (*at, f32::from(l.width))).collect();
+                    for ((_, l), x) in shaped.iter().zip(under_lines(&widths, f32::from(b.size.width))) {
+                        if let Some(x) = x {
+                            let at = point(b.left() + px(x), b.bottom() - line);
+                            let _ = l.paint(at, line, gpui::TextAlign::Left, None, window, cx);
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        );
         let plot = div().w_full().h(px(h)).child(plot);
         let under = self.along.iter().any(|(_, t)| !t.is_empty()).then_some(under);
         div()
@@ -121,6 +131,25 @@ impl Axes {
             .child(beside)
             .child(div().flex_1().min_w_0().pt(line / 2.).child(plot).children(under))
     }
+}
+
+/// Where texts of a width, each in the middle under its line (how far along, 0 to 1), start under a chart `room` wide:
+/// none out of it, and None for one that would run into its right neighbour. (From the right: the latest matters most.)
+fn under_lines(texts: &[(f32, f32)], room: f32) -> Vec<Option<f32>> {
+    const GAP: f32 = 8.0;
+    let mut free = room + GAP;
+    let mut starts: Vec<_> = (texts.iter().rev())
+        .map(|&(at, width)| {
+            let x = (at * room - width / 2.0).min(room - width).max(0.0);
+            let fits = width > 0.0 && x + width + GAP <= free + 0.01;
+            fits.then(|| {
+                free = x;
+                x
+            })
+        })
+        .collect();
+    starts.reverse();
+    starts
 }
 
 /// `lines` (the oldest value first) between 0 and `top`, over the grid of `axes`. `filled`: the area under the first
@@ -240,4 +269,19 @@ pub fn cross(x: f32, title: String, rows: Vec<(Option<Hsla>, String, String)>, c
         .child(div().type_style(typescale::LABEL_LARGE).child(title))
         .children(rows);
     all.child(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_that_would_run_into_each_other_are_left_out() {
+        let at = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let of = |width: f32| under_lines(&at.map(|a| (a, width)), 200.0);
+        assert_eq!(of(20.0), [Some(0.0), Some(40.0), Some(90.0), Some(140.0), Some(180.0)]);
+        // (the latest is there, and every other one)
+        assert_eq!(of(45.0), [Some(0.0), None, Some(77.5), None, Some(155.0)]);
+        assert_eq!(of(300.0), [None; 5]);
+    }
 }

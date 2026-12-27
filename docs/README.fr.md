@@ -39,6 +39,7 @@ Guide : [le wiki](https://github.com/NenkaLab/route-dock/wiki) (anglais, coréen
   zone de notification, une fenêtre qui peut rester au premier plan ou être transparente
 - **Automatisation** : horaires pour les cartes, interrupteurs et groupes ; des routines sur leur propre page (quand un réseau, une adresse qui répond, une heure, une carte ou une autre routine le disent, faire des étapes dans l'ordre : charger un profil, activer ou désactiver interrupteurs, cartes ou RouteDock, attendre, choisir avec « si », notifier ; et tout remettre ensuite) ; raccourcis clavier globaux ; une ligne de commande (`routedock-ctl`)
 - **Autres appareils** : liens de partage et codes QR, une adresse d'abonnement, un fichier PAC et un tableau de bord web pour piloter les cartes depuis un téléphone (adresse d'écoute au choix, port fixe ou automatique)
+- **Application web** : toute la fenêtre de RouteDock dans un navigateur, sur ce PC ou en HTTPS depuis un téléphone, avec le mot de passe du verrouillage de l'application
 - **Importer et réutiliser** : une configuration Clash ou sing-box entière devient des blocs ; enregistrer des blocs
   comme extrait et les réinsérer
 - **Sauvegardes** : les réglages et les journaux sauvegardés selon un calendrier (les journaux en un tar.xz par jour),

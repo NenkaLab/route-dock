@@ -117,6 +117,25 @@ pub fn write_bans(force: bool) -> bool {
     ok
 }
 
+/// the web app's rule-sets as they should be (None: it is off)
+static WEB_APP: Mutex<Option<[(&str, Value); 2]>> = Mutex::new(None);
+
+/// How the cards treat the web app from now on (`compile::web_rulesets`), those that run too. An error: a file could
+/// not be replaced, and `write_web_app` has to try again.
+pub fn set_web_app(port: u16, addresses: &[IpAddr], names: &[String]) -> std::io::Result<()> {
+    *WEB_APP.locked() = Some(super::compile::web_rulesets(port, addresses, names));
+    write_web_app()
+}
+
+pub fn write_web_app() -> std::io::Result<()> {
+    let bans = bans_path().display().to_string();
+    let mut sets = WEB_APP.locked();
+    for (tag, set) in sets.get_or_insert_with(|| super::compile::web_rulesets(0, &[], &[])) {
+        write_ruleset(&super::compile::web_path(&bans, tag), &set.to_string())?;
+    }
+    Ok(())
+}
+
 /// A rule-set file that a running sing-box may be reading, put in place whole (left alone when it is right already:
 /// sing-box reads a changed one again).
 pub fn write_ruleset(path: &std::path::Path, data: &str) -> std::io::Result<()> {

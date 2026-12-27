@@ -68,7 +68,7 @@ impl Settings {
             })
         });
         let mut out: Vec<Hit> = Vec::new();
-        for tab in Tab::ALL {
+        for tab in self.tabs() {
             for of in std::iter::once(self).chain(&ways) {
                 for section in of.sections(tab) {
                     for row in section.rows {
@@ -82,7 +82,7 @@ impl Settings {
                     }
                 }
             }
-            if tab == Tab::Bypass {
+            if tab == Tab::Bypass && !self.is_web() {
                 let windows = self.core["windows"] == true;
                 out.extend(bypass::ROWS.iter().filter(|r| windows || !r.windows).map(|r| {
                     let (label, desc) = r.texts();

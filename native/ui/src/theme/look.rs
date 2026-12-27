@@ -107,6 +107,10 @@ pub fn tall(height: f32, cx: &App) -> Pixels {
 /// The font a language is shown in: the app's own for Korean, the system's for the others (a CJK one where the
 /// system's own has no such letters).
 pub fn language_font(code: &str) -> &'static str {
+    // (a browser does not say which fonts the system has; what Pretendard lacks is drawn in the browser's own)
+    if cfg!(target_family = "wasm") {
+        return PRETENDARD;
+    }
     let one = |windows, mac, linux| match std::env::consts::OS {
         "windows" => windows,
         "macos" => mac,
@@ -131,7 +135,8 @@ pub fn language_font_name(code: &str) -> &'static str {
     }
 }
 
-/// The app's own fonts, made known to GPUI.
+/// The app's own fonts, made known to GPUI. (In a browser: webfonts.rs)
+#[cfg(not(target_family = "wasm"))]
 pub fn load_fonts(cx: &App) {
     let fonts: [&'static [u8]; 2] = [
         include_bytes!("../../../../fonts/PretendardVariable.ttf"),

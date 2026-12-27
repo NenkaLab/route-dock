@@ -158,7 +158,7 @@ fn follow<T: Copy + PartialEq + 'static>(
     let state =
         window.use_keyed_state(SharedString::from(id), cx, |_, _| Following { from: target, to: target, since: None });
     let reduce = cx.reduce_motion();
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     let (from, to, since) = state.update(cx, |s, _| {
         if s.to != target {
             // (from where it is now, if it was still going)
@@ -182,7 +182,7 @@ struct Following<T> {
     from: T,
     to: T,
     /// when it began changing (None: it is there)
-    since: Option<std::time::Instant>,
+    since: Option<web_time::Instant>,
 }
 
 /// How far a critically damped spring (ω = √1600 = 40/s, the effects springs' default) has got after `t` s:

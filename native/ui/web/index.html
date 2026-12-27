@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RouteDock</title>
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f9f9fe">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0e12">
+<link rel="manifest" href="%MANIFEST%">
+<link rel="apple-touch-icon" href="%APPLE%">
+<style>
+/* the app's own colours (theme/color.rs, the brand's seed), so that nothing jumps when it takes over */
+:root { color-scheme: light dark; --surface: #f9f9fe; --on: #2e333a; --variant: #5a5f67; --primary: #3f6188; --track: #d7e3f8; --on-primary: #f7f9ff; }
+@media (prefers-color-scheme: dark) {
+  :root { --surface: #0c0e12; --on: #e1e5ef; --variant: #a7abb4; --primary: #afc9eb; --track: #303c4c; --on-primary: #28425e; }
+}
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--surface); }
+#wait {
+  position: fixed; inset: 0; z-index: 1; display: grid; place-items: center; box-sizing: border-box; padding: 24px;
+  background: var(--surface); color: var(--on); font: 16px/27px system-ui, sans-serif; transition: opacity .2s;
+}
+#wait.gone { opacity: 0; pointer-events: none; }
+/* (what the browser has already opens before this is seen) */
+#box { width: min(320px, 100%); display: flex; flex-direction: column; align-items: center; animation: appear .3s .4s both; }
+@keyframes appear { from { opacity: 0; } }
+#box svg:first-child { width: 72px; height: 72px; }
+h1 { margin: 16px 0 32px; font-size: 24px; line-height: 35px; font-weight: 400; }
+#bar { width: 100%; height: 10px; overflow: visible; }
+#bar * { fill: none; stroke-width: 4; stroke-linecap: round; }
+#line { width: 100%; display: flex; justify-content: space-between; gap: 16px; margin-top: 12px; font-size: 14px; line-height: 23px; color: var(--variant); }
+#percent { font-variant-numeric: tabular-nums; }
+#why { margin: 0; align-self: stretch; font-size: 14px; line-height: 23px; color: var(--variant); overflow-wrap: anywhere; }
+button { margin-top: 24px; height: 40px; padding: 0 24px; border: 0; border-radius: 20px; background: var(--primary); color: var(--on-primary); font: 500 14px system-ui, sans-serif; cursor: pointer; }
+button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wait">
+  <div id="box">
+    %ICON%
+    <h1 id="title">RouteDock</h1>
+    <svg id="bar" role="progressbar" aria-labelledby="stage" aria-valuemin="0" aria-valuemax="100"><path id="rest" stroke="var(--track)"/><path id="end" stroke="var(--primary)"/><path id="done" stroke="var(--primary)"/></svg>
+    <div id="line"><span id="stage" role="status"></span><span id="percent" aria-hidden="true"></span></div>
+    <p id="why" role="alert" hidden></p>
+    <button id="again" hidden></button>
+  </div>
+</div>
+<script type="module">
+// (all but this page are named by their content: a browser keeps them until they change)
+const files = %FILES%;
+const known = (c) => Object.keys(files.languages).find((l) => l === c);
+const ofBrowser = navigator.languages.map((l) =>
+  /^zh\b/i.test(l) ? (/hant|tw|hk|mo/i.test(l) ? "zh_TW" : "zh_CN") : known(l.split("-")[0].toLowerCase())).find(Boolean);
+let remembered;
+try { remembered = localStorage.getItem("routedock-language"); } catch {}
+const language = known(remembered) ?? ofBrowser ?? "en";
+document.documentElement.lang = language.replace("_", "-");
+
+// [loading, loaded and starting, failed, try again]
+const [loading, starting, failed, again] = {
+  en: ["Loading…", "Almost ready…", "RouteDock could not be opened", "Try again"],
+  ko: ["불러오는 중…", "거의 다 됐어요…", "RouteDock을 열지 못했어요", "다시 시도"],
+  ja: ["読み込み中…", "まもなく開きます…", "RouteDock を開けませんでした", "再試行"],
+  zh_CN: ["正在加载…", "即将完成…", "无法打开 RouteDock", "重试"],
+  zh_TW: ["正在載入…", "即將完成…", "無法開啟 RouteDock", "重試"],
+  de: ["Wird geladen…", "Gleich fertig…", "RouteDock konnte nicht geöffnet werden", "Erneut versuchen"],
+  fr: ["Chargement…", "Presque prêt…", "Impossible d’ouvrir RouteDock", "Réessayer"],
+  es: ["Cargando…", "Casi listo…", "No se pudo abrir RouteDock", "Reintentar"],
+}[language];
+
+const icon = document.querySelector("#box svg").outerHTML;
+document.head.append(Object.assign(document.createElement("link"), { rel: "icon", href: "data:image/svg+xml," + encodeURIComponent(icon) }));
+
+const $ = (id) => document.getElementById(id);
+const wait = $("wait"), bar = $("bar"), still = matchMedia("(prefers-reduced-motion: reduce)");
+$("stage").textContent = loading;
+
+// The bar of ui/progress.rs: the wave on what is done, a gap of 4, the track, and a dot at its end.
+let got = 0, shown = 0, height = 0, last, shut = false;
+const straight = (a, b) => (b >= a ? `M${a} 5H${b}` : "");
+function draw(now) {
+  if (shut) return;
+  const step = Math.min(1, (now - (last ?? now)) / 150);
+  last = now;
+  shown += (got - shown) * step;
+  height += ((!still.matches && shown > 0.1 && shown < 0.95 ? 3 : 0) - height) * step;
+  const width = bar.clientWidth, head = 2 + (width - 4) * shown;
+  let wave = `M2 ${5 + height * Math.sin((2 / 40 + now / 1000) * 2 * Math.PI)}`;
+  for (let x = 4; x < head; x += 2) wave += `L${x} ${(5 + height * Math.sin((x / 40 + now / 1000) * 2 * Math.PI)).toFixed(2)}`;
+  $("done").setAttribute("d", shown > 0.002 ? wave : "");
+  $("rest").setAttribute("d", straight(shown > 0.002 ? head + 8 : 2, width - 2));
+  $("end").setAttribute("d", straight(width - 2, width - 2));
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+function progress(part) {
+  got = part;
+  const percent = Math.floor(part * 100);
+  $("percent").textContent = percent + "%";
+  bar.setAttribute("aria-valuenow", percent);
+  if (part >= 1) $("stage").textContent = starting;
+}
+
+function fail(e) {
+  console.error(e);
+  shut = true;
+  $("title").textContent = failed;
+  $("title").style.margin = "16px 0 8px";
+  $("title").style.textAlign = "center";
+  bar.style.display = "none";
+  $("line").hidden = true;
+  $("why").textContent = String(e?.message ?? e);
+  $("why").style.textAlign = "center";
+  $("why").hidden = $("again").hidden = false;
+  $("again").textContent = again;
+  $("again").onclick = () => location.reload();
+}
+
+/// `answer`, telling how much of its `size` bytes (unpacked) went through.
+function counted(answer, size) {
+  if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+  let bytes = 0;
+  const count = new TransformStream({
+    transform(piece, out) {
+      progress(Math.min(1, (bytes += piece.length) / size));
+      out.enqueue(piece);
+    },
+  });
+  return new Response(answer.body.pipeThrough(count), { headers: { "Content-Type": "application/wasm" } });
+}
+
+new PerformanceObserver((l) => {
+  if (!l.getEntriesByName("routedock-first-frame").length) return;
+  shut = true;
+  wait.classList.add("gone");
+  setTimeout(() => wait.remove(), 250);
+}).observe({ type: "mark", buffered: true });
+
+// GPUI takes a lifted finger for a pointer still there, and what it touched stays lit. (web.rs: while it scrolls)
+addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "touch" || !e.isPrimary) return;
+  document.querySelector("canvas")?.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", clientX: -1, clientY: -1 }));
+});
+
+// A finger held still is a right press, which opens the menu of what is under it: GPUI has none for a touch.
+let held;
+const letGo = (e) => {
+  if (e && held?.id !== e.pointerId) return;
+  clearTimeout(held?.timer);
+  held = undefined;
+};
+addEventListener("pointerdown", (e) => {
+  letGo();
+  if (e.pointerType !== "touch" || !e.isPrimary || e.target.tagName !== "CANVAS") return;
+  const canvas = e.target, at = { clientX: e.clientX, clientY: e.clientY, bubbles: true };
+  const timer = setTimeout(() => {
+    held = undefined;
+    // (the touch itself does nothing any more)
+    canvas.dispatchEvent(new PointerEvent("pointercancel", { ...at, pointerType: "touch", pointerId: e.pointerId, isPrimary: true }));
+    for (const [type, buttons] of [["pointermove", 0], ["pointerdown", 2], ["pointerup", 0]]) {
+      canvas.dispatchEvent(new PointerEvent(type, { ...at, pointerType: "mouse", pointerId: e.pointerId, button: type === "pointermove" ? -1 : 2, buttons }));
+    }
+  }, 500);
+  held = { id: e.pointerId, x: e.clientX, y: e.clientY, timer };
+}, true);
+addEventListener("pointermove", (e) => {
+  if (held?.id === e.pointerId && Math.hypot(e.clientX - held.x, e.clientY - held.y) > 10) letGo(e);
+}, true);
+addEventListener("pointerup", letGo, true);
+addEventListener("pointercancel", letGo, true);
+
+// ?webgl: as in a browser without WebGPU
+if (new URLSearchParams(location.search).has("webgl")) {
+  Object.defineProperty(navigator, "gpu", { value: undefined });
+}
+try {
+  // (the texts are fetched along with the wasm, not after it)
+  if (files.languages[language]) {
+    document.head.append(Object.assign(document.createElement("link"), { rel: "preload", as: "fetch", href: files.languages[language], crossOrigin: "anonymous" }));
+  }
+  const wasm = fetch(files.wasm).then((a) => counted(a, files.size));
+  const [{ default: init }] = await Promise.all([import("./" + files.js), wasm]);
+  await init({ module_or_path: wasm });
+} catch (e) {
+  fail(e);
+}
+</script>
+</body>
+</html>
