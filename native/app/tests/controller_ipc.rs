@@ -2435,7 +2435,7 @@ fn web_dashboard_lists_and_closes_connections() {
             "web_ui_port": wport, "web_ui_secret": "s3cr3t-s3cr3t", "web_ui_host": "127.0.0.1", "welcome_done": true,
             "web_ui_login": true, "web_ui_pass_hash": routedock_core::webui::hash_password("correct horse")},
         "graph": {
-        "inbounds": [{"id": "a1", "name": "web", "target": "o", "autostart": true, "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
+        "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
         "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
     std::fs::write(&path, settings.to_string()).unwrap();
     routedock_core::singbox::guard::set_run_dir(home.join("run"));
