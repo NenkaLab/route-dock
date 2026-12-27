@@ -6,18 +6,35 @@ if (-not $env:CI) { throw 'It would replace the RouteDock installed on this comp
 $root = Split-Path $PSScriptRoot
 $setup = (Get-Item "$root\dist\release-rust\*-setup.exe").FullName
 $app = "$env:RUNNER_TEMP\RouteDock setup check"
-$file = "$env:RUNNER_TEMP\check.rdconf"
 
 function Install {
     $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$app`"", "/LOG=`"$env:RUNNER_TEMP\setup.log`""
     if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 60; throw "setup: $($p.ExitCode)" }
 }
 
+# (with a user's rights, as Explorer: Windows does not look at what is registered for one user in an elevated program)
 function Look {
-    $shown = cargo run -q --manifest-path "$root\native\Cargo.toml" -p routedock-props --example look -- $file
+    Remove-Item $out -ErrorAction Ignore
+    runas /trustlevel:0x20000 $cmd | Out-Host
+    for ($i = 0; -not (Test-Path $out) -and $i -lt 60; $i++) { Start-Sleep 1 }
+    $shown = Get-Content $out
     $shown | Out-Host
     if (-not ($shown -match '^System.ApplicationName: RouteDock ')) { throw 'Windows does not show the details' }
 }
+
+cargo build -q --manifest-path "$root\native\Cargo.toml" -p routedock-props --example look
+if ($LASTEXITCODE) { throw 'the example does not build' }
+$here = "$env:TEMP\routedock-check"
+New-Item -ItemType Directory -Force $here | Out-Null
+Copy-Item "$root\native\target\debug\examples\look.exe" $here
+$cmd = "$here\look.cmd"
+$out = "$here\shown.txt"
+@"
+@echo off
+%SystemRoot%\System32\whoami.exe /groups | %SystemRoot%\System32\findstr.exe /c:"S-1-16-" > "$here\now.txt"
+"$here\look.exe" "$here\check.rdconf" >> "$here\now.txt" 2>&1
+move /y "$here\now.txt" "$out" > nul
+"@ | Set-Content $cmd
 
 Install
 Look
