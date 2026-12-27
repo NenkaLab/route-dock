@@ -51,6 +51,8 @@ jobs:
     name: build (${{ matrix.name }})
     needs: web
     runs-on: ${{ matrix.os }}
+    # (a test that hangs would go on for 6 hours)
+    timeout-minutes: 90
     # (Linux and macOS are not tried on real machines yet: the release goes out without them if they fail)
     continue-on-error: ${{ matrix.experimental }}
     strategy:

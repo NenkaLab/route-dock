@@ -18,6 +18,8 @@ const TOUCH: Duration = Duration::from_secs(20);
 /// the core says something at least each 25 seconds: past this the line is dead, though nobody closed it (a phone that
 /// slept, another network)
 const SILENCE: Duration = Duration::from_secs(60);
+/// how long the page itself is waited for (a line that swallows everything never answers)
+const LOOK: Duration = Duration::from_secs(10);
 
 /// Whether the core is there: drawn by `web.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +70,7 @@ pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Value>) {
                 break;
             }
             cx.update(|cx| cx.set_global(Online::No));
-            if !opened && elsewhere().await {
+            if !opened && elsewhere(cx).await {
                 return reload();
             }
             wait = if began.elapsed() > Duration::from_secs(10) { 1 } else { (wait * 2).min(15) };
@@ -94,10 +96,19 @@ fn reload() {
 }
 
 /// Whether the page is no longer the app: the web app was stopped, or has another address.
-async fn elsewhere() -> bool {
+async fn elsewhere(cx: &mut AsyncApp) -> bool {
     let Some(asked) = web_sys::window().map(|w| w.fetch_with_str("./")) else { return false };
-    let answer = wasm_bindgen_futures::JsFuture::from(asked).await.ok();
-    answer.and_then(|a| a.dyn_into::<web_sys::Response>().ok()).is_some_and(|a| matches!(a.status(), 404 | 503))
+    let (tx, status) = async_channel::bounded(2);
+    let late = tx.clone();
+    let _ask = cx.spawn(async move |_| {
+        let answer = wasm_bindgen_futures::JsFuture::from(asked).await.ok();
+        let _ = tx.try_send(answer.and_then(|a| a.dyn_into::<web_sys::Response>().ok()).map(|a| a.status()));
+    });
+    let _wait = cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOOK).await;
+        let _ = late.try_send(None);
+    });
+    matches!(status.recv().await, Ok(Some(404 | 503)))
 }
 
 /// One connection, until it closes. Whether it opened at all. `build`: the page's, as the core told it first.

@@ -114,6 +114,8 @@ jobs:
           - { name: linux, os: ubuntu-latest }
           - { name: macos, os: macos-latest }
     runs-on: ${{ matrix.os }}
+    # (a test that hangs would go on for 6 hours)
+    timeout-minutes: 45
     env:
       GITHUB_TOKEN: ${{ github.token }}     # engine downloads (tools/fetch_singbox.py) use the API
     steps:
@@ -159,6 +161,7 @@ jobs:
           - { name: linux, os: ubuntu-latest }
           - { name: macos, os: macos-latest }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: native/ui
@@ -202,6 +205,7 @@ jobs:
           - { name: linux, os: ubuntu-latest }
           - { name: macos, os: macos-latest }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
