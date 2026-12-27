@@ -3,7 +3,7 @@
 //! does, answers its hello like controller.rs `panel_hello`, sends a "panel" event a second with moving rates,
 //! and prints and applies the commands the panel sends.
 //!
-//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--otp] [--large] [--edit <block>] [--programs] [--exe path\to\panel.exe]
+//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--admin-on] [--otp] [--large] [--edit <block>] [--programs] [--exe path\to\panel.exe]
 //!
 //! With --window it starts the window instead (as the tray's "Open"): answers its hello with the canvas of
 //! `sample-graph.json` built by the core as controller.rs does, does the window's canvas edits (move, connect,
@@ -92,6 +92,7 @@ fn main() {
         if otp {
             l.policy["otp"] = json!("unlock");
         }
+        l.admin_separate = args.iter().any(|a| a == "--admin-on");
         l
     });
     if window {
@@ -879,6 +880,9 @@ impl FakeLock {
             }),
             "lock_add" => bad(&kind, &secret).or_else(|| {
                 self.add(&kind, &text("label"), &secret);
+                if let (true, Some(new)) = (self.admin_separate, self.slots.last_mut()) {
+                    new["admin"] = json!(v["admin"] != json!(false));
+                }
                 None
             }),
             "lock_remove" => {
