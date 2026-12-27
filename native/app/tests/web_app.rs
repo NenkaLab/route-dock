@@ -8,13 +8,14 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-const USER: &str = "correct horse";
-const ADMIN: &str = "battery staple";
+/// the passwords, others each time (CodeQL takes a fixed one for a real one)
+static USER: LazyLock<String> = LazyLock::new(|| routedock_core::util::random_hex(8));
+static ADMIN: LazyLock<String> = LazyLock::new(|| routedock_core::util::random_hex(8));
 /// what must never reach a browser
 const SECRETS: [&str; 4] = ["card-pass-7731", "server-pass-9914", "sub-secret-5520", "dash-secret-6637"];
 
@@ -106,7 +107,7 @@ impl App {
     fn lock(&mut self) {
         let policy = json!({"lock_on_open": false, "idle_minutes": 0, "lock_on_os_lock": false, "grace_minutes": 0,
             "wipe_after": 3, "autostart": "prompt"});
-        self.pc(json!({"cmd": "lock_setup", "kind": "password", "text": USER, "words": 12, "policy": policy}));
+        self.pc(json!({"cmd": "lock_setup", "kind": "password", "text": *USER, "words": 12, "policy": policy}));
         self.pc_expect(is("lock_phrase"));
     }
 
@@ -279,7 +280,7 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
     assert!(TcpStream::connect(("127.0.0.1", app.port)).is_err());
 
     app.lock();
-    let url = app.web_on(USER);
+    let url = app.web_on(&USER);
     assert!(get(&url).contains("200 OK"));
 
     // before a password: the lock and the look, whatever it sends
@@ -292,7 +293,7 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
         json!({"cmd": "start", "id": "a1"}),
         json!({"cmd": "connections"}),
         json!({"cmd": "lock_settings_open"}),
-        json!({"cmd": "lock_disable", "kind": "password", "text": USER}),
+        json!({"cmd": "lock_disable", "kind": "password", "text": *USER}),
         json!({"cmd": "ctl", "args": ["status"]}),
     ] {
         b.send(v.clone());
@@ -301,14 +302,14 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
     // wrong ones are counted here alone (three on this PC would wipe the settings)
     b.password("not it at all");
     assert_eq!(b.expect(is("lock_error"))["code"], "wrong");
-    b.password(USER);
+    b.password(&USER);
     assert_eq!(b.expect(is("lock_error"))["code"], "wait");
     std::thread::sleep(Duration::from_millis(1100));
     b.password("nor this one");
     assert_eq!(b.expect(is("lock_error"))["code"], "wrong");
     assert_eq!(app.fails(), 0);
     std::thread::sleep(Duration::from_millis(2100));
-    let (token, hello) = b.sign_in(USER);
+    let (token, hello) = b.sign_in(&USER);
     assert_eq!(hello["cards"][0]["name"], "card");
     assert_eq!((&hello["web"]["admin"], &hello["settings"]["values"]["timeout"]), (&json!("off"), &Value::Null));
 
@@ -324,7 +325,7 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
         json!({"cmd": "web_app", "on": false}),
         json!({"cmd": "web_ui_rotate"}),
         json!({"cmd": "lock_policy", "policy": {}}),
-        json!({"cmd": "lock_disable", "kind": "password", "text": USER}),
+        json!({"cmd": "lock_disable", "kind": "password", "text": *USER}),
         json!({"cmd": "routines_save", "routines": []}),
         json!({"cmd": "settings_save", "values": {"timeout": 5}}),
         json!({"cmd": "lock_settings_open"}),
@@ -336,13 +337,13 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
 
     // a change waits for the password, each time, and for this browser alone
     let mut other = Browser::open(&url);
-    other.sign_in(USER);
+    other.sign_in(&USER);
     b.send(json!({"cmd": "rename", "key": "a1", "name": "renamed"}));
     b.expect(is("lock_confirm"));
-    other.password(USER);
+    other.password(&USER);
     other.expect(is("lock"));
     assert!(!b.all.lock().unwrap().contains("renamed"));
-    b.password(USER);
+    b.password(&USER);
     b.expect(|v| v["ev"] == "graph" && v["cards"][0]["name"] == "renamed");
     b.send(json!({"cmd": "rename", "key": "a1", "name": "again"}));
     b.expect(is("lock_confirm"));
@@ -374,10 +375,10 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
 fn the_settings_open_for_the_admin_alone() {
     let mut app = App::start("admin");
     app.lock();
-    let url = app.web_on(USER);
+    let url = app.web_on(&USER);
     let mut b = Browser::open(&url);
-    b.sign_in(USER);
-    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": ADMIN}), USER);
+    b.sign_in(&USER);
+    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": *ADMIN}), &USER);
     app.pc_expect(|v| v["lock"]["admin_separate"] == true);
     // (other ways to sign in: everybody does so again)
     b.expect(|v| v["ev"] == "web_session" && v["session"] == "");
@@ -387,33 +388,33 @@ fn the_settings_open_for_the_admin_alone() {
     let closed = app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["closed"] == true);
     let values = closed["settings"]["values"].as_object().unwrap();
     assert!(values.contains_key("theme") && !values.contains_key("timeout") && !values.contains_key("web_app_url"));
-    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": USER}));
+    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": *USER}));
     app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["locked"] == false);
     app.pc(json!({"cmd": "settings_save", "values": {"timeout": 5}}));
     app.pc_expect(is("lock_refused"));
-    app.confirmed(json!({"cmd": "lock_settings_open"}), USER);
+    app.confirmed(json!({"cmd": "lock_settings_open"}), &USER);
     assert_eq!(app.pc_expect(is("lock_error"))["code"], "admin_needed");
-    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": ADMIN}));
+    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": *ADMIN}));
     let open = app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["closed"].is_null());
     assert_eq!(open["settings"]["values"]["timeout"], 60);
 
     // a browser: that the window is open opens nothing in it
-    let (_, hello) = b.sign_in(USER);
+    let (_, hello) = b.sign_in(&USER);
     assert_eq!((&hello["web"]["admin"], &hello["settings"]["closed"]), (&json!("locked"), &json!(true)));
     assert!(hello["settings"]["values"]["timeout"].is_null());
     b.refused(json!({"cmd": "settings_save", "values": {"timeout": 5}}));
     b.send(json!({"cmd": "lock_settings_open"}));
     assert_eq!(b.expect(is("lock_confirm"))["admin"], true);
-    b.password(USER);
+    b.password(&USER);
     assert_eq!(b.expect(is("lock_error"))["code"], "admin_needed");
-    b.password(ADMIN);
+    b.password(&ADMIN);
     let open = b.expect(|v| v["ev"] == "settings" && v["settings"]["closed"] == false);
     assert_eq!(open["settings"]["values"]["timeout"], 60);
     // what it may not set stays, with what it may
     let values = json!({"timeout": 77, "web_ui": true, "web_app_port": 1, "log_dir": "C:/x", "run_as_admin": true});
     b.send(json!({"cmd": "settings_save", "values": values}));
     b.expect(is("lock_confirm"));
-    b.password(ADMIN);
+    b.password(&ADMIN);
     b.expect(|v| v["ev"] == "settings" && v["settings"]["values"]["timeout"] == 77);
     let pc = app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["timeout"] == 77);
     let now = &pc["settings"]["values"];
@@ -428,7 +429,7 @@ fn the_settings_open_for_the_admin_alone() {
 fn the_settings_lock_again_with_the_window() {
     let mut app = App::start("reopen");
     app.lock();
-    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": ADMIN}), USER);
+    app.confirmed(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": *ADMIN}), &USER);
     app.pc_expect(|v| v["lock"]["admin_separate"] == true);
     let open = |app: &App| {
         let mut w = TcpStream::connect(("127.0.0.1", app.h.port)).unwrap();
@@ -453,10 +454,10 @@ fn the_settings_lock_again_with_the_window() {
 fn without_the_lock_only_a_notice_is_left() {
     let mut app = App::start("off");
     app.lock();
-    let url = app.web_on(USER);
+    let url = app.web_on(&USER);
     let mut b = Browser::open(&url);
-    let (token, _) = b.sign_in(USER);
-    app.pc(json!({"cmd": "lock_disable", "kind": "password", "text": USER}));
+    let (token, _) = b.sign_in(&USER);
+    app.pc(json!({"cmd": "lock_disable", "kind": "password", "text": *USER}));
     app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["web_app"] == "stopped");
     b.expect(is("web_closed"));
     let page = get(&url);
@@ -473,12 +474,12 @@ fn without_the_lock_only_a_notice_is_left() {
     app.pc(json!({"cmd": "lock_state"}));
     app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["enabled"] == true);
     assert!(get(&url).contains("The web app is stopped"));
-    let url = app.web_on(USER);
+    let url = app.web_on(&USER);
     let mut b = Browser::open(&url);
     b.send(json!({"cmd": "hello", "session": token}));
     assert_eq!(b.expect(is("hello"))["lock"]["locked"], true);
     // off: nothing answers
-    app.confirmed(json!({"cmd": "web_app", "on": false}), USER);
+    app.confirmed(json!({"cmd": "web_app", "on": false}), &USER);
     app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["web_app"] == "off");
     assert!(TcpStream::connect(("127.0.0.1", app.port)).is_err());
     app.end();
@@ -492,7 +493,7 @@ fn other_devices_need_https_and_its_certificate() {
     }
     let mut app = App::start("far");
     app.lock();
-    app.web_on(USER);
+    app.web_on(&USER);
     let far = |port: u16| {
         let mut s = TcpStream::connect((lan.as_str(), port)).ok()?;
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -508,7 +509,7 @@ fn other_devices_need_https_and_its_certificate() {
         for (k, v) in changes.as_object().unwrap() {
             values[k] = v.clone();
         }
-        app.confirmed(json!({"cmd": "settings_save", "values": values}), USER);
+        app.confirmed(json!({"cmd": "settings_save", "values": values}), &USER);
         app.pc_expect(|v| v["ev"] == "settings" && shown(&v["settings"]["values"]))["settings"]["values"].clone()
     };
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
