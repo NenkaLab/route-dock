@@ -534,6 +534,12 @@ impl Engine {
                 tr("Could not write {path}").replace("{path}", &env.bans_path.display().to_string()),
             ));
         }
+        if let Err(e) = guard::write_web_app() {
+            return Err(StartError::Other(format!(
+                "{}: {e}",
+                tr("Could not write {path}").replace("{path}", &env.run_dir.display().to_string())
+            )));
+        }
         let tun = proxy["inbound"]["type"] == json!("tun");
         if tun {
             let mut owner = TUN_OWNER.locked();
@@ -1098,6 +1104,7 @@ fn build(
         exclude_paths: &env.exclude_paths,
         bypass: &env.bypass,
         app_switch: Some(env.app_on),
+        web_app: true,
         ip_auto,
     };
     sbc::build(proxy, cfg, &build_env)

@@ -151,7 +151,7 @@ impl Controller {
             }
             Err(e) => {
                 let msg = format!("{}: {e}", tr("Dashboard HTTPS: a self-signed certificate is used for now"));
-                self.app_log(Level::Warn, &msg);
+                self.web_note(Level::Warn, &msg);
                 self.web.fallback = msg;
                 let mut g = self.glob.clone();
                 g.insert("web_ui_tls".into(), json!("self"));
@@ -199,9 +199,9 @@ impl Controller {
                     Ok(()) => {
                         self.web.sig = sig;
                         self.web.cert = dashcert::info_pem(&p.cert).ok();
-                        self.app_log(Level::Setting, &tr("Web dashboard: a new certificate is in use"));
+                        self.web_note(Level::Setting, &tr("Web dashboard: a new certificate is in use"));
                     }
-                    Err(e) => self.app_log(Level::Warn, &format!("{}: {e}", tr("Web dashboard"))),
+                    Err(e) => self.web_note(Level::Warn, &format!("{}: {e}", tr("Web dashboard"))),
                 }
             }
             self.update_webui();
@@ -223,7 +223,7 @@ impl Controller {
                     let render: Render = Box::new(move || routedock_core::i18n::retranslate(&text, &keys, &from));
                     c.web.reply = Some((seq, ok, render));
                 }
-                c.app_log(
+                c.web_note(
                     if ok { Level::Setting } else { Level::Warn },
                     &tr("Web dashboard: {msg}").replace("{msg}", &msg),
                 );
@@ -233,7 +233,7 @@ impl Controller {
         match webui::Server::start(ip, port, pem.as_ref(), act) {
             Ok(s) => {
                 if let Some(e) = &s.h3_error {
-                    self.app_log(Level::Warn, &format!("{}: {e}", tr("Web dashboard: HTTP/3 is off")));
+                    self.web_note(Level::Warn, &format!("{}: {e}", tr("Web dashboard: HTTP/3 is off")));
                 }
                 let saved: Vec<(String, u64)> = self.glob["web_ui_sessions"]
                     .as_array()
@@ -250,7 +250,7 @@ impl Controller {
                 self.web.sig = sig;
                 self.update_webui();
                 let url = self.address_for_log(&self.webui_url(), "web_ui_secret");
-                self.app_log(Level::Setting, &tr("Web dashboard: {url}").replace("{url}", &url));
+                self.web_note(Level::Setting, &tr("Web dashboard: {url}").replace("{url}", &url));
             }
             Err(e) => {
                 let msg = format!(
@@ -258,7 +258,7 @@ impl Controller {
                     tr("The web dashboard could not open its port"),
                     routedock_core::probe::describe_error(&e)
                 );
-                self.app_log(Level::Warn, &msg);
+                self.web_note(Level::Warn, &msg);
                 self.broadcast(&json!({"ev": "error", "message": msg}));
             }
         }
@@ -499,7 +499,10 @@ impl Controller {
                 self.web_sign_out_all();
                 self.glob_saved();
                 self.update_webui();
-                self.app_log(Level::Setting, &tr("Web dashboard: a new address was made; the old one no longer works"));
+                self.web_note(
+                    Level::Setting,
+                    &tr("Web dashboard: a new address was made; the old one no longer works"),
+                );
                 self.send_settings();
             }
             "sub_serve_rotate" => {
@@ -515,7 +518,7 @@ impl Controller {
             "web_ui_sign_out_all" => {
                 self.web_sign_out_all();
                 self.glob_saved();
-                self.app_log(Level::Setting, &tr("Web dashboard: every device was signed out"));
+                self.web_note(Level::Setting, &tr("Web dashboard: every device was signed out"));
             }
             // a new key file at `path`: the app keeps only its hash
             "web_ui_key_make" => {
@@ -527,7 +530,7 @@ impl Controller {
                         self.web_sign_out_all();
                         self.glob_saved();
                         self.update_webui();
-                        self.app_log(
+                        self.web_note(
                             Level::Setting,
                             &tr("Web dashboard: a new key file was made: {path}").replace("{path}", path),
                         );
@@ -928,7 +931,7 @@ impl Controller {
                     Ok(p) => {
                         let info = dashcert::info_pem(&p.cert).ok();
                         let text = info.as_ref().map(cert_text).unwrap_or_default();
-                        c.app_log(Level::Setting, &format!("{} {text}", tr("Let's Encrypt: certificate received.")));
+                        c.web_note(Level::Setting, &format!("{} {text}", tr("Let's Encrypt: certificate received.")));
                         c.acme_status(format!("{} {text}", tr("Let's Encrypt: certificate received.")));
                         c.web.acme_next = Some(Instant::now() + ACME_LOOK);
                         c.apply_webui();
@@ -936,7 +939,7 @@ impl Controller {
                     }
                     Err(e) => {
                         let msg = format!("{}: {e}", tr("Let's Encrypt failed"));
-                        c.app_log(Level::Warn, &msg);
+                        c.web_note(Level::Warn, &msg);
                         c.acme_status(msg.clone());
                         c.web.acme_next = Some(Instant::now() + ACME_RETRY);
                         if manual {
@@ -962,7 +965,7 @@ impl Controller {
         self.web.acme_next = Some(now + ACME_LOOK);
         let days = g["web_ui_acme_renew_days"].as_u64().unwrap_or(30) as u32;
         if routedock_core::acme::due(&self.certs(), days) {
-            self.app_log(Level::Info, &tr("Let's Encrypt: renewing the dashboard's certificate"));
+            self.web_note(Level::Info, &tr("Let's Encrypt: renewing the dashboard's certificate"));
             self.acme_issue(false);
         }
     }

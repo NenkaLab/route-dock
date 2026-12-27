@@ -2882,5 +2882,11 @@
  "Browser": "브라우저",
  "This PC": "이 PC",
  "Lock the web app too": "웹 앱도 함께 잠그기",
- "Lock now, here or in the title bar, signs out every browser as well": "여기나 제목 표시줄에서 지금 잠그면 모든 브라우저도 로그아웃해요"
+ "Lock now, here or in the title bar, signs out every browser as well": "여기나 제목 표시줄에서 지금 잠그면 모든 브라우저도 로그아웃해요",
+ "Web app: {address} was refused, as it did not come through a card": "웹 앱: {address}의 연결을 거절했습니다. 카드를 거치지 않았습니다",
+ "Web app: a browser was signed out ({address})": "웹 앱: 브라우저가 로그아웃되었습니다 ({address})",
+ "Web app: a browser opened the settings ({address})": "웹 앱: 브라우저가 설정을 열었습니다 ({address})",
+ "Web app and dashboard": "웹 앱과 대시보드",
+ "Only through a card": "카드를 거쳐서만 접속",
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "기기에서 이 PC에 켜 둔 프록시나 VPN 카드에 먼저 연결한 뒤 아래 주소를 열어야 합니다. 그 밖의 연결은 거절합니다"
 }

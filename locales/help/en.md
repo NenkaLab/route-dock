@@ -331,6 +331,8 @@ The **web app** is this window in a browser: Home, the canvas with its block edi
 
 - It needs the **App lock** with a password, which is what a browser signs in with (and the two-step code, if there is one). Without them it stops, everyone is cut off and its page only says so; turn it on again here afterwards.
 - On this PC it opens over HTTP. **Other devices** get in over HTTPS only, with the certificate chosen under HTTPS; its address has a QR code. With a trusted certificate browsers move on to HTTP/3, so forward the port on a router for both TCP and UDP; without UDP they stay with HTTP/2. It answers over IPv6 too, where a router that does not block it lets others in from outside without a forwarded port.
+- **Only through a card** takes only devices that connected to a proxy or VPN card of this PC first; they then open the same address. The router needs only the card's port forwarded, not the web app's. It works through cards that block private destinations too.
+- In the log, **Web app and dashboard** under **Source** shows only sign-ins, sign-outs and refused connections.
 - It uses port 8892 like the web dashboard, so only one of them runs, unless you **Change the port**.
 - Passwords, keys and subscription addresses never leave the PC: the editor only shows that one is saved and takes a new one. Files of this PC, routines, updates and the settings of the lock, the web app and the dashboard are for the PC alone. With the **Admin lock** on, the other settings open for the admin.
 - The browsers that are signed in are listed here, and each can be signed out. A browser is signed out by itself after the lock's idle time (30 minutes when that is off) and after 12 hours.

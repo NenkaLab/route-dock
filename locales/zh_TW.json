@@ -2825,5 +2825,11 @@
  "Browser": "瀏覽器",
  "This PC": "此電腦",
  "Lock the web app too": "同時鎖定網頁應用程式",
- "Lock now, here or in the title bar, signs out every browser as well": "在此處或標題列中立即鎖定時，也會登出所有瀏覽器"
+ "Lock now, here or in the title bar, signs out every browser as well": "在此處或標題列中立即鎖定時，也會登出所有瀏覽器",
+ "Web app: {address} was refused, as it did not come through a card": "Web 應用程式：{address} 未經過卡片，已拒絕",
+ "Web app: a browser was signed out ({address})": "Web 應用程式：一個瀏覽器已登出（{address}）",
+ "Web app: a browser opened the settings ({address})": "Web 應用程式：一個瀏覽器開啟了設定（{address}）",
+ "Web app and dashboard": "Web 應用程式和儀表板",
+ "Only through a card": "僅透過卡片",
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "裝置必須先連線到此電腦上執行的 Proxy 或 VPN 卡片，再開啟下面的位址。其他連線一律拒絕"
 }

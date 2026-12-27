@@ -131,7 +131,9 @@ fn look(cards: &[Value], glob: &Map<String, Value>) -> Vec<Shut> {
             .filter(|(on, host, _)| open(on, host))
             .filter_map(|(_, _, port)| glob[port].as_u64().and_then(|p| u16::try_from(p).ok()))
             .collect();
-    if glob["web_app"] != "off" && glob["web_app_remote"] == json!(true) && glob["web_ui_tls"] != "off" {
+    // (what comes through a card starts on this PC: no firewall is in its way)
+    let direct = glob["web_app_remote"] == json!(true) && glob["web_app_cards_only"] != json!(true);
+    if glob["web_app"] != "off" && direct && glob["web_ui_tls"] != "off" {
         servers.push(super::webapp::port_in(glob));
     }
     if servers.is_empty() && !cards.iter().any(|p| firewall::open_to_others(&p["inbound"])) {

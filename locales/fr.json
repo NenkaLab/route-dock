@@ -2792,5 +2792,11 @@
  "Browser": "Navigateur",
  "This PC": "Ce PC",
  "Lock the web app too": "Verrouiller aussi l’application web",
- "Lock now, here or in the title bar, signs out every browser as well": "« Verrouiller maintenant », ici ou dans la barre de titre, déconnecte aussi tous les navigateurs"
+ "Lock now, here or in the title bar, signs out every browser as well": "« Verrouiller maintenant », ici ou dans la barre de titre, déconnecte aussi tous les navigateurs",
+ "Web app: {address} was refused, as it did not come through a card": "Application web : {address} a été refusé, car il n'est pas passé par une carte",
+ "Web app: a browser was signed out ({address})": "Application web : un navigateur a été déconnecté ({address})",
+ "Web app: a browser opened the settings ({address})": "Application web : un navigateur a ouvert les paramètres ({address})",
+ "Web app and dashboard": "Application web et tableau de bord",
+ "Only through a card": "Uniquement via une carte",
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "Un appareil doit d'abord se connecter à une carte proxy ou VPN active ici, puis ouvrir l'adresse ci-dessous. Tout autre est refusé"
 }

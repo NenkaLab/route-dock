@@ -118,6 +118,14 @@ impl Settings {
             remote.desc += &format!("\n{shut}");
         }
         out.push(remote);
+        if self.value("web_app_remote") == &json!(true) {
+            out.push(row(
+                "web_app_cards_only",
+                "Only through a card",
+                "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused",
+                Kind::Switch,
+            ));
+        }
         let url = told("web_app_url_far");
         if !url.is_empty() {
             let what = Kind::Address(Address::WebApp);
@@ -423,6 +431,9 @@ mod tests {
         s.revert();
         assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
         assert_eq!(s.row(Tab::Remote, "web_app_url_far").unwrap().desc, "https://a/");
+        assert!(has(&s, "web_app_cards_only"));
+        s.set("web_app_remote", json!(false));
+        assert!(!has(&s, "web_app_cards_only"));
     }
 
     #[test]

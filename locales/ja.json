@@ -2792,5 +2792,11 @@
  "Browser": "ブラウザー",
  "This PC": "このPC",
  "Lock the web app too": "Web アプリもロックする",
- "Lock now, here or in the title bar, signs out every browser as well": "ここやタイトルバーから今すぐロックすると、すべてのブラウザーもログアウトします"
+ "Lock now, here or in the title bar, signs out every browser as well": "ここやタイトルバーから今すぐロックすると、すべてのブラウザーもログアウトします",
+ "Web app: {address} was refused, as it did not come through a card": "Web アプリ: カードを経由していないため、{address} を拒否しました",
+ "Web app: a browser was signed out ({address})": "Web アプリ: ブラウザーがサインアウトしました ({address})",
+ "Web app: a browser opened the settings ({address})": "Web アプリ: ブラウザーが設定を開きました ({address})",
+ "Web app and dashboard": "Web アプリとダッシュボード",
+ "Only through a card": "カード経由のみ",
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "デバイスは、この PC で実行中のプロキシまたは VPN カードに接続してから下のアドレスを開きます。それ以外は拒否します"
 }

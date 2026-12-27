@@ -44,6 +44,9 @@ const STRANGER_MAX: usize = 16 * 1024;
 const QUEUE: usize = 2048;
 /// an answer to a ping is due within two of these
 const PING: Duration = Duration::from_secs(25);
+/// a device that is refused is told of again after this long, and so many are remembered
+const REFUSED_AGAIN: Duration = Duration::from_secs(600);
+const REFUSED: usize = 64;
 /// what a browser that has not signed in may say: so much at once, and so much more each second
 const WORDS: f32 = 60.;
 const WORDS_EACH: f32 = 1.;
@@ -66,6 +69,8 @@ pub enum Event {
     Open(u64, Peer),
     Text(u64, Value),
     Closed(u64),
+    /// a device that did not come through a card, while only those are taken (one address, once in a while)
+    Refused(IpAddr),
 }
 
 pub type On = Arc<dyn Fn(Event) + Send + Sync>;
@@ -195,6 +200,9 @@ struct Ctx {
     /// (None: this PC only)
     tls: RwLock<Option<Tls>>,
     others: Mutex<HashMap<IpAddr, usize>>,
+    /// other devices only through a card: its engine is on this PC, so they come from an address of this PC
+    cards_only: bool,
+    refused: Mutex<HashMap<IpAddr, std::time::Instant>>,
     secret: String,
     files: Files,
     /// why nobody can sign in (a title, what to do): the only thing shown while there is one
@@ -218,8 +226,15 @@ pub struct Server {
 }
 
 impl Server {
-    /// With `pem` it takes other devices too.
-    pub fn start(port: u16, secret: &str, dir: &Path, pem: Option<&Pem>, on: On) -> std::io::Result<Server> {
+    /// With `pem` it takes other devices too; `cards_only`: those that come through a card.
+    pub fn start(
+        port: u16,
+        secret: &str,
+        dir: &Path,
+        pem: Option<&Pem>,
+        cards_only: bool,
+        on: On,
+    ) -> std::io::Result<Server> {
         let files = Files::read(dir)?;
         let tls = pem.map(Tls::new).transpose().map_err(std::io::Error::other)?;
         let ip = if tls.is_some() { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
@@ -261,6 +276,8 @@ impl Server {
             h3: h3_error.is_none() && !quic.is_empty(),
             tls: RwLock::new(tls),
             others: Mutex::default(),
+            cards_only,
+            refused: Mutex::default(),
             secret: secret.into(),
             files,
             notice: RwLock::default(),
@@ -305,6 +322,10 @@ impl Server {
     /// Whether other devices are taken.
     pub fn open_to_others(&self) -> bool {
         self.ctx.tls.read().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    pub fn cards_only(&self) -> bool {
+        self.ctx.cards_only
     }
 
     pub fn h3_on(&self) -> bool {
@@ -374,9 +395,11 @@ fn one_of(ip: IpAddr) -> IpAddr {
 struct Place(Arc<Ctx>, IpAddr);
 
 impl Place {
-    fn take(ctx: &Arc<Ctx>, from: IpAddr) -> Option<Place> {
+    /// `own`: from this PC, which may stand for every device behind its cards.
+    fn take(ctx: &Arc<Ctx>, from: IpAddr, own: bool) -> Option<Place> {
         let mut all = ctx.others.lock().unwrap_or_else(|e| e.into_inner());
-        if all.values().sum::<usize>() >= OTHERS || all.get(&from).is_some_and(|n| *n >= OF_ONE) {
+        let most = if own { OTHERS } else { OF_ONE };
+        if all.values().sum::<usize>() >= OTHERS || all.get(&from).is_some_and(|n| *n >= most) {
             return None;
         }
         *all.entry(from).or_default() += 1;
@@ -396,14 +419,33 @@ impl Drop for Place {
     }
 }
 
+/// Whether a connection may go on, by its two ends. (A made-up address of this PC gets no answer, so no connection.)
+fn welcome(ctx: &Ctx, own: bool, from: IpAddr) -> bool {
+    if own || !ctx.cards_only {
+        return true;
+    }
+    let mut told = ctx.refused.lock().unwrap_or_else(|e| e.into_inner());
+    told.retain(|_, at| at.elapsed() < REFUSED_AGAIN);
+    if told.len() < REFUSED && !told.contains_key(&from) {
+        told.insert(from, std::time::Instant::now());
+        drop(told);
+        (ctx.on)(Event::Refused(from));
+    }
+    false
+}
+
 async fn connection(s: tokio::net::TcpStream, peer: SocketAddr, ctx: Arc<Ctx>) {
     // (by both ends of the connection: what a request says of itself is up to who sends it)
     let here = peer.ip().to_canonical().is_loopback() && s.local_addr().is_ok_and(|a| a.ip().is_loopback());
     let from = one_of(peer.ip());
+    let own = here || s.local_addr().is_ok_and(|a| a.ip().to_canonical() == peer.ip().to_canonical());
+    if !welcome(&ctx, own, from) {
+        return;
+    }
     let _place = if here {
         None
     } else {
-        let Some(place) = Place::take(&ctx, from) else { return };
+        let Some(place) = Place::take(&ctx, from, own) else { return };
         Some(place)
     };
     let _ = s.set_nodelay(true);
@@ -501,10 +543,16 @@ async fn quic_accept(q: quinn::Endpoint, ctx: Arc<Ctx>) {
 async fn connection3(new: quinn::Incoming, ctx: Arc<Ctx>) {
     let ip = new.remote_address().ip();
     let from = one_of(ip);
-    let _place = if ip.to_canonical().is_loopback() {
+    let here = ip.to_canonical().is_loopback();
+    let own = here || new.local_ip().is_some_and(|a| a.to_canonical() == ip.to_canonical());
+    if ctx.cards_only && !own {
+        // (its address may be made up: not worth a line in the log)
+        return new.ignore();
+    }
+    let _place = if here {
         None
     } else {
-        let Some(place) = Place::take(&ctx, from) else { return new.refuse() };
+        let Some(place) = Place::take(&ctx, from, own) else { return new.refuse() };
         Some(place)
     };
     let Ok(Ok(conn)) = tokio::time::timeout(HANDSHAKE, async { new.await }).await else { return };
@@ -894,7 +942,7 @@ mod tests {
     fn server() -> (Server, Seen) {
         let seen = Seen::default();
         let to = seen.clone();
-        let s = Server::start(0, SECRET, &site(), None, Arc::new(move |e| to.lock().unwrap().push(e))).unwrap();
+        let s = Server::start(0, SECRET, &site(), None, false, Arc::new(move |e| to.lock().unwrap().push(e))).unwrap();
         (s, seen)
     }
 
@@ -1141,7 +1189,7 @@ mod tests {
         let names = ["pc.example".to_string(), "*.home.example".into()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
         let pem = Pem { cert, key };
-        (Server::start(0, SECRET, &site(), Some(&pem), Arc::new(|_| {})).unwrap(), pem)
+        (Server::start(0, SECRET, &site(), Some(&pem), false, Arc::new(|_| {})).unwrap(), pem)
     }
 
     #[test]
@@ -1213,7 +1261,7 @@ mod tests {
         let mut own = rcgen::CertificateParams::new(vec!["pc.example".into()]).unwrap();
         own.distinguished_name.push(rcgen::DnType::CommonName, "pc.example");
         let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem() };
-        let s = Server::start(0, SECRET, &site(), Some(&pem), Arc::new(|_| {})).unwrap();
+        let s = Server::start(0, SECRET, &site(), Some(&pem), false, Arc::new(|_| {})).unwrap();
         assert!(s.h3_on(), "{:?}", s.h3_error);
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
         let offer = |host: &str| ask_tls(own, s.port, host, &path, "").unwrap().to_lowercase();
@@ -1300,9 +1348,31 @@ mod tests {
     fn a_taken_ipv6_port_leaves_ipv4() {
         let Ok(held) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
         let port = held.local_addr().unwrap().port();
-        let Ok(s) = Server::start(port, SECRET, &site(), None, Arc::new(|_| {})) else { return };
+        let Ok(s) = Server::start(port, SECRET, &site(), None, false, Arc::new(|_| {})) else { return };
         assert!(s.v6_error.is_some());
         assert!(ask(port, &format!("/{SECRET}/"), &format!("127.0.0.1:{port}"), "").starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn only_through_a_card_when_asked_to() {
+        let Ok(lan) = crate::wg::local_lan_ip().parse::<IpAddr>() else { return };
+        let names = ["pc.example".to_string()];
+        let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
+        let (pem, told) = (Pem { cert, key }, Arc::new(Mutex::new(vec![])));
+        let to = told.clone();
+        let on: On = Arc::new(move |e| {
+            if let Event::Refused(from) = e {
+                to.lock().unwrap().push(from);
+            }
+        });
+        let s = Server::start(0, SECRET, &site(), Some(&pem), true, on).unwrap();
+        // (as a card's engine comes)
+        let page = ask_tls(lan, s.port, "pc.example", &format!("/{SECRET}/"), "").unwrap();
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        let phone = [10, 0, 0, 1].into();
+        assert!(welcome(&s.ctx, true, lan) && !welcome(&s.ctx, false, phone) && !welcome(&s.ctx, false, phone));
+        assert_eq!(*told.lock().unwrap(), [phone]);
+        assert!(welcome(&secure().0.ctx, false, phone));
     }
 
     #[test]
@@ -1337,11 +1407,11 @@ mod tests {
     fn one_device_cannot_take_every_place() {
         let (s, _) = secure();
         let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
-        let mut held: Vec<Place> = (0..OF_ONE).map(|_| Place::take(&s.ctx, ip(1)).unwrap()).collect();
-        assert!(Place::take(&s.ctx, ip(1)).is_none());
-        held.push(Place::take(&s.ctx, ip(2)).unwrap());
+        let mut held: Vec<Place> = (0..OF_ONE).map(|_| Place::take(&s.ctx, ip(1), false).unwrap()).collect();
+        assert!(Place::take(&s.ctx, ip(1), false).is_none());
+        held.push(Place::take(&s.ctx, ip(2), false).unwrap());
         held.remove(0);
-        assert!(Place::take(&s.ctx, ip(1)).is_some());
+        assert!(Place::take(&s.ctx, ip(1), false).is_some());
         held.clear();
         assert!(s.ctx.others.lock().unwrap().is_empty());
         assert_eq!(one_of("2001:db8::1:2:3:4".parse().unwrap()), "2001:db8::".parse::<IpAddr>().unwrap());

@@ -737,11 +737,20 @@ pub fn conn_of_line(message: &str) -> Option<(String, Option<String>)> {
 
 impl Controller {
     fn app_log(&mut self, level: Level, message: &str) {
+        self.log_about("", level, message);
+    }
+
+    /// The same of the web app and the web dashboard.
+    fn web_note(&mut self, level: Level, message: &str) {
+        self.log_about(log::WEB, level, message);
+    }
+
+    fn log_about(&mut self, about: &str, level: Level, message: &str) {
         let e = Entry {
             time: log::now_text(),
             level,
             message: log::clean(message),
-            proxy_id: String::new(),
+            proxy_id: about.into(),
             proxy_name: String::new(),
             keys: log::keys_of(level, message),
         };
@@ -779,7 +788,9 @@ impl Controller {
         }
         self.logs.push_back(e);
         while self.logs.len() > LOG_KEEP {
-            self.logs.pop_front();
+            let web = self.logs.iter().take_while(|e| e.proxy_id == log::WEB).count();
+            // (the web's lines are few and stay longer: a busy card would push them out)
+            self.logs.remove(if web > log::WEB_KEEP { 0 } else { web });
         }
     }
 
@@ -1903,6 +1914,7 @@ impl Controller {
             "web_ui_port_auto",
             "web_app_port_own",
             "web_app_remote",
+            "web_app_cards_only",
         ] {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
@@ -4693,7 +4705,8 @@ impl Controller {
     fn window_hello(&self, logs: bool) -> Value {
         let cards: Vec<Value> = self.proxies.iter().map(|p| self.card_json(p)).collect();
         let skip = self.logs.len().saturating_sub(LOG_SEND);
-        let logs: Vec<Value> = if logs { self.logs.iter().skip(skip).map(entry_json).collect() } else { vec![] };
+        let sent = self.logs.iter().enumerate().filter(|(i, e)| *i >= skip || e.proxy_id == log::WEB);
+        let logs: Vec<Value> = if logs { sent.map(|(_, e)| entry_json(e)).collect() } else { vec![] };
         let canvas = self.canvas_json();
         json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"], "cards": cards, "logs": logs, "stats": self.stats_json(), "canvas": canvas, "undo": !self.undo.is_empty(), "redo": !self.redo.is_empty(),
             "add_menu": self.add_menu_json(), "welcome": self.welcome_due(), "profiles": self.profiles_json(),
@@ -6162,6 +6175,7 @@ impl Controller {
             self.app_log(Level::Setting, &tr("Network: {net}").replace("{net}", &now.label()));
         }
         self.net_last = Some(now);
+        self.web_app_ways();
         self.routines.network_changed();
         self.routines_look();
         // (the Routines page shows the network)

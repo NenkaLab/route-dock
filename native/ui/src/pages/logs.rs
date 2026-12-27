@@ -10,7 +10,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, SharedString, Styled, Subscription,
     Window, anchored, deferred, div, list as rows, point, prelude::*, px, uniform_list,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, log::WEB};
 use serde_json::{Value, json};
 
 use super::{log_lines::Lines, settings::Tell};
@@ -206,12 +206,14 @@ impl LogsPage {
     }
 
     fn filters(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let web = (WEB.to_string(), tr("Web app and dashboard"));
+        let sources: Vec<(String, String)> = [web].into_iter().chain(self.logs.cards.iter().cloned()).collect();
         let mut cards = vec![tr("All (app + all cards)")];
-        cards.extend(self.logs.cards.iter().map(|c| c.1.clone()));
-        let at = self.logs.cards.iter().position(|c| Some(&c.0) == self.logs.card.as_ref()).map_or(0, |i| i + 1);
+        cards.extend(sources.iter().map(|c| c.1.clone()));
+        let at = sources.iter().position(|c| Some(&c.0) == self.logs.card.as_ref()).map_or(0, |i| i + 1);
         let card =
-            Dropdown::new("log-card", tr("Source"), &cards, at).on_pick(cx.listener(|this, i: &usize, _, cx| {
-                let card = i.checked_sub(1).and_then(|i| this.logs.cards.get(i)).map(|c| c.0.clone());
+            Dropdown::new("log-card", tr("Source"), &cards, at).on_pick(cx.listener(move |this, i: &usize, _, cx| {
+                let card = i.checked_sub(1).and_then(|i| sources.get(i)).map(|c| c.0.clone());
                 this.refilter(cx, |l| l.show_card(card));
             }));
         let kinds = KINDS.map(|k| tr(k.0));

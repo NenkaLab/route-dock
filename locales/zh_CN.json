@@ -2666,5 +2666,11 @@
  "Browser": "浏览器",
  "This PC": "此电脑",
  "Lock the web app too": "同时锁定网页应用",
- "Lock now, here or in the title bar, signs out every browser as well": "在此处或标题栏中立即锁定时，也会退出所有浏览器的登录"
+ "Lock now, here or in the title bar, signs out every browser as well": "在此处或标题栏中立即锁定时，也会退出所有浏览器的登录",
+ "Web app: {address} was refused, as it did not come through a card": "Web 应用：{address} 未经过卡片，已拒绝",
+ "Web app: a browser was signed out ({address})": "Web 应用：一个浏览器已退出登录（{address}）",
+ "Web app: a browser opened the settings ({address})": "Web 应用：一个浏览器打开了设置（{address}）",
+ "Web app and dashboard": "Web 应用和仪表板",
+ "Only through a card": "仅通过卡片",
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "设备必须先连接到此电脑上运行的代理或 VPN 卡片，再打开下面的地址。其他连接一律拒绝"
 }

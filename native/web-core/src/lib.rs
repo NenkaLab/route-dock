@@ -36,6 +36,9 @@ pub mod config {
 }
 
 pub mod log {
+    pub const WEB: &str = "web";
+    pub const WEB_KEEP: usize = 500;
+
     /// the PC tells the time itself wherever it matters
     pub fn local_minute(_: i64) -> String {
         String::new()

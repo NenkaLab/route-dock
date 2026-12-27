@@ -265,6 +265,8 @@ pub(super) struct WebApp {
     failed: String,
     /// another program had it: when to look again
     retry: Option<Instant>,
+    /// the cards were not all told how to treat it: again at the next tick
+    ways_failed: bool,
     /// the certificate other devices get, as it is and what it says
     pem: Option<Pem>,
     cert: Option<CertInfo>,
@@ -513,6 +515,7 @@ impl Controller {
         if self.web_app_state() == "off" || !self.lock.data_open {
             self.web_app_sign_out_all();
             self.webapp.server = None;
+            self.web_app_ways();
             return;
         }
         let port = self.web_app_port();
@@ -522,7 +525,7 @@ impl Controller {
         {
             self.glob.insert("web_ui".into(), json!(false));
             self.glob_saved();
-            self.app_log(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
+            self.web_note(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
         }
         // (also one turned off just now: it lets go of the port here, not after)
         if self.webui.as_ref().is_some_and(|s| s.port == port) {
@@ -534,7 +537,13 @@ impl Controller {
         }
         let secret = self.glob["web_app_secret"].as_str().unwrap_or("").to_string();
         let pem = self.web_app_cert();
-        let same = |s: &Server| s.port == port && s.secret() == secret && s.open_to_others() == pem.is_some();
+        let cards_only = self.glob["web_app_cards_only"] == json!(true);
+        let same = |s: &Server| {
+            s.port == port
+                && s.secret() == secret
+                && s.open_to_others() == pem.is_some()
+                && s.cards_only() == cards_only
+        };
         if !self.webapp.server.as_ref().is_some_and(same) {
             self.web_app_sign_out_all();
             self.webapp.server = None;
@@ -544,23 +553,27 @@ impl Controller {
                     Event::Open(n, peer) => Msg::Work(Box::new(move |c: &mut Controller| c.web_app_open(n, peer))),
                     Event::Text(n, v) => Msg::Command(n, v),
                     Event::Closed(n) => Msg::ClientGone(n),
+                    Event::Refused(from) => Msg::Work(Box::new(move |c: &mut Controller| {
+                        let msg = tr("Web app: {address} was refused, as it did not come through a card");
+                        c.web_note(Level::Blocked, &msg.replace("{address}", &from.to_string()));
+                    })),
                 });
             });
-            match Server::start(port, &secret, &web_folder(), pem.as_ref(), on) {
+            match Server::start(port, &secret, &web_folder(), pem.as_ref(), cards_only, on) {
                 Ok(s) => {
                     s.set_robots(self.config_path.with_file_name("robots.txt"));
                     if let Some(e) = &s.v6_error {
                         let why = routedock_core::probe::describe_error(e);
-                        self.app_log(Level::Warn, &format!("{}: {why}", tr("Web app: IPv6 is off")));
+                        self.web_note(Level::Warn, &format!("{}: {why}", tr("Web app: IPv6 is off")));
                     }
                     if let Some(e) = &s.h3_error {
-                        self.app_log(Level::Warn, &format!("{}: {e}", tr("Web app: HTTP/3 is off")));
+                        self.web_note(Level::Warn, &format!("{}: {e}", tr("Web app: HTTP/3 is off")));
                     }
                     self.webapp.server = Some(s);
                     let far = Some(self.web_app_url_far()).filter(|u| !u.is_empty());
                     let url = far.unwrap_or_else(|| self.web_app_url());
                     let url = self.address_for_log(&url, "web_app_secret");
-                    self.app_log(Level::Setting, &tr("Web app: {url}").replace("{url}", &url));
+                    self.web_note(Level::Setting, &tr("Web app: {url}").replace("{url}", &url));
                 }
                 Err(e) => {
                     if routedock_core::webapp::port_taken(port, pem.is_some()) {
@@ -569,17 +582,37 @@ impl Controller {
                     let why = routedock_core::probe::describe_error(&e);
                     self.webapp.failed = format!("{}: {why}", tr("The web app could not start"));
                     let msg = self.webapp.failed.clone();
-                    self.app_log(Level::Warn, &msg);
+                    self.web_note(Level::Warn, &msg);
                 }
             }
         } else if let (Some(s), Some(p)) = (&self.webapp.server, pem.as_ref().filter(|_| pem != self.webapp.pem)) {
             match s.set_cert(p) {
-                Ok(()) => self.app_log(Level::Setting, &tr("Web app: a new certificate is in use")),
-                Err(e) => self.app_log(Level::Warn, &format!("{}: {e}", tr("Web app"))),
+                Ok(()) => self.web_note(Level::Setting, &tr("Web app: a new certificate is in use")),
+                Err(e) => self.web_note(Level::Warn, &format!("{}: {e}", tr("Web app"))),
             }
         }
         self.webapp.pem = pem;
+        self.web_app_ways();
         self.web_app_look();
+    }
+
+    /// Tells the cards what to do with a client that asks for the web app. Called when it, or the network, changes.
+    pub(super) fn web_app_ways(&mut self) {
+        let port = self.webapp.server.as_ref().map_or(0, |s| s.port);
+        let far = self.webapp.server.as_ref().is_some_and(|s| s.open_to_others() && s.cards_only());
+        let (mut addresses, mut names) = (vec![], vec![]);
+        if far {
+            let own = routedock_core::netinfo::interfaces().into_iter().map(|i| i.ip);
+            addresses = own
+                .chain([routedock_core::wg::local_lan_ip()])
+                .filter_map(|ip| ip.parse::<IpAddr>().ok().filter(|a| !a.is_loopback()))
+                .collect();
+            addresses.sort();
+            addresses.dedup();
+            let named = self.webapp.cert.iter().flat_map(|c| &c.names);
+            names = named.filter(|n| *n != "localhost" && n.parse::<IpAddr>().is_err()).cloned().collect();
+        }
+        self.webapp.ways_failed = routedock_core::singbox::guard::set_web_app(port, &addresses, &names).is_err();
     }
 
     /// Whether HTTP/3 is up for other devices (None: they are not taken).
@@ -612,7 +645,7 @@ impl Controller {
                 self.webapp.shut = format!("{}: {e}", tr("Other devices cannot connect"));
                 if self.webapp.shut != before {
                     let msg = format!("{}: {}", tr("Web app"), self.webapp.shut);
-                    self.app_log(Level::Warn, &msg);
+                    self.web_note(Level::Warn, &msg);
                 }
                 None
             }
@@ -652,14 +685,14 @@ impl Controller {
             if lacks.is_some() {
                 self.glob.insert("web_app".into(), json!("stopped"));
                 self.glob_saved();
-                self.app_log(Level::Warn, &tr("The web app stopped: the app lock was turned off or has no password"));
+                self.web_note(Level::Warn, &tr("The web app stopped: the app lock was turned off or has no password"));
             } else if let Ok(vault) = Vault::load(&self.lock_dir()) {
                 let mark = lock_mark(&vault);
                 if mark != self.webapp.lock_was {
                     self.webapp.lock_was = mark;
                     if !self.webapp.sessions.is_empty() {
                         self.web_app_sign_out_all();
-                        self.app_log(Level::Info, &tr("Web app: everyone was signed out, as the app lock changed"));
+                        self.web_note(Level::Info, &tr("Web app: everyone was signed out, as the app lock changed"));
                     }
                 }
             }
@@ -696,6 +729,9 @@ impl Controller {
         // (a change of the lock is told by itself)
         if self.web_app_state() == "off" && self.webapp.server.is_none() {
             return;
+        }
+        if self.webapp.ways_failed {
+            self.webapp.ways_failed = routedock_core::singbox::guard::write_web_app().is_err();
         }
         self.web_app_look();
         if self.webapp.retry.is_some_and(|t| t <= Instant::now()) {
@@ -865,7 +901,10 @@ impl Controller {
     }
 
     fn web_app_sign_out(&mut self, key: &str) {
-        self.webapp.sessions.remove(key);
+        if let Some(s) = self.webapp.sessions.remove(key) {
+            let msg = tr("Web app: a browser was signed out ({address})").replace("{address}", &s.who());
+            self.web_note(Level::Info, &msg);
+        }
         let of = |c: &Client| matches!(&c.line, Line::Web(w) if w.session.as_deref() == Some(key));
         let all: Vec<u64> = self.clients.iter().filter(|(_, c)| of(c)).map(|(n, _)| *n).collect();
         for n in all {
@@ -1108,7 +1147,7 @@ impl Controller {
         let Some(from) = self.web(n).map(|w| w.peer.from) else { return };
         failed(&mut self.webapp.fails, from, Instant::now());
         let msg = tr("Web app: a wrong password or code ({address})").replace("{address}", &from.to_string());
-        self.app_log(Level::Warn, &msg);
+        self.web_note(Level::Warn, &msg);
         self.web_error(n, "wrong");
     }
 
@@ -1210,9 +1249,10 @@ impl Controller {
             let key = hash(&token);
             let (id, at) = (routedock_core::util::random_hex(4), lock::now());
             let session = Session { id, from, name, at, since: now, used: now, grace, admin: None };
+            let who = session.who();
             self.webapp.sessions.insert(key.clone(), session);
-            let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &from.to_string());
-            self.app_log(Level::Info, &msg);
+            let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &who);
+            self.web_note(Level::Info, &msg);
             self.web_tell(n, json!({"ev": "web_session", "session": token}));
             return self.web_app_enter(n, key);
         }
@@ -1231,6 +1271,8 @@ impl Controller {
             && let Some(s) = self.web_session(n)
         {
             s.admin = Some(now);
+            let msg = tr("Web app: a browser opened the settings ({address})").replace("{address}", &s.who());
+            self.web_note(Level::Info, &msg);
         }
         self.web_tell(n, json!({"ev": "lock", "lock": self.web_lock(n, false)}));
         for v in &waited {
@@ -1256,11 +1298,11 @@ impl Controller {
                 }
                 self.glob_saved();
                 let on = self.web_app_state() == "on";
-                self.app_log(Level::Setting, &tr(if on { "Web app turned on" } else { "Web app turned off" }));
+                self.web_note(Level::Setting, &tr(if on { "Web app turned on" } else { "Web app turned off" }));
             }
             "web_app_rotate" => {
                 self.glob.insert("web_app_secret".into(), json!(""));
-                self.app_log(Level::Setting, &tr("Web app: a new address was made; the old one no longer works"));
+                self.web_note(Level::Setting, &tr("Web app: a new address was made; the old one no longer works"));
             }
             "web_app_sign_out" => match v["id"].as_str() {
                 Some(id) => {
@@ -1327,7 +1369,8 @@ impl Controller {
         let v = json!({
             "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
             "web_app_url": url, "web_app_url_far": far, "web_app_dashboard": busy,
-            "web_app_remote": self.glob["web_app_remote"], "web_app_shut": self.webapp.shut,
+            "web_app_remote": self.glob["web_app_remote"], "web_app_cards_only": self.glob["web_app_cards_only"],
+            "web_app_shut": self.webapp.shut,
             "web_app_browsers": self.web_app_browsers(),
             "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
         });
@@ -1356,6 +1399,13 @@ fn far_host(names: &[String], lan: &str) -> String {
         return lan.to_string();
     }
     names.iter().find(|n| !n.starts_with("*.") && !near(n)).cloned().unwrap_or_else(|| lan.to_string())
+}
+
+impl Session {
+    /// for the log
+    fn who(&self) -> String {
+        if self.name.is_empty() { self.from.to_string() } else { format!("{}, {}", self.from, self.name) }
+    }
 }
 
 fn web_app_needs(what: &str) -> String {

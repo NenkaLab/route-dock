@@ -550,6 +550,9 @@ fn the_pc_sees_who_is_signed_in_and_signs_one_out() {
     let two = all(&app.pc_expect(|v| all(v).len() == 2));
     assert_eq!((&two[0]["here"], &two[0]["name"]), (&json!(true), &json!("Firefox · Linux")));
     app.confirmed(json!({"cmd": "web_app_sign_out", "id": two[0]["id"]}), &USER);
+    let line = |v: &Value| v["entries"][0]["message"].as_str().unwrap_or("").to_string();
+    let out = app.pc_expect(|v| v["ev"] == "log" && line(v).contains("signed out"));
+    assert!(out["entries"][0]["id"] == "web" && line(&out).contains("127.0.0.1, Firefox · Linux"), "{out}");
     assert_eq!(all(&app.pc_expect(|v| all(v).len() == 1))[0]["id"], two[1]["id"]);
     a.expect(|v| v["ev"] == "web_session" && v["session"] == "");
     b.send(json!({"cmd": "connections"}));
@@ -791,6 +794,12 @@ fn other_devices_need_https_and_its_certificate() {
     let said = far(app.port).unwrap();
     assert!(said.starts_with("HTTP/1.1 403") && said.contains("https://"), "{said}");
     assert!(get(&text(&told, "web_app_url")).contains("200 OK"));
+
+    // only through a card: this PC, where the cards' engines are, still gets an answer
+    save(&mut app, json!({"web_app_cards_only": true}), &|v| {
+        v["web_app_cards_only"] == true && v["web_app_url_far"] != ""
+    });
+    assert!(far(app.port).unwrap().starts_with("HTTP/1.1 403"));
 
     // one that cannot be read: shut, not another in its place
     let gone = app.home.join("gone.pem").display().to_string();

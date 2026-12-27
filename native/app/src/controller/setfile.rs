@@ -10,7 +10,7 @@ use std::io::Read;
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
 /// somebody else could name any), who is signed in to this PC's dashboard, and whether this PC can be reached by the web
 /// app.
-const KEPT: [&str; 8] = [
+const KEPT: [&str; 9] = [
     "singbox_path",
     "hysteria_path",
     "web_ui_sessions",
@@ -19,6 +19,7 @@ const KEPT: [&str; 8] = [
     "web_app_port",
     "web_app_port_own",
     "web_app_remote",
+    "web_app_cards_only",
 ];
 
 /// how many names a line of the preview lists

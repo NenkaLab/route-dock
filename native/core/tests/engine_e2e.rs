@@ -1067,6 +1067,7 @@ fn tun_card_dns_answers_pass_sing_box_check() {
     let dir = temp_dir("blockdns");
     let _ = env(&dir);
     guard::write_bans(true);
+    guard::write_web_app().unwrap();
     for (method, default) in
         [("nxdomain", "direct"), ("null_ip", "direct"), ("null_ip", "block"), ("nxdomain", "block")]
     {
@@ -1087,6 +1088,7 @@ fn tun_card_dns_answers_pass_sing_box_check() {
         let cfg = Value::Object(config::resolve(&p, &config::validate_global(&json!({}))));
         let bans = guard::bans_path().to_string_lossy().to_string();
         let env = singbox::compile::BuildEnv {
+            web_app: true,
             bans_path: &bans,
             api_port: 1,
             api_secret: "s",
@@ -1258,6 +1260,7 @@ fn dns_block_configs_pass_sing_box_check() {
     let dir = temp_dir("dnscheck");
     let _ = env(&dir);
     guard::write_bans(true);
+    guard::write_web_app().unwrap();
     for (k, (inbound, race, strategy)) in [
         (json!({"type": "tun", "tun_fakeip": true}), true, "ipv4_only"),
         (json!({"type": "tun"}), false, ""),
@@ -1304,6 +1307,7 @@ fn dns_block_configs_pass_sing_box_check() {
         let cfg = Value::Object(config::resolve(&p, &config::validate_global(&json!({}))));
         let bans = guard::bans_path().to_string_lossy().to_string();
         let env = singbox::compile::BuildEnv {
+            web_app: true,
             bans_path: &bans,
             api_port: 1,
             api_secret: "s",
@@ -1874,8 +1878,10 @@ fn switch_configs_pass_sing_box_check() {
     let dir = temp_dir("switchcheck");
     let _ = env(&dir);
     guard::write_bans(true);
+    guard::write_web_app().unwrap();
     let bans = guard::bans_path().to_string_lossy().to_string();
     let env = singbox::compile::BuildEnv {
+        web_app: true,
         bans_path: &bans,
         api_port: 1,
         api_secret: "s",
@@ -2084,9 +2090,13 @@ impl Device {
 
     /// whether `ip` echoes through the tunnel, asked until it does or `secs` are over
     fn reaches(&self, ip: &str, secs: u64) -> bool {
+        self.reaches_port(ip, 80, secs)
+    }
+
+    fn reaches_port(&self, ip: &str, port: u16, secs: u64) -> bool {
         let to = match ip.parse().unwrap() {
-            std::net::IpAddr::V4(a) => [&[5, 1, 0, 1][..], &a.octets(), &[0, 80]].concat(),
-            std::net::IpAddr::V6(a) => [&[5, 1, 0, 4][..], &a.octets(), &[0, 80]].concat(),
+            std::net::IpAddr::V4(a) => [&[5, 1, 0, 1][..], &a.octets(), &port.to_be_bytes()].concat(),
+            std::net::IpAddr::V6(a) => [&[5, 1, 0, 4][..], &a.octets(), &port.to_be_bytes()].concat(),
         };
         let once = || -> std::io::Result<bool> {
             let mut s = TcpStream::connect(("127.0.0.1", self.1))?;
@@ -2160,6 +2170,98 @@ fn openvpn_server_card_takes_its_devices_and_follows_rules() {
         engine.stop();
         assert!(died.lock().unwrap().is_empty());
     }
+}
+
+/// The web app "only through a card": a proxy's and a VPN's clients get to it from this PC's own address, whatever
+/// the card's exit and "no private addresses" say; and never to the side of it that is for this PC alone.
+#[test]
+fn a_card_brings_its_clients_to_the_web_app() {
+    use routedock_core::ovpn;
+    let _serial = serial();
+    if exe().is_none() {
+        eprintln!("sing-box not found: skipped");
+        return;
+    }
+    let lan = routedock_core::wg::local_lan_ip();
+    if lan.starts_with("127.") {
+        return eprintln!("no network: skipped");
+    }
+    let web = TcpListener::bind("0.0.0.0:0").unwrap();
+    let (at, from) = (web.local_addr().unwrap().port(), Arc::new(Mutex::new(vec![])));
+    let seen = from.clone();
+    std::thread::spawn(move || {
+        for mut s in web.incoming().flatten() {
+            seen.lock().unwrap().push(s.peer_addr().unwrap().ip().to_string());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = s.read(&mut buf) {
+                    let _ = s.write_all(&[b"echo: ", &buf[..n]].concat());
+                }
+            });
+        }
+    });
+    let dir = temp_dir("webdoor");
+    let mut ib = json!({"type": "openvpn", "host": "127.0.0.1", "port": free_port(), "ovpn_network": "tcp",
+        "ovpn_pki": ovpn::new_pki().unwrap()});
+    let phone = ovpn::new_device(&ib, "phone").unwrap();
+    ib["ovpn_peers"] = json!(json!([phone]).to_string());
+    let port = free_port();
+    let socks = json!({"type": "socks5", "host": "0.0.0.0", "port": port, "allow_no_auth": true});
+    // (the way out leads nowhere)
+    let exit = json!({"type": "socks5", "host": "127.0.0.1", "port": free_port()});
+    let card = |id: &str, ib: &Value| {
+        card_graph(json!({
+            "inbounds": [{"id": id, "name": id, "target": "out1", "inbound": ib, "overrides": {"block_private": true}}],
+            "outbounds": [{"id": "out1", "outbound": exit}],
+        }))
+    };
+    let (vpn, proxy) = (card("card1", &ib), card("card2", &socks));
+    let glob = config::validate_global(&json!({}));
+    let env = env(&dir);
+    guard::set_web_app(at, &[], &[]).unwrap();
+    let ((h1, log, _), (h2, _, _)) = (Log::hooks(), Log::hooks());
+    let mut a = Engine::start(&vpn, &glob, &env, h1).expect("vpn");
+    let mut b = Engine::start(&proxy, &glob, &env, h2).expect("proxy");
+    let device = Device::connect(&dir, "phone", &ovpn::client_conf(&vpn["inbound"], &phone, "127.0.0.1"));
+    let through = |to: &str| -> bool {
+        let once = || -> std::io::Result<bool> {
+            let mut s = TcpStream::connect((lan.as_str(), port))?;
+            s.set_read_timeout(Some(Duration::from_secs(3)))?;
+            s.write_all(&[5, 1, 0])?;
+            s.read_exact(&mut [0u8; 2])?;
+            let ip: std::net::Ipv4Addr = to.parse().unwrap();
+            s.write_all(&[&[5, 1, 0, 1][..], &ip.octets(), &at.to_be_bytes()].concat())?;
+            let mut rep = [0u8; 10];
+            s.read_exact(&mut rep)?;
+            Ok(rep[1] == 0 && echoes(&mut s))
+        };
+        once().unwrap_or(false)
+    };
+    assert!(!through(&lan) && !device.reaches_port(&lan, at, 3), "the option is off");
+    // (the running cards take it, without a restart)
+    guard::set_web_app(at, &[lan.parse().unwrap()], &[]).unwrap();
+    assert!(device.reaches_port(&lan, at, 15), "{:?}", log.0.lock().unwrap());
+    assert!(through(&lan));
+    let seen = from.lock().unwrap().clone();
+    assert!(seen.len() >= 2 && seen.iter().all(|ip| *ip == lan), "{seen:?}");
+    assert!(!through("127.0.0.1") && !device.reaches_port("127.0.0.1", at, 0));
+    guard::set_web_app(0, &[], &[]).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!through(&lan));
+    drop(device);
+    a.stop();
+    b.stop();
+
+    // without "no private addresses" too, plain HTTP for this PC alone is not brought to another
+    guard::set_web_app(at, &[], &[]).unwrap();
+    let mut open = card("card2", &socks);
+    open["overrides"]["block_private"] = json!(false);
+    open["outbound"] = json!({"type": "direct"});
+    let (h, _, _) = Log::hooks();
+    let mut c = Engine::start(&open, &glob, &env, h).expect("open");
+    assert!(through(&lan) && !through("127.0.0.1"));
+    c.stop();
+    guard::set_web_app(0, &[], &[]).unwrap();
 }
 
 /// A WireGuard server card answers its devices' lookups itself, whichever server they ask (its own address in new
