@@ -1994,6 +1994,7 @@
  "Certificate": "Certificat",
  "Dashboard HTTPS: a self-signed certificate is used for now": "HTTPS du tableau de bord : un certificat auto-signé est utilisé pour l'instant",
  "Web dashboard: a new certificate is in use": "Tableau de bord web : un nouveau certificat est utilisé",
+ "Web app: HTTP/3 is off": "Application web : HTTP/3 désactivé",
  "Web dashboard: HTTP/3 is off": "Tableau de bord web : HTTP/3 désactivé",
  "Web dashboard: a new address was made; the old one no longer works": "Tableau de bord web : une nouvelle adresse a été créée ; l'ancienne ne fonctionne plus",
  "Subscription for other devices: a new address was made; the old one no longer works": "Abonnement pour d'autres appareils : une nouvelle adresse a été créée ; l'ancienne ne fonctionne plus",

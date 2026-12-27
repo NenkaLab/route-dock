@@ -30,6 +30,13 @@ const OTHERS: usize = 256;
 const OF_ONE: usize = 32;
 /// for the first byte, and for a TLS handshake
 const HANDSHAKE: Duration = Duration::from_secs(10);
+/// an HTTP/2 or HTTP/3 connection without a request is closed after this long (the browser makes another), and one
+/// answer may take so long
+const IDLE: Duration = Duration::from_secs(60);
+const ANSWER: Duration = Duration::from_secs(600);
+/// requests at once on one connection, and the length of a request's headers
+const STREAMS: u32 = 64;
+const HEADERS: u32 = 32 * 1024;
 /// a message from a browser that has signed in, and from one that has not
 const MESSAGE_MAX: usize = 1024 * 1024;
 const STRANGER_MAX: usize = 16 * 1024;
@@ -168,7 +175,7 @@ struct Tls {
 impl Tls {
     fn new(pem: &Pem) -> Result<Tls, String> {
         let info = dashcert::info_pem(&pem.cert)?;
-        let config = dashcert::server_config(pem, &[b"http/1.1"], false)?;
+        let config = dashcert::server_config(pem, &[b"h2", b"http/1.1"], false)?;
         Ok(Tls { config, names: info.names, public: !info.self_signed })
     }
 }
@@ -183,6 +190,8 @@ enum Way {
 
 struct Ctx {
     port: u16,
+    /// HTTP/3 answers on the same port over UDP
+    h3: bool,
     /// (None: this PC only)
     tls: RwLock<Option<Tls>>,
     others: Mutex<HashMap<IpAddr, usize>>,
@@ -200,6 +209,9 @@ struct Ctx {
 pub struct Server {
     pub port: u16,
     ctx: Arc<Ctx>,
+    quic: Option<quinn::Endpoint>,
+    /// why there is no HTTP/3 beside HTTPS
+    pub h3_error: Option<String>,
     rt: Option<tokio::runtime::Runtime>,
 }
 
@@ -209,6 +221,7 @@ impl Server {
         let files = Files::read(dir)?;
         let tls = pem.map(Tls::new).transpose().map_err(std::io::Error::other)?;
         let ip = if tls.is_some() { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
+        let port = if port == 0 && tls.is_some() { crate::util::free_port_tcp_udp(ip.into())? } else { port };
         let listener = std::net::TcpListener::bind((ip, port))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -217,8 +230,17 @@ impl Server {
             .thread_name("web-app")
             .enable_all()
             .build()?;
+        let quic = pem.map(|p| {
+            let _in = rt.enter();
+            crate::webui::quic_beside(p, &listener)
+        });
+        let (quic, h3_error) = match quic.transpose() {
+            Ok(q) => (q, None),
+            Err(e) => (None, Some(e)),
+        };
         let ctx = Arc::new(Ctx {
             port,
+            h3: quic.is_some(),
             tls: RwLock::new(tls),
             others: Mutex::default(),
             secret: secret.into(),
@@ -229,6 +251,9 @@ impl Server {
             next: AtomicU64::new(FIRST),
             open: AtomicUsize::new(0),
         });
+        if let Some(q) = &quic {
+            rt.spawn(quic_accept(q.clone(), ctx.clone()));
+        }
         let c = ctx.clone();
         rt.spawn(async move {
             let Ok(listener) = tokio::net::TcpListener::from_std(listener) else { return };
@@ -241,7 +266,7 @@ impl Server {
                 }
             }
         });
-        Ok(Server { port, ctx, rt: Some(rt) })
+        Ok(Server { port, ctx, quic, h3_error, rt: Some(rt) })
     }
 
     pub fn secret(&self) -> &str {
@@ -262,9 +287,16 @@ impl Server {
         self.ctx.tls.read().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
+    pub fn h3_on(&self) -> bool {
+        self.ctx.h3
+    }
+
     /// Another certificate, for connections from now on. (Whether there is one at all is decided at the start.)
     pub fn set_cert(&self, pem: &Pem) -> Result<(), String> {
         let new = Tls::new(pem)?;
+        if let Some(q) = &self.quic {
+            q.set_server_config(Some(crate::webui::quic_config(pem)?));
+        }
         *self.ctx.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
         Ok(())
     }
@@ -282,6 +314,9 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
+        if let Some(q) = &self.quic {
+            q.close(0u32.into(), b"");
+        }
         if let Some(rt) = self.rt.take() {
             rt.shutdown_timeout(Duration::from_secs(1));
         }
@@ -345,7 +380,9 @@ async fn connection(s: tokio::net::TcpStream, peer: SocketAddr, ctx: Arc<Ctx>) {
         let Some(config) = config else { return };
         let accept = tokio_rustls::TlsAcceptor::from(config).accept(s);
         if let Ok(Ok(s)) = tokio::time::timeout(HANDSHAKE, accept).await {
-            serve(s, move |req| answer(req, Way::Tls, from, &ctx)).await;
+            let h2 = s.get_ref().1.alpn_protocol() == Some(b"h2");
+            let answer = move |req| answer(req, Way::Tls, from, &ctx);
+            if h2 { serve2(s, answer).await } else { serve(s, answer).await }
         }
     } else if here {
         serve(s, move |req| answer(req, Way::Here, from, &ctx)).await;
@@ -374,6 +411,94 @@ where
         .serve_connection(hyper_util::rt::TokioIo::new(s), svc)
         .with_upgrades()
         .await;
+}
+
+async fn serve2<I>(s: I, answer: impl Fn(http::Request<hyper::body::Incoming>) -> Answer)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let last = Mutex::new(tokio::time::Instant::now());
+    let still = || last.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+    let svc = hyper::service::service_fn(|req| {
+        *last.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+        let r = answer(req);
+        async move { Ok::<_, std::convert::Infallible>(r) }
+    });
+    let conn = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+        .timer(hyper_util::rt::TokioTimer::new())
+        .max_concurrent_streams(STREAMS)
+        .max_header_list_size(HEADERS)
+        .keep_alive_interval(PING)
+        .keep_alive_timeout(HANDSHAKE)
+        .serve_connection(hyper_util::rt::TokioIo::new(s), svc);
+    let mut conn = std::pin::pin!(conn);
+    let mut look = tokio::time::interval(IDLE / 4);
+    loop {
+        tokio::select! {
+            _ = conn.as_mut() => return,
+            _ = look.tick() => {
+                if still() > ANSWER {
+                    return;
+                }
+                if still() > IDLE {
+                    // (what is on its way still gets there)
+                    conn.as_mut().graceful_shutdown();
+                }
+            }
+        }
+    }
+}
+
+async fn quic_accept(q: quinn::Endpoint, ctx: Arc<Ctx>) {
+    while let Some(new) = q.accept().await {
+        // (over UDP a sender's address may be made up: with half the places gone it has to show it gets our answers)
+        let taken: usize = ctx.others.lock().unwrap_or_else(|e| e.into_inner()).values().sum();
+        if taken >= OTHERS / 2 && !new.remote_address_validated() {
+            let _ = new.retry();
+            continue;
+        }
+        tokio::spawn(connection3(new, ctx.clone()));
+    }
+}
+
+async fn connection3(new: quinn::Incoming, ctx: Arc<Ctx>) {
+    let ip = new.remote_address().ip();
+    let from = one_of(ip);
+    let _place = if ip.to_canonical().is_loopback() {
+        None
+    } else {
+        let Some(place) = Place::take(&ctx, from) else { return new.refuse() };
+        Some(place)
+    };
+    let Ok(Ok(conn)) = tokio::time::timeout(HANDSHAKE, async { new.await }).await else { return };
+    let mut setup = h3::server::builder();
+    let h3 = setup.max_field_section_size(HEADERS.into()).build::<_, Bytes>(h3_quinn::Connection::new(conn));
+    let Ok(Ok(mut h3)) = tokio::time::timeout(HANDSHAKE, h3).await else { return };
+    let mut asked = tokio::task::JoinSet::new();
+    loop {
+        let req = match tokio::time::timeout(IDLE, h3.accept()).await {
+            Ok(Ok(Some(req))) => req,
+            Ok(_) => return,
+            Err(_) => {
+                while asked.try_join_next().is_some() {}
+                if asked.is_empty() {
+                    return;
+                }
+                continue;
+            }
+        };
+        while asked.try_join_next().is_some() {}
+        let ctx = ctx.clone();
+        asked.spawn(tokio::time::timeout(ANSWER, async move {
+            let Ok((req, mut to)) = req.resolve_request().await else { return };
+            let (head, body) = answer(req, Way::Tls, from, &ctx).into_parts();
+            if to.send_response(http::Response::from_parts(head, ())).await.is_ok() {
+                let body = http_body_util::BodyExt::collect(body).await.unwrap_or_default().to_bytes();
+                let _ = to.send_data(body).await;
+                let _ = to.finish().await;
+            }
+        }));
+    }
 }
 
 fn plain(status: u16, kind: &'static str, body: impl Into<Bytes>) -> Answer {
@@ -440,7 +565,16 @@ fn own_robots(ctx: &Ctx) -> Option<Vec<u8>> {
     Some(text)
 }
 
-fn answer(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn answer<B>(mut req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+    // (HTTP/2 and 3 name the host in the address; where both do, they must agree)
+    if req.version() >= http::Version::HTTP_2
+        && let Some(name) = req.uri().authority().and_then(|a| HeaderValue::from_str(a.as_str()).ok())
+    {
+        if req.headers().get_all(header::HOST).iter().any(|h| *h != name) {
+            return plain(400, "text/plain", "");
+        }
+        req.headers_mut().insert(header::HOST, name);
+    }
     // (under any name: a robot that is refused this file takes everything for allowed)
     if req.uri().path() == "/robots.txt" && req.method() == http::Method::GET {
         let text = own_robots(ctx).unwrap_or_else(|| ROBOTS.into());
@@ -454,7 +588,7 @@ fn answer(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx
     r
 }
 
-fn allowed(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn allowed<B>(req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
     let h = req.headers();
     if way == Way::Here {
         // (a proxy on this PC brings others in as if they were here)
@@ -475,11 +609,18 @@ fn allowed(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ct
     // (with a certificate browsers do not trust it would take away "continue anyway")
     if public {
         r.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
+        // (nor would it be used with one. The port is the one asked for: a router's may be another)
+        let port = host.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).unwrap_or(443);
+        if ctx.h3
+            && let Ok(at) = HeaderValue::from_str(&format!("h3=\":{port}\"; ma=86400"))
+        {
+            r.headers_mut().insert(header::ALT_SVC, at);
+        }
     }
     r
 }
 
-fn page(req: http::Request<hyper::body::Incoming>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn page<B>(req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
     let path = req.uri().path().strip_prefix('/').and_then(|p| p.split_once('/'));
     let Some((secret, name)) = path else { return plain(404, "text/plain", "") };
     if !same(secret, &ctx.secret) {
@@ -550,13 +691,10 @@ fn notice_page(title: &str, text: &str) -> Answer {
 }
 
 /// The WebSocket, for a page of this server only.
-fn upgrade(
-    mut req: http::Request<hyper::body::Incoming>,
-    way: Way,
-    host: &str,
-    from: IpAddr,
-    ctx: &Arc<Ctx>,
-) -> Answer {
+fn upgrade<B>(mut req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+    if req.version() != http::Version::HTTP_11 {
+        return plain(400, "text/plain", "");
+    }
     let h = req.headers();
     let has =
         |name, what: &str| one(h, name).is_some_and(|v| v.split(',').any(|w| w.trim().eq_ignore_ascii_case(what)));
@@ -1028,6 +1166,83 @@ mod tests {
         };
         assert_eq!((up("https://pc.example"), up("http://pc.example")), ("101".into(), "403".into()));
         assert_eq!(up("https://a.home.example"), "403");
+    }
+
+    #[test]
+    fn http3_first_then_http2_and_http1_for_the_socket() {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let ca = rcgen::CertificateParams::new(vec![]).unwrap();
+        let ca = rcgen::Issuer::new(ca, rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap());
+        let mut own = rcgen::CertificateParams::new(vec!["pc.example".into()]).unwrap();
+        own.distinguished_name.push(rcgen::DnType::CommonName, "pc.example");
+        let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem() };
+        let s = Server::start(0, SECRET, &site(), Some(&pem), Arc::new(|_| {})).unwrap();
+        assert!(s.h3_on(), "{:?}", s.h3_error);
+        let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
+        let offer = |host: &str| ask_tls(own, s.port, host, &path, "").unwrap().to_lowercase();
+        assert!(offer("pc.example").contains("alt-svc: h3=\":443\""));
+        assert!(offer("pc.example:8443").contains("alt-svc: h3=\":8443\""));
+        let (no, _) = secure();
+        assert!(no.h3_on() && !ask_tls(own, no.port, "pc.example", &path, "").unwrap().contains("alt-svc"));
+
+        let picked = |alpn: &[&[u8]], old: bool| {
+            let config = crate::webui::tests::client(alpn, old);
+            let mut c = rustls::ClientConnection::new(config, "localhost".try_into().unwrap()).unwrap();
+            let mut tcp = TcpStream::connect((own, s.port)).unwrap();
+            while c.is_handshaking() {
+                c.complete_io(&mut tcp).unwrap();
+            }
+            (c.protocol_version().unwrap(), c.alpn_protocol().unwrap().to_vec())
+        };
+        use rustls::ProtocolVersion::{TLSv1_2, TLSv1_3};
+        assert_eq!(picked(&[b"h2", b"http/1.1"], false), (TLSv1_3, b"h2".to_vec()));
+        assert_eq!(picked(&[b"h2", b"http/1.1"], true), (TLSv1_2, b"h2".to_vec()));
+        // (as a browser asks for a WebSocket)
+        assert_eq!(picked(&[b"http/1.1"], false), (TLSv1_3, b"http/1.1".to_vec()));
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let tls = crate::webui::tests::client(&[b"h3"], false);
+            let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+            let mut end = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+            end.set_default_client_config(quinn::ClientConfig::new(Arc::new(tls)));
+            let conn = end.connect((own, s.port).into(), "localhost").unwrap().await.unwrap();
+            let (mut driver, mut send) = h3::client::new(h3_quinn::Connection::new(conn)).await.unwrap();
+            tokio::spawn(async move { std::future::poll_fn(|cx| driver.poll_close(cx)).await });
+            for (host, name, status, text) in [
+                ("pc.example", "app.1.wasm", 200, "w"),
+                ("pc.example", "ws", 400, ""),
+                ("evil.example", "", 403, "This name is not in the certificate."),
+            ] {
+                let req = http::Request::get(format!("https://{host}{path}{name}")).header("accept-encoding", "br");
+                let mut got = send.send_request(req.body(()).unwrap()).await.unwrap();
+                got.finish().await.unwrap();
+                assert_eq!(got.recv_response().await.unwrap().status(), status, "{host} {name}");
+                let mut body = vec![];
+                while let Some(mut part) = got.recv_data().await.unwrap() {
+                    let n = bytes::Buf::remaining(&part);
+                    body.extend(bytes::Buf::copy_to_bytes(&mut part, n));
+                }
+                assert_eq!(String::from_utf8(body).unwrap(), text);
+            }
+        });
+    }
+
+    #[test]
+    fn a_host_named_twice_has_to_be_the_same() {
+        let (s, _) = secure();
+        let status = |host: Option<&str>, version| {
+            let mut req = http::Request::get(format!("https://pc.example/{SECRET}/")).version(version);
+            if let Some(h) = host {
+                req = req.header("host", h);
+            }
+            answer(req.body(()).unwrap(), Way::Tls, [10, 0, 0, 1].into(), &s.ctx).status().as_u16()
+        };
+        for version in [http::Version::HTTP_2, http::Version::HTTP_3] {
+            assert_eq!(status(None, version), 200);
+            assert_eq!(status(Some("pc.example"), version), 200);
+            assert_eq!(status(Some("a.home.example"), version), 400);
+        }
     }
 
     #[test]

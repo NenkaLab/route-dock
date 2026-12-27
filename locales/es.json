@@ -2027,6 +2027,7 @@
  "Certificate": "Certificado",
  "Dashboard HTTPS: a self-signed certificate is used for now": "HTTPS del panel: por ahora se usa un certificado autofirmado",
  "Web dashboard: a new certificate is in use": "Panel web: se usa un certificado nuevo",
+ "Web app: HTTP/3 is off": "Aplicación web: HTTP/3 desactivado",
  "Web dashboard: HTTP/3 is off": "Panel web: HTTP/3 desactivado",
  "Web dashboard: a new address was made; the old one no longer works": "Panel web: se creó una dirección nueva; la anterior ya no funciona",
  "Subscription for other devices: a new address was made; the old one no longer works": "Suscripción para otros dispositivos: se creó una dirección nueva; la anterior ya no funciona",

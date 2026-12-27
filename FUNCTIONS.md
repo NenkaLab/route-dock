@@ -983,7 +983,7 @@ PC 전체 네트워크를 잡고 있는 VPN·TUN·다른 앱을, 그 앱의 스�
   `close-connections <카드 id> <연결 id,…>`(열려 있는 id만). IPC 테스트 `web_dashboard_lists_and_closes_connections`.
   단위 테스트 `statistics_and_licences`. IPC 테스트 `web_dashboard_controls_cards`, `web_dashboard_https_sign_in_and_new_address`.
 - **웹 앱**: 창(`native/ui`)을 wasm으로 빌드한 것(`native/ui/web/build.py` → 프로그램 옆 `web/`, macOS는 `Resources/web`).
-  규칙은 `docs/design/web-app.md`. 서버는 `core/src/webapp.rs`(파일, WebSocket, 이 PC가 아니면 TLS만), 컨트롤러 쪽은
+  규칙은 `docs/design/web-app.md`. 서버는 `core/src/webapp.rs`(파일은 HTTP/3·2·1.1, WebSocket은 1.1, 이 PC가 아니면 TLS 1.3·1.2만), 컨트롤러 쪽은
   `app/src/controller/webapp.rs`(로그인, 세션, `FREE`·`CHANGES`·`SENT` 허용 목록). 새 명령·이벤트·설정은 이 목록에 넣어야 웹에서
   쓸 수 있음. 편집기는 `web_form`이 비밀 칸(`SECRET_FIELDS`)을 `saved`로만, 파일 칸은 빼고 보내고, `web_edit`가 그 폼에 있는
   칸과 버튼만 받음. 비밀 칸을 새로 만들면 `SECRET_FIELDS`에, 파일 경로를 받는 칸은 `FILES`에 넣기. 테스트 `app/tests/web_app.rs`.

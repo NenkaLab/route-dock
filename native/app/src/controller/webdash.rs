@@ -794,14 +794,15 @@ impl Controller {
         m.insert("web_ui_acme_cf_set".into(), json!(!g["web_ui_acme_cf_token"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_pass_set".into(), json!(!g["web_ui_pass_hash"].as_str().unwrap_or("").is_empty()));
         m.insert("web_ui_key_set".into(), json!(!g["web_ui_key_hash"].as_str().unwrap_or("").is_empty()));
-        let mut cert = self.web.cert.as_ref().or(self.web_app_cert_info()).map(cert_text).unwrap_or_default();
-        if let Some(s) = &self.webui
-            && s.tls_on()
-        {
+        let shown = self.web.cert.as_ref().or(self.web_app_cert_info());
+        let mut cert = shown.map(cert_text).unwrap_or_default();
+        let dashboard = self.webui.as_ref().filter(|s| s.tls_on()).map(|s| s.h3_on());
+        let web_app = self.web_app_h3();
+        if let Some(h3) = dashboard.or(web_app) {
             // (browsers take HTTP/3 only with a certificate they trust: it is not offered with a self-signed one)
-            cert += &if !s.h3_on() {
+            cert += &if !h3 {
                 tr(" · HTTP/3 off")
-            } else if self.web.cert.as_ref().is_some_and(|c| c.self_signed) {
+            } else if shown.is_some_and(|c| c.self_signed) {
                 tr(" · HTTP/3 only with a trusted certificate")
             } else {
                 tr(" · HTTP/3 on")

@@ -549,6 +549,9 @@ impl Controller {
             match Server::start(port, &secret, &web_folder(), pem.as_ref(), on) {
                 Ok(s) => {
                     s.set_robots(self.config_path.with_file_name("robots.txt"));
+                    if let Some(e) = &s.h3_error {
+                        self.app_log(Level::Warn, &format!("{}: {e}", tr("Web app: HTTP/3 is off")));
+                    }
                     self.webapp.server = Some(s);
                     let far = Some(self.web_app_url_far()).filter(|u| !u.is_empty());
                     let url = far.unwrap_or_else(|| self.web_app_url());
@@ -573,6 +576,11 @@ impl Controller {
         }
         self.webapp.pem = pem;
         self.web_app_look();
+    }
+
+    /// Whether HTTP/3 is up for other devices (None: they are not taken).
+    pub(super) fn web_app_h3(&self) -> Option<bool> {
+        self.webapp.server.as_ref().filter(|s| s.open_to_others()).map(|s| s.h3_on())
     }
 
     /// The certificate for other devices, the dashboard's too (None: this PC only). When it cannot be read they are
