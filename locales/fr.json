@@ -2788,5 +2788,7 @@
  "Saved. Type a new one to replace it": "Enregistré. Saisissez une nouvelle valeur pour la remplacer",
  "The web app stops too, and the devices using it are cut off": "L'application web s'arrête aussi et les appareils qui l'utilisent sont déconnectés",
  "Browser": "Navigateur",
- "This PC": "Ce PC"
+ "This PC": "Ce PC",
+ "Lock the web app too": "Verrouiller aussi l’application web",
+ "Lock now, here or in the title bar, signs out every browser as well": "« Verrouiller maintenant », ici ou dans la barre de titre, déconnecte aussi tous les navigateurs"
 }

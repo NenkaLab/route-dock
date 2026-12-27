@@ -2821,5 +2821,7 @@
  "Saved. Type a new one to replace it": "已儲存。如需更換，請輸入新值",
  "The web app stops too, and the devices using it are cut off": "網頁應用程式也會停止，正在使用它的裝置會中斷連線",
  "Browser": "瀏覽器",
- "This PC": "此電腦"
+ "This PC": "此電腦",
+ "Lock the web app too": "同時鎖定網頁應用程式",
+ "Lock now, here or in the title bar, signs out every browser as well": "在此處或標題列中立即鎖定時，也會登出所有瀏覽器"
 }

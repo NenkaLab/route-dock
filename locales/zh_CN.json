@@ -2662,5 +2662,7 @@
  "Saved. Type a new one to replace it": "已保存。如需更换，请输入新值",
  "The web app stops too, and the devices using it are cut off": "网页应用也会停止，正在使用它的设备会断开",
  "Browser": "浏览器",
- "This PC": "此电脑"
+ "This PC": "此电脑",
+ "Lock the web app too": "同时锁定网页应用",
+ "Lock now, here or in the title bar, signs out every browser as well": "在此处或标题栏中立即锁定时，也会退出所有浏览器的登录"
 }

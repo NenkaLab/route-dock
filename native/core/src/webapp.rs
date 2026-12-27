@@ -13,7 +13,7 @@ use http::header::{self, HeaderMap, HeaderValue};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -86,7 +86,28 @@ impl Peer {
 
 struct File {
     kind: &'static str,
-    body: Bytes,
+    /// packed in each way there is, the smallest first: ("" for as it is, or the name of the packing)
+    forms: Vec<(&'static str, Bytes)>,
+}
+
+impl File {
+    /// The smallest form the browser takes (`accepts`: its Accept-Encoding).
+    fn best(&self, accepts: &str) -> &(&'static str, Bytes) {
+        let takes = |coding: &str| {
+            let said = |name: &str| {
+                accepts.split(',').find_map(|part| {
+                    let mut part = part.split(';').map(str::trim);
+                    let named = part.next().is_some_and(|n| n.eq_ignore_ascii_case(name));
+                    let q = part.find_map(|p| p.strip_prefix("q=")).and_then(|q| q.trim().parse::<f32>().ok());
+                    named.then(|| q.unwrap_or(1.) > 0.)
+                })
+            };
+            coding.is_empty() || said(coding).or_else(|| said("*")).unwrap_or(false)
+        };
+        // (one that names none it has gets what every browser can read)
+        let common = || self.forms.iter().find(|f| f.0 == "gzip").unwrap_or(&self.forms[0]);
+        self.forms.iter().find(|f| takes(f.0)).unwrap_or_else(common)
+    }
 }
 
 /// What is served under the secret path.
@@ -99,25 +120,32 @@ struct Files {
 impl Files {
     /// The build in `dir` (native/ui/web/build.py): only what is there now, by name, so no path leads elsewhere.
     fn read(dir: &Path) -> std::io::Result<Files> {
-        let mut list = HashMap::new();
+        let mut list = HashMap::<String, File>::new();
         for (under, dir) in [("", dir.to_path_buf()), ("fonts/", dir.join("fonts")), ("lang/", dir.join("lang"))] {
             for e in std::fs::read_dir(dir)?.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                let Some(name) = name.strip_suffix(".gz") else { continue };
+                let packed = [(".br", "br"), (".gz", "gzip")];
+                let packed = packed.iter().find_map(|(end, coding)| Some((name.strip_suffix(end)?, *coding)));
+                let (name, coding) = packed.unwrap_or((&name, ""));
                 let kind = match name.rsplit_once('.').map(|(_, ext)| ext) {
                     Some("html") => "text/html; charset=utf-8",
                     Some("js") => "text/javascript; charset=utf-8",
                     Some("wasm") => "application/wasm",
                     Some("ttf") => "font/ttf",
                     Some("json") => "application/json",
+                    Some("webmanifest") => "application/manifest+json",
+                    Some("png") => "image/png",
                     _ => continue,
                 };
-                list.insert(format!("{under}{name}"), File { kind, body: std::fs::read(e.path())?.into() });
+                let file = list.entry(format!("{under}{name}")).or_insert(File { kind, forms: vec![] });
+                file.forms.push((coding, std::fs::read(e.path())?.into()));
             }
         }
+        list.values_mut().for_each(|f| f.forms.sort_by_key(|(_, body)| body.len()));
         let mut page = String::new();
-        let index = list.get("index.html").ok_or_else(|| std::io::Error::other("index.html.gz is missing"))?;
-        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&index.body[..]), &mut page)?;
+        let index = list.get("index.html").and_then(|f| f.forms.iter().find(|(coding, _)| *coding == "gzip"));
+        let (_, index) = index.ok_or_else(|| std::io::Error::other("index.html.gz is missing"))?;
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&index[..]), &mut page)?;
         let script = page
             .split_once("<script type=\"module\">")
             .and_then(|(_, rest)| rest.split_once("</script>"))
@@ -162,6 +190,8 @@ struct Ctx {
     files: Files,
     /// why nobody can sign in (a title, what to do): the only thing shown while there is one
     notice: RwLock<Option<(String, String)>>,
+    /// where the user's own robots.txt would be
+    robots: RwLock<Option<PathBuf>>,
     on: On,
     next: AtomicU64,
     open: AtomicUsize,
@@ -194,6 +224,7 @@ impl Server {
             secret: secret.into(),
             files,
             notice: RwLock::default(),
+            robots: RwLock::default(),
             on,
             next: AtomicU64::new(FIRST),
             open: AtomicUsize::new(0),
@@ -236,6 +267,11 @@ impl Server {
         let new = Tls::new(pem)?;
         *self.ctx.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
         Ok(())
+    }
+
+    /// The user's own robots.txt, asked for each time: while there is none, every robot is kept out.
+    pub fn set_robots(&self, file: PathBuf) {
+        *self.ctx.robots.write().unwrap_or_else(|e| e.into_inner()) = Some(file);
     }
 
     /// Only this is shown from now on (None: the app again). Those connected are the caller's to close.
@@ -390,7 +426,35 @@ fn certified_host<'a>(h: &'a HeaderMap, names: &[String]) -> Option<&'a str> {
     own.then_some(host)
 }
 
+/// (Google's ad robots heed only what names them)
+const ROBOTS: &str = "User-agent: *\nUser-agent: AdsBot-Google\nUser-agent: AdsBot-Google-Mobile\nDisallow: /\n";
+/// what robots read of one at most
+const ROBOTS_MAX: u64 = 500 * 1024;
+
+/// The user's own robots.txt.
+fn own_robots(ctx: &Ctx) -> Option<Vec<u8>> {
+    let file = ctx.robots.read().unwrap_or_else(|e| e.into_inner()).clone().filter(|f| f.is_file())?;
+    let mut text = vec![];
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(file).ok()?, ROBOTS_MAX), &mut text)
+        .ok()?;
+    Some(text)
+}
+
 fn answer(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+    // (under any name: a robot that is refused this file takes everything for allowed)
+    if req.uri().path() == "/robots.txt" && req.method() == http::Method::GET {
+        let text = own_robots(ctx).unwrap_or_else(|| ROBOTS.into());
+        return plain(200, "text/plain; charset=utf-8", text);
+    }
+    let own = ctx.robots.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|f| f.is_file());
+    let mut r = allowed(req, way, from, ctx);
+    if !own {
+        r.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
+    }
+    r
+}
+
+fn allowed(req: http::Request<hyper::body::Incoming>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
     let h = req.headers();
     if way == Way::Here {
         // (a proxy on this PC brings others in as if they were here)
@@ -433,15 +497,20 @@ fn page(req: http::Request<hyper::body::Incoming>, way: Way, host: &str, from: I
     }
     let name = if name.is_empty() { "index.html" } else { name };
     let Some(file) = ctx.files.list.get(name) else { return plain(404, "text/plain", "") };
-    let mut r = plain(200, file.kind, file.body.clone());
+    let accepts = req.headers().get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok());
+    let (coding, body) = file.best(&accepts.collect::<Vec<_>>().join(","));
+    let mut r = plain(200, file.kind, body.clone());
     let h = r.headers_mut();
-    h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    if !coding.is_empty() {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(coding));
+    }
     if name == "index.html" {
         // (Safari does not take 'self' for a WebSocket)
         let ws = if way == Way::Tls { "wss" } else { "ws" };
         let policy = format!(
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' {}; style-src 'unsafe-inline'; \
-             connect-src 'self' {ws}://{host}; img-src 'self' data: blob:; font-src 'self' data: blob:; \
+             connect-src 'self' {ws}://{host}; img-src 'self' data: blob:; font-src 'self' data: blob:; manifest-src 'self'; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             ctx.files.script
         );
@@ -639,6 +708,9 @@ mod tests {
         put("app.1.wasm.gz", "wasm");
         put("fonts/a.ttf.gz", "font");
         put("lang/ko.json.gz", "{}");
+        std::fs::write(dir.join("app.1.wasm.br"), "w").unwrap();
+        std::fs::write(dir.join("icon.1.png"), "png").unwrap();
+        put("app.1.webmanifest.gz", "{}");
         dir
     }
 
@@ -734,6 +806,55 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
         let (_c, ok) = up(&format!("Origin: http://{host}\r\n"));
         assert!(ok.starts_with("HTTP/1.1 101") && ok.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{ok}");
+    }
+
+    #[test]
+    fn each_file_goes_out_in_the_smallest_form_the_browser_takes() {
+        let (s, _) = server();
+        let host = format!("127.0.0.1:{}", s.port);
+        let get = |name: &str, takes: &str| {
+            let takes = if takes.is_empty() { String::new() } else { format!("Accept-Encoding: {takes}\r\n") };
+            ask(s.port, &format!("/{SECRET}/{name}"), &host, &takes).to_lowercase()
+        };
+        let wasm = "app.1.wasm";
+        for takes in ["gzip, deflate, br, zstd", "br;q=0.5, gzip", "*"] {
+            let said = get(wasm, takes);
+            assert!(said.contains("content-encoding: br") && said.ends_with("\r\n\r\nw"), "{takes}: {said}");
+        }
+        for takes in ["gzip, deflate", "gzip, br;q=0", "br; q=0.0, *", "", "zstd"] {
+            assert!(get(wasm, takes).contains("content-encoding: gzip"), "{takes}");
+        }
+        assert!(get(wasm, "br").contains("vary: accept-encoding"));
+        let icon = get("icon.1.png", "gzip, br");
+        assert!(icon.contains("image/png") && !icon.contains("content-encoding") && icon.ends_with("png"), "{icon}");
+        assert!(get("app.1.webmanifest", "gzip").contains("application/manifest+json"));
+        assert!(get("", "gzip").contains("manifest-src 'self'"));
+    }
+
+    #[test]
+    fn robots_are_kept_out_until_the_user_says_otherwise() {
+        let (s, _) = server();
+        let host = format!("127.0.0.1:{}", s.port);
+        let get = |path: &str, host: &str| ask(s.port, path, host, "");
+        let path = format!("/{SECRET}/");
+        // (a name that is not its own too: refused, it would mean "everything is allowed")
+        for host in [host.as_str(), "evil.example"] {
+            let said = get("/robots.txt", host);
+            assert!(said.starts_with("HTTP/1.1 200") && said.contains("User-agent: *\n"), "{said}");
+            assert!(said.ends_with("Disallow: /\n") && !said.contains(SECRET));
+        }
+        assert!(get(&path, &host).contains("x-robots-tag: noindex, nofollow"));
+        assert!(get("/", &host).contains("x-robots-tag: noindex, nofollow"));
+
+        let own = site().join("robots.txt");
+        s.set_robots(own.clone());
+        assert!(get("/robots.txt", &host).ends_with("Disallow: /\n"), "none there yet");
+        std::fs::write(&own, "User-agent: *\nAllow: /\n").unwrap();
+        assert!(get("/robots.txt", &host).ends_with("Allow: /\n"));
+        assert!(!get(&path, &host).contains("x-robots-tag"));
+        // (and while the web app is stopped)
+        s.set_notice(Some(("No".into(), "lock".into())));
+        assert!(get("/robots.txt", &host).ends_with("Allow: /\n"));
     }
 
     #[test]

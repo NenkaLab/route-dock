@@ -483,6 +483,9 @@ pub struct Policy {
     // (left out while it is the default: as with `otp`)
     #[serde(skip_serializing_if = "is_settings_default")]
     pub settings_minutes: u32,
+    /// "Lock now" signs out the web app's browsers too (left out while off: as with `otp`)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lock_web: bool,
 }
 
 pub const SETTINGS_MINUTES: u32 = 5;
@@ -503,6 +506,7 @@ impl Default for Policy {
             otp: String::new(),
             tray_slot: String::new(),
             settings_minutes: SETTINGS_MINUTES,
+            lock_web: false,
         }
     }
 }

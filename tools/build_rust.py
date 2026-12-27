@@ -5,7 +5,7 @@
 
 Steps: cargo build --release (the version is built in through ROUTEDOCK_VERSION), then the program with the
 tray + core (routedock), the window (routedock-ui), the command line (routedock-ctl), the updater
-(routedock-update, Windows), web (the window for a browser, native/ui/web/build.py; needs fonttools),
+(routedock-update, Windows), web (the window for a browser, native/ui/web/build.py; needs fonttools, brotli),
 bin/<os>-<arch> (sing-box, Hysteria; from bin/ - fetch them
 with tools/fetch_singbox.py first) and licenses/, then into dist/release-rust, each with a .sha256:
 

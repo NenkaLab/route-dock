@@ -37,7 +37,7 @@ jobs:
 
       - name: The window for a browser
         run: |
-          pip install fonttools==4.69.1
+          pip install fonttools==4.69.1 brotli==1.2.0
           python native/ui/web/build.py
 
       - uses: actions/upload-artifact@v7

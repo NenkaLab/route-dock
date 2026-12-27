@@ -548,6 +548,7 @@ impl Controller {
             });
             match Server::start(port, &secret, &web_folder(), pem.as_ref(), on) {
                 Ok(s) => {
+                    s.set_robots(self.config_path.with_file_name("robots.txt"));
                     self.webapp.server = Some(s);
                     let far = Some(self.web_app_url_far()).filter(|u| !u.is_empty());
                     let url = far.unwrap_or_else(|| self.web_app_url());

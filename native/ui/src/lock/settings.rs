@@ -540,6 +540,8 @@ impl LockSettings {
             hit("lock-now-row", tr("Lock now"), tr(ABOUT_NOW), "Lock"),
             hit("lock-pause", tr("Pause the lock"), tr(ABOUT_PAUSE), "Lock"),
         ];
+        let (key, label, desc, _) = self.lock.web_switch();
+        out.push(hit(key, label, desc, "Lock"));
         out.extend(self.lock.switches().into_iter().map(|(key, label, desc, _)| hit(key, label, desc, "When to lock")));
         out.extend(self.lock.choices().into_iter().map(|c| hit(c.key, c.label, c.desc, "When to lock")));
         out.push(hit("two-step", tr("Two-step code"), tr(ABOUT_CODE), "Two-step code"));
@@ -729,26 +731,29 @@ impl LockSettings {
                 },
             ),
         };
-        group(tr("Lock"), None, cx).child(list(Theme::colors(cx).surface_container, [lock, pause]))
+        group(tr("Lock"), None, cx).child(list(
+            Theme::colors(cx).surface_container,
+            [lock, self.policy_switch(self.lock.web_switch(), cx), pause],
+        ))
+    }
+
+    fn policy_switch(
+        &self,
+        (key, label, desc, on): (&'static str, String, String, bool),
+        cx: &Context<Self>,
+    ) -> ListItem {
+        let page = cx.entity().downgrade();
+        ListItem::new(format!("policy-{key}"), label).mark(self.found(key)).supporting(desc).wrap().switch(
+            on,
+            true,
+            move |on, _, cx| {
+                let _ = page.update(cx, |p, _| p.send(p.lock.policy(key, json!(on))));
+            },
+        )
     }
 
     fn when(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let page = cx.entity().downgrade();
-        let switches: Vec<_> = self
-            .lock
-            .switches()
-            .into_iter()
-            .map(|(key, label, desc, on)| {
-                let page = page.clone();
-                ListItem::new(format!("policy-{key}"), label).mark(self.found(key)).supporting(desc).wrap().switch(
-                    on,
-                    true,
-                    move |on, _, cx| {
-                        let _ = page.update(cx, |p, _| p.send(p.lock.policy(key, json!(on))));
-                    },
-                )
-            })
-            .collect();
+        let switches: Vec<_> = self.lock.switches().into_iter().map(|s| self.policy_switch(s, cx)).collect();
         let choices: Vec<_> = self.lock.choices().into_iter().map(|choice| self.choice(choice, cx)).collect();
         let rows = switches.into_iter().chain(choices);
         group(tr("When to lock"), None, cx).child(list(Theme::colors(cx).surface_container, rows))
@@ -1002,6 +1007,20 @@ mod tests {
             assert_eq!((c.now, c.items.len()), (3, 8));
             assert_eq!(l.lock.choose(&c, 3)["policy"]["settings_minutes"], 7);
         });
+    }
+
+    #[gpui::test]
+    fn locking_the_web_too_is_off_until_the_core_says_so(cx: &mut TestAppContext) {
+        let (lock, _, cx) = open(cx);
+        let mut state = on();
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        lock.read_with(cx, |l, _| {
+            assert!(!l.lock.web_switch().3);
+            assert_eq!(l.lock.policy("lock_web", json!(true))["policy"]["lock_web"], true);
+        });
+        state["policy"]["lock_web"] = json!(true);
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        assert!(lock.read_with(cx, |l, _| l.lock.web_switch().3));
     }
 
     #[gpui::test]

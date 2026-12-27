@@ -2977,5 +2977,7 @@
  "Saved. Type a new one to replace it": "Gespeichert. Zum Ersetzen einen neuen Wert eingeben",
  "The web app stops too, and the devices using it are cut off": "Die Web-App stoppt ebenfalls, und Geräte, die sie benutzen, werden getrennt",
  "Browser": "Browser",
- "This PC": "Dieser PC"
+ "This PC": "Dieser PC",
+ "Lock the web app too": "Web-App ebenfalls sperren",
+ "Lock now, here or in the title bar, signs out every browser as well": "„Jetzt sperren“ hier oder in der Titelleiste meldet auch alle Browser ab"
 }

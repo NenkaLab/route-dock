@@ -7,6 +7,8 @@ use gpui::{
     PlatformInput, Render, Role, ScrollEvent, ScrollSource, Styled, TaskExt as _, Window, WindowOptions, canvas, div,
     point, prelude::*, px,
 };
+use wasm_bindgen::JsCast as _;
+
 use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use routedock_core::i18n::tr;
 
@@ -28,6 +30,16 @@ pub fn mac() -> bool {
 struct WebRoot {
     app: Entity<AppView>,
     drawn: bool,
+    bar: String,
+}
+
+/// The browser's own bars, and an installed page's, in the title bar's colour.
+fn tint(colour: &str) {
+    let Some(page) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Ok(marks) = page.query_selector_all("meta[name=theme-color]") else { return };
+    for mark in (0..marks.length()).filter_map(|i| marks.item(i)?.dyn_into::<web_sys::Element>().ok()) {
+        let _ = mark.set_attribute("content", colour);
+    }
 }
 
 impl WebRoot {
@@ -35,7 +47,7 @@ impl WebRoot {
         let app = cx.new(|cx| AppView::new(window, cx));
         cx.observe_global::<Online>(|_, cx| cx.notify()).detach();
         cx.observe_keystrokes(|_, _, _, cx| link::touch(cx)).detach();
-        Self { app, drawn: false }
+        Self { app, drawn: false, bar: String::new() }
     }
 }
 
@@ -48,11 +60,25 @@ impl Render for WebRoot {
             });
         }
         let c = *Theme::colors(cx);
+        let rgb = gpui::Rgba::from(c.surface);
+        let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| (v * 255.).round() as u8);
+        let bar = format!("#{r:02x}{g:02x}{b:02x}");
+        if self.bar != bar {
+            tint(&bar);
+            self.bar = bar;
+        }
+        // (an installed page goes to the screen's edges: under a camera, and the line to swipe at the bottom)
+        let edges = window.insets().safe_area;
         let offline = cx.try_global::<Online>() == Some(&Online::No);
         div()
             .id("web")
             .relative()
             .size_full()
+            .bg(c.surface)
+            .pt(edges.top)
+            .pr(edges.right)
+            .pb(edges.bottom)
+            .pl(edges.left)
             .capture_any_mouse_down(|_, _, cx| link::touch(cx))
             .child(self.app.clone())
             .child(unlit())

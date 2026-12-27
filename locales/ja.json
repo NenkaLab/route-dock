@@ -2788,5 +2788,7 @@
  "Saved. Type a new one to replace it": "保存されています。変更するには新しい値を入力してください",
  "The web app stops too, and the devices using it are cut off": "Web アプリも停止し、接続中のデバイスは切断されます",
  "Browser": "ブラウザー",
- "This PC": "このPC"
+ "This PC": "このPC",
+ "Lock the web app too": "Web アプリもロックする",
+ "Lock now, here or in the title bar, signs out every browser as well": "ここやタイトルバーから今すぐロックすると、すべてのブラウザーもログアウトします"
 }

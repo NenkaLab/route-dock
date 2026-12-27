@@ -334,6 +334,9 @@ The **web app** is this window in a browser: Home, the canvas with its block edi
 - It uses port 8892 like the web dashboard, so only one of them runs, unless you **Change the port**.
 - Passwords, keys and subscription addresses never leave the PC: the editor only shows that one is saved and takes a new one. Files of this PC, routines, updates and the settings of the lock, the web app and the dashboard are for the PC alone. With the **Admin lock** on, the other settings open for the admin.
 - The browsers that are signed in are listed here, and each can be signed out. A browser is signed out by itself after the lock's idle time (30 minutes when that is off) and after 12 hours.
+- **Install** or **Add to Home screen** in the browser's menu makes it an app of its own. On another device this needs a certificate that device trusts, and a new address means installing it again.
+- With **Lock the web app too**, under the **App lock**, locking now signs out every browser as well.
+- Search robots are all kept out. A `robots.txt` in the settings folder is used instead, if you make one.
 
 ## Engine
 

@@ -40,7 +40,7 @@ The checks done by hand before a release: [TESTING.md](../TESTING.md) (Korean).
 ## Build the app
 
 ```powershell
-pip install fonttools              # cuts the fonts for the browser
+pip install fonttools brotli       # cut the fonts for the browser, and pack its files
 python tools\build_rust.py
 ```
 

@@ -2821,5 +2821,7 @@
  "Saved. Type a new one to replace it": "Guardado. Escriba uno nuevo para reemplazarlo",
  "The web app stops too, and the devices using it are cut off": "La aplicación web también se detiene y se desconectan los dispositivos que la usan",
  "Browser": "Navegador",
- "This PC": "Este PC"
+ "This PC": "Este PC",
+ "Lock the web app too": "Bloquear también la aplicación web",
+ "Lock now, here or in the title bar, signs out every browser as well": "«Bloquear ahora», aquí o en la barra de título, también cierra la sesión de todos los navegadores"
 }

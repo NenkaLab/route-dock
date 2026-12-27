@@ -13,11 +13,15 @@ pub fn rgba(size: u32) -> Vec<u8> {
 /// The others are RouteDock.exe's further icons (`routedock_core::progicon::ICONS`): what stands on the dock tells a
 /// desktop shortcut's switch, card or routine and the kind of a RouteDock file, on and off also without their colours.
 pub fn rgba_look(size: u32, look: &str) -> Vec<u8> {
-    let straight = |p: &tiny_skia::PremultipliedColorU8| {
+    straight(&pixmap(size, look))
+}
+
+fn straight(map: &tiny_skia::Pixmap) -> Vec<u8> {
+    let one = |p: &tiny_skia::PremultipliedColorU8| {
         let c = p.demultiply();
         [c.red(), c.green(), c.blue(), c.alpha()]
     };
-    pixmap(size, look).pixels().iter().flat_map(straight).collect()
+    map.pixels().iter().flat_map(one).collect()
 }
 
 type Rgb = (u8, u8, u8);
@@ -163,6 +167,20 @@ impl Pen {
     }
 }
 
+/// A PNG for a phone's home screen, which cuts the corners itself: blue to the edges, what stands on it `scale` as large.
+pub fn png_full(size: u32, scale: f32) -> Vec<u8> {
+    let ground = (0x00, 0x78, 0xD4);
+    let k = size as f32 / 163.0;
+    let mut map = tiny_skia::Pixmap::new(size, size).unwrap();
+    map.fill(tiny_skia::Color::from_rgba8(ground.0, ground.1, ground.2, 255));
+    let off = 163.0 * (1.0 - scale) / 2.0;
+    let to = tiny_skia::Transform::from_scale(k, k);
+    let mut pen = Pen { map, to: to.pre_concat(tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, off, off)) };
+    pen.sign("ok", ground);
+    pen.rect(24.0, 106.0, 116.0, 20.0, 6.0, BARS);
+    encode(size, &straight(&pen.map))
+}
+
 pub(crate) fn pixmap(size: u32, look: &str) -> tiny_skia::Pixmap {
     use tiny_skia::{PathBuilder, Pixmap, Rect, Transform};
     let k = size as f32 / 163.0;
@@ -268,6 +286,10 @@ pub fn png(size: u32) -> Vec<u8> {
 }
 
 fn png_look(size: u32, look: &str) -> Vec<u8> {
+    encode(size, &rgba_look(size, look))
+}
+
+fn encode(size: u32, rgba: &[u8]) -> Vec<u8> {
     use std::io::Write;
     fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -280,7 +302,7 @@ fn png_look(size: u32, look: &str) -> Vec<u8> {
     }
     // the rows, each after its filter byte (0: none)
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    for row in rgba_look(size, look).chunks((size * 4) as usize) {
+    for row in rgba.chunks((size * 4) as usize) {
         z.write_all(&[0]).and_then(|()| z.write_all(row)).expect("into memory");
     }
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];

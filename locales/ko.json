@@ -2878,5 +2878,7 @@
  "Saved. Type a new one to replace it": "저장되어 있습니다. 바꾸려면 새 값을 입력하세요",
  "The web app stops too, and the devices using it are cut off": "웹 앱도 멈추고 접속 중인 기기의 연결이 끊겨요",
  "Browser": "브라우저",
- "This PC": "이 PC"
+ "This PC": "이 PC",
+ "Lock the web app too": "웹 앱도 함께 잠그기",
+ "Lock now, here or in the title bar, signs out every browser as well": "여기나 제목 표시줄에서 지금 잠그면 모든 브라우저도 로그아웃해요"
 }

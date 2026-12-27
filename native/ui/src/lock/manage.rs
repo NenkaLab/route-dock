@@ -156,6 +156,16 @@ impl Manage {
         out
     }
 
+    /// The switch beside "Lock now". (the core leaves it out while it is off)
+    pub fn web_switch(&self) -> (&'static str, String, String, bool) {
+        (
+            "lock_web",
+            tr("Lock the web app too"),
+            tr("Lock now, here or in the title bar, signs out every browser as well"),
+            self.core["policy"]["lock_web"] == json!(true),
+        )
+    }
+
     pub fn choices(&self) -> Vec<Choice> {
         let p = &self.core["policy"];
         let numbers = |key, label: &str, desc: &str, list: &[u32], or: usize, name: &dyn Fn(u32) -> String| Choice {

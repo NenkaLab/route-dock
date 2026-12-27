@@ -558,6 +558,32 @@ fn the_pc_sees_who_is_signed_in_and_signs_one_out() {
 }
 
 #[test]
+fn lock_now_signs_the_browsers_out_too_when_asked_to() {
+    let mut app = App::start("lockweb");
+    app.lock();
+    let url = app.web_on(&USER);
+    let mut b = Browser::open(&url);
+    b.sign_in(&USER);
+    app.pc(json!({"cmd": "lock_state"}));
+    let mut policy = app.pc_expect(is("lock"))["lock"]["policy"].clone();
+    assert!(policy["lock_web"].is_null(), "off by itself");
+
+    app.pc(json!({"cmd": "lock_now"}));
+    app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["locked"] == true);
+    b.send(json!({"cmd": "connections"}));
+    b.expect(is("connections"));
+    app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": *USER}));
+    app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["locked"] == false);
+
+    policy["lock_web"] = json!(true);
+    app.confirmed(json!({"cmd": "lock_policy", "policy": policy}), &USER);
+    app.pc_expect(|v| v["ev"] == "lock" && v["lock"]["policy"]["lock_web"] == true);
+    app.pc(json!({"cmd": "lock_now"}));
+    b.expect(|v| v["ev"] == "web_session" && v["session"] == "");
+    app.end();
+}
+
+#[test]
 fn the_dashboard_and_the_web_app_share_a_port_one_at_a_time() {
     let mut app = App::start("dash");
     app.lock();

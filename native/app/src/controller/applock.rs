@@ -796,7 +796,11 @@ impl Controller {
             "lock_now" => {
                 // (locking by hand ends a pause)
                 self.lock_pause_end(&tr("locked by the user"));
-                self.lock_now(&tr("by the user"));
+                self.lock_now(&tr("locked by the user"));
+                // (also when the PC was locked already: the browsers may not be)
+                if self.lock.policy.lock_web {
+                    self.web_app_sign_out_all();
+                }
             }
             // the settings page, with the admin lock on: always asked for, also right after another confirmation
             "lock_settings_open" => {
