@@ -1602,6 +1602,26 @@ mod tests {
         assert!(v.signed_by(&keys));
     }
 
+    /// (made by 4.8.0 itself: whoever updates must still get in)
+    #[test]
+    fn a_lock_made_by_an_older_version_opens() {
+        let mut v: Vault = serde_json::from_str(include_str!("../tests/data/lock-4.8.0.json")).unwrap();
+        let recovery =
+            Secret::of("recovery", "gasp wrist power virus wash plastic sing mountain inflict scene section pill")
+                .unwrap();
+        for (secret, admin) in [
+            (pw("user made up 1"), false),
+            (pw("\u{ad00}\u{b9ac}\u{c790} \u{be44}\u{bc00}\u{bc88}\u{d638} A!9"), true),
+            (recovery, true),
+        ] {
+            let keys = v.open(&secret).unwrap();
+            assert_eq!((v.may_change(&keys), v.signed_by(&keys)), (admin, true));
+        }
+        assert!(v.open(&pw("user made up 2")).is_err());
+        v.policy.settings_minutes = 1;
+        assert!(!v.signed_by(&v.open(&pw("user made up 1")).unwrap()));
+    }
+
     #[test]
     fn the_admin_lock_keeps_settings_to_the_admin() {
         let (mut v, keys, phrase) = Vault::create(&pw("admin password"), 12, Policy::default()).unwrap();

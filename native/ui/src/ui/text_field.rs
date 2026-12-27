@@ -258,7 +258,7 @@ impl TextField {
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         #[cfg(target_family = "wasm")]
-        self.hide_typed(cx);
+        self.hide_typed(window, cx);
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
     }
@@ -266,17 +266,22 @@ impl TextField {
     /// A phone's keyboard writes in the page's element by itself. That is made dots once the typing rests: at each
     /// letter it could start the keyboard over.
     #[cfg(target_family = "wasm")]
-    fn hide_typed(&mut self, cx: &mut Context<Self>) {
+    fn hide_typed(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.secret {
             return;
         }
         self.typed = self.typed.wrapping_add(1);
-        let turn = self.typed;
+        let (turn, window) = (self.typed, window.window_handle());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-            let rests = this.read_with(cx, |t, _| t.secret && t.typed == turn && t.edit.marked.is_none());
+            // (the element is the focused field's: another one may be composing in it by now)
+            let rests = window.update(cx, |_, window, cx| {
+                this.read_with(cx, |t, _| {
+                    t.secret && t.typed == turn && t.edit.marked.is_none() && t.focus.is_focused(window)
+                })
+            });
             // (outside of any update: the event comes back into the window at once)
-            if rests.unwrap_or(false) {
+            if matches!(rests, Ok(Ok(true))) {
                 crate::web::hide_typed();
             }
         })
