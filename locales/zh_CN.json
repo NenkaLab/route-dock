@@ -2672,5 +2672,11 @@
  "Web app: a browser opened the settings ({address})": "Web 应用：一个浏览器打开了设置（{address}）",
  "Web app and dashboard": "Web 应用和仪表板",
  "Only through a card": "仅通过卡片",
- "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "设备必须先连接到此电脑上运行的代理或 VPN 卡片，再打开下面的地址。其他连接一律拒绝"
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "设备必须先连接到此电脑上运行的代理或 VPN 卡片，再打开下面的地址。其他连接一律拒绝",
+ "Caps Lock is on": "大写锁定已开启",
+ "Hangul input is on": "当前为韩文输入",
+ "Kana input is on": "当前为日文假名输入",
+ "Chinese input is on": "当前为中文输入",
+ "Full-width input is on": "当前为全角输入",
+ "Some characters are not Latin letters": "包含非英文字符"
 }

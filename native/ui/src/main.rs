@@ -43,6 +43,7 @@ mod text_edit;
 #[cfg(test)]
 mod texts;
 mod theme;
+mod typing;
 mod ui;
 mod win;
 mod work;

@@ -2831,5 +2831,11 @@
  "Web app: a browser opened the settings ({address})": "Web 應用程式：一個瀏覽器開啟了設定（{address}）",
  "Web app and dashboard": "Web 應用程式和儀表板",
  "Only through a card": "僅透過卡片",
- "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "裝置必須先連線到此電腦上執行的 Proxy 或 VPN 卡片，再開啟下面的位址。其他連線一律拒絕"
+ "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused": "裝置必須先連線到此電腦上執行的 Proxy 或 VPN 卡片，再開啟下面的位址。其他連線一律拒絕",
+ "Caps Lock is on": "大寫鎖定已開啟",
+ "Hangul input is on": "目前為韓文輸入",
+ "Kana input is on": "目前為日文假名輸入",
+ "Chinese input is on": "目前為中文輸入",
+ "Full-width input is on": "目前為全形輸入",
+ "Some characters are not Latin letters": "包含非英文字元"
 }
