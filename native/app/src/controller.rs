@@ -1737,6 +1737,9 @@ impl Controller {
                             let r = std::fs::create_dir_all(&out).map_err(|e| e.to_string()).and_then(|()| {
                                 routedock_core::singbox::process::write_private(&path, &text).map_err(|e| e.to_string())
                             });
+                            if let (Ok(()), Some(m)) = (&r, config::meta_of(&text)) {
+                                routedock_core::setfile::label(&path, &m, &m.encrypted);
+                            }
                             match r {
                                 Ok(()) => {
                                     settings_done = true;

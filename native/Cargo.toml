@@ -1,9 +1,10 @@
 # RouteDock. Crates:
 #   core  - settings, block graph, sing-box config, engine processes (no GUI)
 #   app   - routedock.exe (tray + core process, no GUI toolkit), its command line and updater
+#   props - routedock_props.dll, what Explorer shows of RouteDock's files
 # The window, routedock-ui.exe, is a workspace of its own: ui
 [workspace]
-members = ["core", "app"]
+members = ["core", "app", "props"]
 resolver = "3"
 
 [workspace.package]
@@ -26,3 +27,9 @@ codegen-units = 1
 opt-level = 3
 strip = true
 panic = "abort"
+
+# the DLL that runs inside Explorer (props): a panic is caught there, it must not end Explorer
+[profile.release-dll]
+inherits = "release"
+opt-level = "s"
+panic = "unwind"

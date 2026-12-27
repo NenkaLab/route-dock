@@ -1,7 +1,14 @@
 // What Windows shows a program as (Task Manager, firewall questions, a file's properties): without it, its file name.
-// Included by app/build.rs and ui/build.rs.
+// Included by the build.rs of app, ui and props.
 
+#[allow(dead_code)]
 fn version_info(bin: &str, description: &str) {
+    let rc = version_rc(bin, description, 1);
+    embed_resource::compile_for(&rc, [bin], embed_resource::NONE).manifest_optional().unwrap();
+}
+
+/// (`kind`: 1 a program, 2 a DLL)
+fn version_rc(bin: &str, description: &str, kind: u32) -> std::path::PathBuf {
     println!("cargo:rerun-if-changed=../version_info.rs");
     println!("cargo:rerun-if-changed=../Cargo.toml");
     println!("cargo:rerun-if-env-changed=ROUTEDOCK_VERSION");
@@ -20,7 +27,7 @@ fn version_info(bin: &str, description: &str) {
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}
 FILEOS 0x40004
-FILETYPE 0x1
+FILETYPE {kind}
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -43,5 +50,5 @@ END
     );
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join(format!("version-{bin}.rc"));
     std::fs::write(&path, rc).unwrap();
-    embed_resource::compile_for(&path, [bin], embed_resource::NONE).manifest_optional().unwrap();
+    path
 }

@@ -238,6 +238,11 @@ jobs:
         working-directory: native
         run: cargo build --release -p routedock --bin routedock --bin routedock-ctl --bin routedock-update
 
+      - name: Release build (the files' details in Explorer)
+        if: runner.os == 'Windows'
+        working-directory: native
+        run: cargo build --profile release-dll -p routedock-props --lib
+
       # (with the made-up core of examples/fake_core.rs, to open it below)
       - name: Release build (window)
         working-directory: native/ui

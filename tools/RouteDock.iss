@@ -16,6 +16,12 @@
   #define OutputName "RouteDock-setup"
 #endif
 
+; (the first brace doubled: Inno Setup's own way to write one)
+#define PropsClass "{{3B6C1F0E-7D52-4C8A-9E41-5A0F2D8B6C17}"
+#define PropsDetails "prop:System.PropGroup.Description;System.ApplicationName;System.Comment;System.ContentStatus;System.Document.DateCreated;System.PropGroup.FileSystem;System.ItemNameDisplay;System.ItemTypeText;System.ItemFolderPathDisplay;System.DateCreated;System.DateModified;System.Size;System.FileAttributes;System.FileOwner;System.ComputerName"
+#define PropsTip "prop:System.ItemTypeText;System.ApplicationName;System.Comment;System.ContentStatus;System.DateModified;System.Size"
+#define PropsPane "prop:System.ApplicationName;System.Comment;System.ContentStatus;*System.DateModified;*System.Size"
+
 [Setup]
 AppId={{6F1B7E2A-3C4D-4E8F-9A1B-2C3D4E5F6A7B}
 AppName=RouteDock
@@ -44,6 +50,8 @@ UninstallDisplayIcon={app}\RouteDock.exe
 UninstallDisplayName=RouteDock
 ; running RouteDock / sing-box / hysteria lock files in {app}: close them (and kill them if they will not close)
 CloseApplications=force
+; (not Explorer, which has routedock-props.dll open: that one is moved out of the way, MoveAwayProps)
+CloseApplicationsFilter=*.exe
 RestartApplications=no
 ; (numbers only: "4.1.0-rn" -> 4.1.0)
 #if Pos("-", AppVersion) > 0
@@ -174,6 +182,32 @@ Root: HKA; Subkey: "Software\Classes\.rdprefab"; ValueType: string; ValueName: "
 Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab"; ValueType: string; ValueName: ""; ValueData: "RouteDock prefab"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\RouteDock.exe"",-10"
 Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\RouteDock.exe"" ""%1"""
+
+; What Explorer shows of them (Properties > Details, the tip): a DLL that reads the file. Named here, below Classes, it
+; needs no administrator (native/props; register_details in core/src/platform.rs writes the same)
+Root: HKA; Subkey: "Software\Classes\CLSID\{#PropsClass}"; ValueType: string; ValueName: ""; ValueData: "RouteDock file details"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\CLSID\{#PropsClass}\InprocServer32"; ValueType: string; ValueName: ""; ValueData: "{app}\routedock-props.dll"
+Root: HKA; Subkey: "Software\Classes\CLSID\{#PropsClass}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Both"
+Root: HKA; Subkey: "Software\Classes\.rdconf\ShellEx\PropertyHandler"; ValueType: string; ValueName: ""; ValueData: "{#PropsClass}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.rdconf\ShellEx"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\RouteDock.Settings"; ValueType: string; ValueName: "FullDetails"; ValueData: "{#PropsDetails}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Settings"; ValueType: string; ValueName: "InfoTip"; ValueData: "{#PropsTip}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Settings"; ValueType: string; ValueName: "PreviewDetails"; ValueData: "{#PropsPane}"
+Root: HKA; Subkey: "Software\Classes\.rdprofile\ShellEx\PropertyHandler"; ValueType: string; ValueName: ""; ValueData: "{#PropsClass}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.rdprofile\ShellEx"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\RouteDock.Profile"; ValueType: string; ValueName: "FullDetails"; ValueData: "{#PropsDetails}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Profile"; ValueType: string; ValueName: "InfoTip"; ValueData: "{#PropsTip}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Profile"; ValueType: string; ValueName: "PreviewDetails"; ValueData: "{#PropsPane}"
+Root: HKA; Subkey: "Software\Classes\.rdsnippet\ShellEx\PropertyHandler"; ValueType: string; ValueName: ""; ValueData: "{#PropsClass}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.rdsnippet\ShellEx"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\RouteDock.Snippet"; ValueType: string; ValueName: "FullDetails"; ValueData: "{#PropsDetails}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Snippet"; ValueType: string; ValueName: "InfoTip"; ValueData: "{#PropsTip}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Snippet"; ValueType: string; ValueName: "PreviewDetails"; ValueData: "{#PropsPane}"
+Root: HKA; Subkey: "Software\Classes\.rdprefab\ShellEx\PropertyHandler"; ValueType: string; ValueName: ""; ValueData: "{#PropsClass}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\.rdprefab\ShellEx"; Flags: uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab"; ValueType: string; ValueName: "FullDetails"; ValueData: "{#PropsDetails}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab"; ValueType: string; ValueName: "InfoTip"; ValueData: "{#PropsTip}"
+Root: HKA; Subkey: "Software\Classes\RouteDock.Prefab"; ValueType: string; ValueName: "PreviewDetails"; ValueData: "{#PropsPane}"
 
 [Icons]
 Name: "{autoprograms}\RouteDock"; Filename: "{app}\RouteDock.exe"; Tasks: startmenuicon
@@ -307,6 +341,22 @@ begin
   Result := Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE,
     ewWaitUntilTerminated, Code) and (Code = 0);
   Log(Format('Closing RouteDock (elevated: %d): exit code %d', [Ord(Elevated), Code]));
+end;
+
+{ Explorer may have the DLL open: such a file cannot be replaced or deleted, but renamed }
+procedure MoveAwayProps(Target: String);
+var
+  Dll: String;
+begin
+  Dll := ExpandConstant('{app}\routedock-props.dll');
+  if FileExists(Dll) and not DeleteFile(Dll) then
+    RenameFile(Dll, Target + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '.old');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    MoveAwayProps(ExpandConstant('{app}\routedock-props-'));
 end;
 
 { Before anything is copied (Restart Manager's own close comes later and cannot close a program running as
@@ -444,6 +494,9 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Cmd: String;
 begin
+  { (out of the program folder, so that it can go) }
+  if CurUninstallStep = usUninstall then
+    MoveAwayProps(AddBackslash(GetEnv('TEMP')) + 'routedock-props-');
   { remove "start at login" only if it points at this installation }
   if (CurUninstallStep = usUninstall) and RegQueryStringValue(HKCU, RunKey, 'RouteDock', Cmd) then
     if Pos(Lowercase(ExpandConstant('{app}')), Lowercase(Cmd)) > 0 then

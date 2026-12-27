@@ -402,10 +402,81 @@ pub fn register_file_type(exe: &Path) {
     let new = new.filter(|k| register_file_type_in(r"Software\Classes", *k, exe).is_ok()).count();
     let icons = crate::setfile::Content::ALL.into_iter();
     let icons = icons.filter(|k| renew_file_icon(HKEY_CLASSES_ROOT, "", r"Software\Classes\", *k, exe)).count();
-    if new + icons > 0 {
+    let details = register_details(HKEY_CLASSES_ROOT, "", r"Software\Classes", exe);
+    if new + icons + usize::from(details) > 0 {
         use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
     }
+}
+
+/// What reads the files for Explorer (native/props), beside RouteDock.exe
+#[cfg(windows)]
+const PROPS_DLL: &str = "routedock-props.dll";
+/// its class (props/src/handler.rs)
+#[cfg(windows)]
+const PROPS_CLASS: &str = "{3B6C1F0E-7D52-4C8A-9E41-5A0F2D8B6C17}";
+/// what Explorer shows of a file: in the Details tab, the tip and the details pane (tools/RouteDock.iss has the same)
+#[cfg(windows)]
+const SHOWN: [(&str, &str); 3] = [
+    (
+        "FullDetails",
+        "prop:System.PropGroup.Description;System.ApplicationName;System.Comment;\
+         System.ContentStatus;System.Document.DateCreated;\
+         System.PropGroup.FileSystem;System.ItemNameDisplay;System.ItemTypeText;System.ItemFolderPathDisplay;System.DateCreated;System.DateModified;\
+         System.Size;System.FileAttributes;System.FileOwner;System.ComputerName",
+    ),
+    (
+        "InfoTip",
+        "prop:System.ItemTypeText;System.ApplicationName;System.Comment;\
+         System.ContentStatus;System.DateModified;System.Size",
+    ),
+    (
+        "PreviewDetails",
+        "prop:System.ApplicationName;System.Comment;System.ContentStatus;\
+         *System.DateModified;*System.Size",
+    ),
+];
+
+/// The command starts `exe`.
+#[cfg(windows)]
+fn opens_with(command: &str, exe: &Path) -> bool {
+    command.to_lowercase().starts_with(&format!("\"{}\"", exe.display()).to_lowercase())
+}
+
+/// Explorer shows the details of the files that open with `exe`, by the DLL beside it. `from` in `root` is where that
+/// is looked up, below `to` it is written for this user. True: something was written.
+#[cfg(windows)]
+fn register_details(root: windows_sys::Win32::System::Registry::HKEY, from: &str, to: &str, exe: &Path) -> bool {
+    let dll = exe.with_file_name(PROPS_DLL);
+    if !dll.exists() {
+        return false;
+    }
+    let dll = dll.display().to_string();
+    let is = |key: &str| {
+        let value = reg::get(&reg::open_in(root, &format!("{from}{key}")).ok()?, "")?;
+        Some(value.as_str()?.to_string())
+    };
+    let put = |key: &str, name: &str, text: &str| {
+        reg::open(&format!(r"{to}\{key}"), true).and_then(|k| reg::set_str(&k, name, text)).is_ok()
+    };
+    let server = format!(r"CLSID\{PROPS_CLASS}\InprocServer32");
+    let mut written = false;
+    for kind in crate::setfile::Content::ALL {
+        let (key, _) = file_type(kind);
+        let handler = format!(r".{}\ShellEx\PropertyHandler", kind.ext());
+        if !is(&format!(r"{key}\shell\open\command")).is_some_and(|c| opens_with(&c, exe))
+            || (is(&handler).as_deref() == Some(PROPS_CLASS) && is(&server).as_deref() == Some(&dll))
+        {
+            continue;
+        }
+        // (the handler last: it is what says the rest is there)
+        written |= put(&format!(r"CLSID\{PROPS_CLASS}"), "", "RouteDock file details")
+            && put(&server, "", &dll)
+            && put(&server, "ThreadingModel", "Both")
+            && SHOWN.iter().all(|(name, what)| put(key, name, what))
+            && put(&handler, "", PROPS_CLASS);
+    }
+    written
 }
 
 #[cfg(windows)]
@@ -429,7 +500,7 @@ fn renew_file_icon(
         Some(value.as_str()?.to_lowercase())
     };
     let want = file_icon(kind, exe);
-    let ours = |command: String| command.starts_with(&format!("\"{}\"", exe.display()).to_lowercase());
+    let ours = |command: String| opens_with(&command, exe);
     let other = |icon: String| icon.contains(r"\routedock.exe") && icon != want.to_lowercase();
     text(r"shell\open\command").is_some_and(ours)
         && text("DefaultIcon").is_some_and(other)
@@ -1020,6 +1091,7 @@ mod tests {
     #[test]
     fn settings_files_open_with_the_app() {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+        let _turn = TEST_KEYS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = format!(r"Software\RouteDockTest\types-{}", std::process::id());
         for kind in crate::setfile::Content::ALL {
             register_file_type_in(&base, kind, Path::new(r"C:\Apps\Route Dock\RouteDock.exe")).unwrap();
@@ -1043,6 +1115,22 @@ mod tests {
         assert_eq!(text(icon), r#""C:\Apps\Route Dock\RouteDock.exe",-9"#);
         set(r"C:\mine.ico");
         assert!(!renew(exe));
+        // the details in Explorer: only with the DLL beside the program, and written once
+        assert!(!register_details(HKEY_CURRENT_USER, &below, &base, exe));
+        let dir = std::env::temp_dir().join(format!("routedock-props-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(PROPS_DLL), "").unwrap();
+        let here = dir.join("RouteDock.exe");
+        // (they open with another copy)
+        assert!(!register_details(HKEY_CURRENT_USER, &below, &base, &here));
+        register_file_type_in(&base, crate::setfile::Content::Settings, &here).unwrap();
+        assert!(register_details(HKEY_CURRENT_USER, &below, &base, &here));
+        assert!(!register_details(HKEY_CURRENT_USER, &below, &base, &here));
+        assert_eq!(text(r".rdconf\ShellEx\PropertyHandler"), PROPS_CLASS);
+        let server = text(&format!(r"CLSID\{PROPS_CLASS}\InprocServer32"));
+        assert_eq!(server.as_str().map(Path::new), Some(&*dir.join(PROPS_DLL)));
+        assert!(!reg::exists(HKEY_CURRENT_USER, &format!(r"{base}\.rdprefab\ShellEx")));
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(reg::exists(HKEY_CURRENT_USER, &base) && !reg::exists(HKEY_CURRENT_USER, &format!(r"{base}\none")));
         let path: Vec<u16> = base.encode_utf16().chain(Some(0)).collect();
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) };

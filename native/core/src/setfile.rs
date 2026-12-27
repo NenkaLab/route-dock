@@ -534,10 +534,94 @@ pub fn save(path: &Path, kind: Content, payload: &Payload, password: Option<&str
         }
         std::fs::rename(&tmp, &path).map_err(disk)
     });
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match &saved {
+        Err(_) => drop(std::fs::remove_file(&tmp)),
+        Ok(()) => {
+            if let Ok(head) = head(&file) {
+                label(&path, &head.meta, if head.key.is_some() { "all" } else { "none" });
+            }
+        }
     }
     saved
+}
+
+/// How much there is and whether it is encrypted, in the app's language: "Cards 2 · Exits 1 · Encrypted"
+#[cfg(not(windows))]
+fn told(meta: &Meta, encrypted: &str) -> String {
+    use crate::i18n::tr;
+    let n = meta.holds.unwrap_or_default();
+    let more = [
+        (tr("Other blocks"), n.others),
+        (tr("Routines"), n.routines),
+        (tr("Profiles"), n.profiles.unwrap_or(0)),
+        (tr("Snippets"), n.snippets.unwrap_or(0)),
+        (tr("Prefabs"), n.prefabs.unwrap_or(0)),
+    ];
+    let count = |(name, n): (String, usize)| format!("{name} {n}");
+    let mut all = vec![count((tr("Cards"), n.cards)), count((tr("Exits"), n.exits))];
+    all.extend(more.into_iter().filter(|(_, n)| *n > 0).map(count));
+    all.push(match encrypted {
+        "all" => tr("Encrypted"),
+        "secrets" => tr("Only passwords encrypted"),
+        _ => tr("Not encrypted"),
+    });
+    if meta.secrets_left_out {
+        all.push(tr("Without its passwords and keys"));
+    }
+    all.join(" · ")
+}
+
+/// What the file manager can show of a file without opening it: extended attributes, which Dolphin and others (Linux)
+/// and Spotlight (macOS) read. They are lost where a file goes through something that has none, and it is as good
+/// without them. (Windows reads the file itself: native/props.)
+pub fn label(path: &Path, meta: &Meta, encrypted: &str) {
+    #[cfg(not(windows))]
+    {
+        let app = format!("{} {}", meta.app, meta.app_version);
+        for (linux, macos, text) in [
+            ("user.xdg.comment", "com.apple.metadata:kMDItemDescription", told(meta, encrypted)),
+            ("user.xdg.publisher", "com.apple.metadata:kMDItemCreator", app),
+        ] {
+            let mac = cfg!(target_os = "macos");
+            let value = if mac { plist_text(&text) } else { text.into_bytes() };
+            let _ = set_attribute(path, if mac { macos } else { linux }, &value);
+        }
+    }
+    #[cfg(windows)]
+    let _ = (path, meta, encrypted);
+}
+
+#[cfg(not(windows))]
+fn set_attribute(path: &Path, name: &str, value: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let name = std::ffi::CString::new(name)?;
+    let (path, name, data) = (path.as_ptr(), name.as_ptr(), value.as_ptr().cast());
+    // SAFETY: two texts that end in a zero, and `value` with its length
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::setxattr(path, name, data, value.len(), 0, 0) };
+    #[cfg(not(target_os = "macos"))]
+    let r = unsafe { libc::setxattr(path, name, data, value.len(), 0) };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// a binary property list of one text, the form Spotlight takes
+#[cfg(any(test, not(windows)))]
+fn plist_text(text: &str) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().take(u16::MAX.into()).collect();
+    let mut out = b"bplist00".to_vec();
+    // (6: UTF-16 text; F and a two-byte number: its length)
+    out.extend([0x6f, 0x11]);
+    out.extend((units.len() as u16).to_be_bytes());
+    out.extend(units.iter().flat_map(|u| u.to_be_bytes()));
+    let table = out.len() as u64;
+    // where the only object is; then the sizes of an offset and a reference, how many objects, the top one, the table
+    out.push(8);
+    out.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+    for n in [1, 0, table] {
+        out.extend(n.to_be_bytes());
+    }
+    out
 }
 
 /// a new file, on the disk when this returns
@@ -860,6 +944,32 @@ mod tests {
         bad.profiles.as_mut().unwrap()[0].graph["outbounds"][0]["outbound"]["port"] = json!("443");
         let text = super::write(Content::Settings, &bad, Some(PW)).unwrap();
         assert_eq!(read(&text, PW).unwrap_err(), Error::Damaged("outbound.port".into()));
+    }
+
+    #[test]
+    fn a_text_as_a_property_list() {
+        let p = plist_text("카드 2");
+        assert_eq!(&p[..12], b"bplist00\x6f\x11\x00\x04");
+        assert_eq!((&p[12..14], p.len()), (&"카".encode_utf16().next().unwrap().to_be_bytes()[..], 12 + 8 + 1 + 32));
+        assert_eq!((p[20], p[p.len() - 1]), (8, 20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_saved_file_is_labelled() {
+        let (global, graph) = settings();
+        let path = std::env::temp_dir().join(format!("routedock-label-{}.rdconf", std::process::id()));
+        save(&path, &global, &graph, PW).unwrap();
+        let mut buf = [0u8; 200];
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let key = c"user.xdg.comment".as_ptr();
+        let n = unsafe { libc::getxattr(name.as_ptr(), key, buf.as_mut_ptr().cast(), buf.len()) };
+        // (a file system without them: nothing to see)
+        if let Ok(n) = usize::try_from(n) {
+            let text = std::str::from_utf8(&buf[..n]).unwrap();
+            assert!(text.contains(" 2 · ") && !text.contains("h.example"), "{text}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
