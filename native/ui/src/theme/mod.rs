@@ -82,6 +82,11 @@ impl Theme {
         &cx.global::<Self>().colors
     }
 
+    pub fn caution(cx: &App) -> color::Caution {
+        let t = Self::get(cx);
+        color::caution(t.dark, t.settings.contrast)
+    }
+
     /// Changes the settings and redraws every window.
     pub fn update(cx: &mut App, f: impl FnOnce(&mut ThemeSettings)) {
         let mut settings = cx.global::<Self>().settings;

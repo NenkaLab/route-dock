@@ -292,6 +292,7 @@ impl LockSettings {
         self.error = None;
         let open = self.open.clone();
         for (i, f) in self.fields.iter().enumerate() {
+            let digits = matches!(open, Some(Open::Setup { pin: true, .. } | Open::Add { kind: "pin", .. }));
             let shown = open.as_ref().and_then(|o| labels(o).into_iter().find(|l| l.0 == i));
             let text = match &open {
                 Some(Open::Rename(id)) if i == NAME => {
@@ -309,6 +310,7 @@ impl LockSettings {
                 if let Some((_, label, secret)) = shown {
                     f.set_label(label);
                     f.set_secret(secret);
+                    f.set_digits(digits);
                 }
             });
         }

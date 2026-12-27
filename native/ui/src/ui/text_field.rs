@@ -1,8 +1,8 @@
 //! M3 Expressive text field (its frame is in `field`; the label moves up inside it) with IME input (Hangul composition is shown
 //! underlined while composing). The editing rules are in `text_edit`; this file is the GPUI side: actions, the
-//! platform input handler and painting the line. A secret is shown as dots, with an eye button that shows it. Based on GPUI's `examples/input.rs` (Apache-2.0, Zed Industries).
+//! platform input handler and painting the line. A secret is shown as dots, with an eye button that shows it, and says what the keyboard does to it unseen (`typing`). Based on GPUI's `examples/input.rs` (Apache-2.0, Zed Industries).
 
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
@@ -17,10 +17,12 @@ use super::{
     Icon, IconButton, StyledExt,
     edit_menu::{self, EditMenu, Edits},
     field::{self, FieldExt, Look},
+    ring_inside,
 };
 use crate::{
     text_edit::EditState,
     theme::{Theme, typescale},
+    typing,
 };
 
 actions!(
@@ -47,6 +49,9 @@ const CONTEXT: &str = "TextField";
 
 /// what an input method is told a secret is made of
 pub const DOT: char = '\u{2022}';
+
+/// how often the keyboard is looked at: no event tells that the input method was switched
+const LOOK: Duration = Duration::from_millis(200);
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
@@ -89,6 +94,11 @@ pub struct TextField {
     /// the eye button was pressed: the secret is shown as it is, until it is pressed again or the field is gone from
     /// the window (its dialog closed, another page, the lock screen)
     revealed: bool,
+    /// a secret of digits (a PIN)
+    digits: bool,
+    /// the keyboard as last drawn, and whether it is being looked at
+    keys: typing::Keys,
+    watching: bool,
     /// the supporting text says what is wrong (error colours)
     error: bool,
     edit: EditState,
@@ -115,6 +125,9 @@ impl TextField {
             says: None,
             secret: false,
             revealed: false,
+            digits: false,
+            keys: Default::default(),
+            watching: false,
             error: false,
             edit: EditState::default(),
             layout: None,
@@ -182,6 +195,11 @@ impl TextField {
         self.revealed &= secret;
     }
 
+    /// Only digits go in: what the keyboard does to letters is not said.
+    pub fn set_digits(&mut self, digits: bool) {
+        self.digits = digits;
+    }
+
     /// A secret is dots again (the field is used for something else from now on).
     pub fn conceal(&mut self) {
         self.revealed = false;
@@ -208,6 +226,33 @@ impl TextField {
     /// a place in what the field shows -> the offset in the text
     fn real(&self, offset: usize) -> usize {
         if self.masked() { self.edit.unmasked(offset) } else { offset }
+    }
+
+    fn watched(&self, window: &Window) -> bool {
+        self.secret && window.is_window_active() && self.focus.is_focused(window)
+    }
+
+    /// Draws the field again when the keyboard changed, for as long as a secret is typed in it.
+    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.watching, true) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                let go_on = this.update_in(cx, |this, window, cx| {
+                    this.watching = this.watched(window);
+                    if this.watching && typing::keys(window) != this.keys {
+                        cx.notify();
+                    }
+                    this.watching
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -478,6 +523,15 @@ impl Render for TextField {
                 self.revealed = false;
             }
         }
+        // (what is wrong comes first)
+        let hint = if self.watched(window) {
+            self.watch(window, cx);
+            self.keys = typing::keys(window);
+            typing::hint(self.keys, &self.edit.text, self.digits).filter(|_| !self.error).map(SharedString::from)
+        } else {
+            None
+        };
+        let caution = Theme::caution(cx);
         let eye = self.secret.then(|| {
             let (icon, does) = if self.revealed { ("visibility_off", tr("Hide")) } else { ("visibility", tr("Show")) };
             let name = if label.is_empty() { does } else { format!("{does}: {label}") };
@@ -487,7 +541,7 @@ impl Render for TextField {
             }));
             field::end_button(button, look, &c)
         });
-        let hint = (search && self.edit.text.is_empty())
+        let named = (search && self.edit.text.is_empty())
             .then(|| div().absolute().inset_0().truncate().text_color(c.on_surface_variant).child(label.clone()));
 
         let input = div()
@@ -496,7 +550,7 @@ impl Render for TextField {
             .aria_label(label.clone())
             // (a secret is not read out while it is dots)
             .aria_value(SharedString::from(if self.masked() { self.edit.masked() } else { self.edit.text.clone() }))
-            .when_some(self.says.clone().or(self.supporting.clone()), |d, s| d.aria_description(s))
+            .when_some(hint.clone().or(self.says.clone()).or(self.supporting.clone()), |d, s| d.aria_description(s))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -529,9 +583,10 @@ impl Render for TextField {
             .flex()
             .gap(px(field::PAD))
             .when(!search, |d| d.field(look, &c))
+            .when(hint.is_some(), |d| d.shadow(ring_inside(caution.line)))
             .when(eye.is_some(), |d| d.pr(px(field::PAST_BUTTON)))
             .when(search, |d| d.relative().w_full().type_style(typescale::BODY_LARGE).text_color(c.on_surface))
-            .children(hint)
+            .children(named)
             .child(
                 div()
                     .flex_1()
@@ -558,6 +613,18 @@ impl Render for TextField {
             .gap(px(2.))
             .w_full()
             .child(div().relative().w_full().child(input).children(eye))
+            .when_some(hint, |d, s| {
+                d.child(
+                    div()
+                        .px(px(field::PAD))
+                        .flex()
+                        .gap(px(4.))
+                        .type_style(typescale::BODY_SMALL)
+                        .text_color(caution.text)
+                        .child(Icon::new("info").size(px(16.)).color(caution.text))
+                        .child(div().flex_1().min_w(px(0.)).child(s)),
+                )
+            })
             .when_some(self.supporting.clone().filter(|_| !self.in_row), |d, s| {
                 d.child(
                     div()
@@ -838,6 +905,35 @@ mod tests {
         assert_eq!(told(&mut cx), "\u{2022}".repeat(4));
         f.update(&mut cx, |f, _| f.set_secret(false));
         assert_eq!(told(&mut cx), "\u{1f600}\u{d55c}b");
+    }
+
+    #[gpui::test]
+    fn a_secret_says_what_the_keyboard_does(cx: &mut TestAppContext) {
+        let (_, f, mut cx) = secret(cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        // (looked at now, what it says, what was drawn is what is)
+        let said = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(LOOK);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let f = f.read(cx);
+                (f.watching, typing::hint(f.keys, &f.edit.text, f.digits), f.keys == typing::keys(window))
+            })
+        };
+        assert_eq!(said(&mut cx), (true, None, true));
+        cx.simulate_capslock_change(true);
+        assert_eq!(said(&mut cx).1, Some(tr("Caps Lock is on")));
+        cx.simulate_capslock_change(false);
+        // (switched with no event: seen by looking)
+        typing::tests::SCRIPT.set(Some(typing::Script::Hangul));
+        assert_eq!(said(&mut cx).1, Some(tr("Hangul input is on")));
+        f.update(&mut cx, |f, _| f.set_digits(true));
+        assert_eq!(said(&mut cx).1, None);
+        // nothing is looked at once the keys go elsewhere
+        cx.update(|window, cx| window.blur(cx));
+        assert!(!said(&mut cx).0);
+        typing::tests::SCRIPT.set(None);
     }
 
     #[test]
