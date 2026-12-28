@@ -116,3 +116,25 @@ pub async fn sign(mut hello: Value, nonce: &str) -> Value {
     }
     hello
 }
+
+/// What the browser says of the device, where it does (Chromium's, over HTTPS): its system's version, model, processor.
+pub async fn device() -> Value {
+    let asked = async {
+        let nav = web_sys::window().ok_or(JsValue::NULL)?.navigator();
+        let data = Reflect::get(&nav, &"userAgentData".into())?;
+        let ask: js_sys::Function = Reflect::get(&data, &"getHighEntropyValues".into())?.dyn_into()?;
+        let what = Array::of4(&"platformVersion".into(), &"model".into(), &"architecture".into(), &"bitness".into());
+        let told = JsFuture::from(ask.call1(&data, &what)?.dyn_into::<Promise>()?).await?;
+        let text = |k: &str| Reflect::get(&told, &k.into()).ok().and_then(|v| v.as_string()).unwrap_or_default();
+        let (name, version) = (text("platform"), text("platformVersion"));
+        let system = match version.split('.').next().and_then(|v| v.parse::<u32>().ok()) {
+            // (Windows counts its API's versions there)
+            Some(13..) if name == "Windows" => "Windows 11".into(),
+            Some(1..) if name == "Windows" => "Windows 10".into(),
+            _ => format!("{name} {version}"),
+        };
+        let cpu = [text("architecture"), text("bitness")].join(" ");
+        Ok::<_, JsValue>(json!({"system": system.trim(), "model": text("model"), "cpu": cpu.trim()}))
+    };
+    asked.await.unwrap_or_default()
+}

@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 67] = [
+const CHANGE_CMDS: [&str; 75] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -78,6 +78,14 @@ const CHANGE_CMDS: [&str; 67] = [
     "web_app_account_password",
     "web_app_account_remove",
     "web_app_account_heard",
+    "web_ask_answer",
+    "web_app_join_yes",
+    "web_app_join_no",
+    "web_app_devices",
+    "web_app_device_edit",
+    "web_app_device_remove",
+    "web_app_device_keep",
+    "web_app_temp_end",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
@@ -900,7 +908,8 @@ impl Controller {
                 match r {
                     Ok(keys) => {
                         // (unlocked with the window open: a change being confirmed; the panel only opens)
-                        let change = !panel && !self.ui_locked();
+                        let notice = self.clients.get(&n).is_some_and(|c| c.notice);
+                        let change = notice || !panel && !self.ui_locked();
                         if Vault::load(&dir).is_ok_and(|v| v.otp_needed(&keys, change)) {
                             self.lock.otp_wait = Some(OtpWait { n, keys, disable: false, tray: panel });
                             self.send_to(n, &json!({"ev": "lock_otp", "lock": self.lock_json()}));
@@ -1051,6 +1060,9 @@ impl Controller {
         if self.clients.get(&n).is_some_and(|c| c.ask) {
             return self.shortcut_unlocked(keys);
         }
+        if self.clients.get(&n).is_some_and(|c| c.notice) {
+            return self.notice_unlocked(n, &keys);
+        }
         let Ok(vault) = Vault::load(&self.lock_dir()) else { return };
         let was_open = self.lock.data_open;
         self.lock_opened(keys, &vault, false);
@@ -1064,6 +1076,30 @@ impl Controller {
             self.resend_hello();
         }
         self.lock_broadcast();
+    }
+
+    /// The window that tells of the web app's requests sends an answer. Letting somebody in, or a change through, takes
+    /// what a change of the settings takes; nothing else is unlocked by it.
+    pub(super) fn notice_command(&mut self, n: u64, v: &Value) {
+        let free = !self.lock.enabled || v["answer"] == "no" || v["answer"] == "seen";
+        if self.lock.data_open && (free || self.lock.may_change && self.lock.grace()) {
+            return self.do_command(n, v);
+        }
+        self.lock.pending.insert(n, vec![v.clone()]);
+        let msg = json!({"ev": "lock_confirm", "admin": self.lock.admin_separate, "lock": self.lock_json()});
+        self.send_to(n, &msg);
+    }
+
+    fn notice_unlocked(&mut self, n: u64, keys: &Keys) {
+        let may = Vault::load(&self.lock_dir()).is_ok_and(|v| v.may_change(keys));
+        if !may || !self.lock.data_open {
+            let msg =
+                json!({"ev": "lock_error", "code": "admin_needed", "wait": 0, "left": null, "lock": self.lock_json()});
+            return self.send_to(n, &msg);
+        }
+        for v in self.lock.pending.remove(&n).unwrap_or_default() {
+            self.do_command(n, &v);
+        }
     }
 
     /// too many wrong tries: the settings are gone, RouteDock starts over without a lock

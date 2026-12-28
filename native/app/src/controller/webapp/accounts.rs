@@ -13,8 +13,8 @@ pub(in crate::controller) const COMMANDS: [&str; 5] = [
     "web_app_account_heard",
 ];
 
-const NAME: usize = 60;
-const NOTE: usize = 200;
+pub(super) const NAME: usize = 60;
+pub(super) const NOTE: usize = 200;
 /// accounts at most
 const MOST: usize = 100;
 
@@ -150,6 +150,10 @@ impl Controller {
             return self.web_error(n, "wait");
         }
         let Some(w) = self.web(n) else { return };
+        // (one let in for a while has no account to confirm with)
+        if w.session.is_some() && self.web_account(n).is_none() {
+            return self.web_refused(n);
+        }
         if w.key.is_none() {
             return self.web_error(n, "no_key");
         }
@@ -232,30 +236,55 @@ impl Controller {
         }
     }
 
+    /// A session for browser `n`: of `account`, or of nobody and for a while (until when, and the device's name).
+    pub(super) fn web_app_begin(&mut self, n: u64, account: Option<&str>, temp: Option<(Instant, String)>) {
+        let now = Instant::now();
+        let Some(w) = self.web(n) else { return };
+        let Some(own) = w.key.clone() else { return };
+        let (from, name) = (w.peer.from, w.peer.name.clone());
+        let account = account.and_then(|a| self.webapp.accounts.get(a)).map(|a| (a.id.clone(), a.user.clone()));
+        let (account, user) = account.unwrap_or_default();
+        let grace = temp.is_none().then(|| now + self.web_app_grace());
+        let (until, called) = temp.map_or((None, String::new()), |(t, c)| (Some(t), c));
+        let token = routedock_core::util::random_hex(32);
+        let key = hash(&token);
+        let session = Session {
+            key: own,
+            id: routedock_core::util::random_hex(4),
+            account,
+            user,
+            from,
+            name,
+            at: lock::now(),
+            since: now,
+            used: now,
+            grace,
+            admin: None,
+            temp: until,
+            called,
+            left: None,
+        };
+        let who = session.who();
+        self.webapp.sessions.insert(key.clone(), session);
+        let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &who);
+        self.web_note(Level::Info, &msg);
+        self.web_tell(n, json!({"ev": "web_session", "session": token}));
+        self.web_app_enter(n, key);
+        self.web_device_seen(n);
+        self.web_accounts_save();
+    }
+
     /// The password was right: the browser is signed in, or what waited is done.
     fn web_allowed(&mut self, n: u64, account: &str) {
         let now = Instant::now();
         let grace = Some(now + self.web_app_grace());
         let Some(w) = self.web(n) else { return };
-        let Some(own) = w.key.clone() else { return };
-        let (from, name, stranger) = (w.peer.from, w.peer.name.clone(), w.session.is_none());
+        let (from, stranger) = (w.peer.from, w.session.is_none());
         self.webapp.fails.remove(&from);
         if stranger {
             let Some(a) = self.webapp.accounts.get_mut(account) else { return };
             (a.last, a.forgot) = (lock::now(), 0);
-            let (account, user) = (a.id.clone(), a.user.clone());
-            self.web_accounts_save();
-            let token = routedock_core::util::random_hex(32);
-            let key = hash(&token);
-            let (id, at) = (routedock_core::util::random_hex(4), lock::now());
-            let session =
-                Session { key: own, id, account, user, from, name, at, since: now, used: now, grace, admin: None };
-            let who = session.who();
-            self.webapp.sessions.insert(key.clone(), session);
-            let msg = tr("Web app: a browser signed in ({address})").replace("{address}", &who);
-            self.web_note(Level::Info, &msg);
-            self.web_tell(n, json!({"ev": "web_session", "session": token}));
-            return self.web_app_enter(n, key);
+            return self.web_app_begin(n, Some(account), None);
         }
         let Some(s) = self.web_session(n) else { return };
         (s.used, s.grace) = (now, grace);

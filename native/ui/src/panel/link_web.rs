@@ -251,7 +251,8 @@ async fn talk(
                         }
                     }
                     "web_nonce" => {
-                        let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept()}));
+                        let device = crate::webkey::device().await;
+                        let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));
                         let hello = crate::webkey::sign(hello, v["nonce"].as_str().unwrap_or("")).await;
                         let _ = out.send_with_str(&hello.to_string());
                         let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());

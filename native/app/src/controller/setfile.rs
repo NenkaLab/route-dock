@@ -10,7 +10,12 @@ use std::io::Read;
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
 /// somebody else could name any), who is signed in to this PC's dashboard, and whether this PC can be reached by the web
 /// app.
-const KEPT: [&str; 9] = [
+const KEPT: [&str; 14] = [
+    "web_app_join",
+    "web_app_join_day",
+    "web_app_join_until",
+    "web_app_devices",
+    "web_app_temp",
     "singbox_path",
     "hysteria_path",
     "web_ui_sessions",

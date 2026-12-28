@@ -28,6 +28,11 @@ pub enum Page {
     /// asked for an account, or told of a forgotten password: what now
     Joined,
     Told,
+    /// this browser is not known: it may ask to be let in, waits, was refused, or was turned off
+    Device,
+    Waiting,
+    Refused,
+    Off,
 }
 
 const USER: usize = 0;
@@ -42,8 +47,24 @@ impl Page {
             Page::Renew => &[NEW, AGAIN],
             Page::Join => &[USER, NEW, AGAIN, NAME, NOTE],
             Page::Forgot => &[USER],
+            Page::Device => &[NAME],
             _ => &[],
         }
+    }
+
+    /// The page for what the core says of this browser.
+    fn of_device(state: &str) -> Self {
+        match state {
+            "" => Page::Enter,
+            "waiting" => Page::Waiting,
+            "refused" => Page::Refused,
+            "off" => Page::Off,
+            _ => Page::Device,
+        }
+    }
+
+    fn at_the_door(self) -> bool {
+        matches!(self, Page::Device | Page::Waiting | Page::Refused | Page::Off)
     }
 
     fn words(self) -> (&'static str, &'static str, &'static str) {
@@ -72,6 +93,18 @@ impl Page {
                 "If there is an account with that ID, ask the admin for its new password",
                 "Back to sign in",
             ),
+            Page::Device => (
+                "This device is not registered",
+                "Only registered devices can sign in here. The admin sees your request and decides",
+                "Ask to be let in",
+            ),
+            Page::Waiting => (
+                "Waiting for approval",
+                "The admin sees the same number. This page goes on by itself once you are let in",
+                "",
+            ),
+            Page::Refused => ("The request was refused", "You can ask again in 10 minutes", ""),
+            Page::Off => ("This device was turned off", "Ask the admin to turn it on again", ""),
         }
     }
 }
@@ -83,6 +116,9 @@ pub struct Door {
     fields: [Entity<TextField>; 5],
     /// new accounts can be asked for
     join: bool,
+    /// what this browser is to the core, and the number that shows it is this one that asks
+    device: String,
+    code: String,
     sent: bool,
     refused: usize,
     /// the keys go to the page's first field when next drawn
@@ -109,6 +145,8 @@ impl Door {
             form,
             fields,
             join: false,
+            device: String::new(),
+            code: String::new(),
             sent: false,
             refused: 0,
             to_field: None,
@@ -120,6 +158,17 @@ impl Door {
     pub fn core_event(&mut self, v: &Value, cx: &mut Context<Self>) -> bool {
         if let Some(on) = v["lock"]["join"].as_bool() {
             self.join = on;
+        }
+        if let Some(device) = v["lock"]["device"].as_str() {
+            self.device = device.into();
+            self.code = v["lock"]["code"].as_str().unwrap_or("").into();
+            let to = Page::of_device(device);
+            // (an account is asked for from a browser that is not known too)
+            let stays = matches!(self.page, Page::Join | Page::Joined) || !to.at_the_door() && !self.page.at_the_door();
+            if !stays && to != self.page {
+                self.show(to, cx);
+                return true;
+            }
         }
         cx.notify();
         match v["ev"].as_str().unwrap_or("") {
@@ -142,6 +191,8 @@ impl Door {
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        // (nobody signs in from a browser that is not known)
+        let page = if page == Page::Enter { Page::of_device(&self.device) } else { page };
         let user = self.form.read(cx).user_typed(cx);
         self.page = page;
         self.sent = false;
@@ -150,6 +201,7 @@ impl Door {
                 USER => tr("ID"),
                 NEW => tr("New password"),
                 AGAIN => tr("New password again"),
+                NAME if page == Page::Device => tr("What is this device called?"),
                 NAME => tr("Your name"),
                 _ => tr("A message for the admin (optional)"),
             };
@@ -218,6 +270,7 @@ impl Door {
             Page::Join => json!({"cmd": "web_join", "user": user, "text": new, "name": self.text(NAME, cx),
                 "note": self.text(NOTE, cx)}),
             Page::Forgot => json!({"cmd": "web_forgot", "user": user}),
+            Page::Device => json!({"cmd": "web_ask", "name": self.text(NAME, cx)}),
             _ => return self.show(Page::Enter, cx),
         };
         self.sent = true;
@@ -257,7 +310,7 @@ impl Render for Door {
         let (title, why, button) = page.words();
         let title = if title == "RouteDock" { title.to_string() } else { tr(title) };
         let entering = page == Page::Enter;
-        let code = entering && self.form.read(cx).step == Step::Code;
+        let two = entering && self.form.read(cx).step == Step::Code;
         let badge = if window.viewport_size().height < px(600.) || page == Page::Join { 56. } else { 96. };
         let head = [
             crate::ui::badge(if entering { "login" } else { "person" }, badge, &c).into_any_element(),
@@ -278,10 +331,19 @@ impl Render for Door {
                 .child(tr(why))
                 .into_any_element(),
         ];
+        let code = (page == Page::Waiting && !self.code.is_empty()).then(|| {
+            let (a, b) = self.code.split_at(self.code.len() / 2);
+            div()
+                .type_style(typescale::DISPLAY_SMALL.emphasized())
+                .figures()
+                .text_color(c.primary)
+                .debug_selector(|| "door-code".into())
+                .child(format!("{a} {b}"))
+        });
         let body = if entering {
             let more = [
-                (!code).then(|| self.link("door-forgot", tr("Forgot your password?"), Page::Forgot, cx)),
-                (!code && self.join).then(|| self.link("door-join", tr("Request an account"), Page::Join, cx)),
+                (!two).then(|| self.link("door-forgot", tr("Forgot your password?"), Page::Forgot, cx)),
+                (!two && self.join).then(|| self.link("door-join", tr("Request an account"), Page::Join, cx)),
             ];
             div()
                 .flex()
@@ -314,18 +376,23 @@ impl Render for Door {
                         .flex()
                         .justify_end()
                         .gap(px(8.))
-                        .when(!done, |d| {
+                        .when(!done && page != Page::Device, |d| {
                             d.child(
                                 Button::new("door-back", tr("Cancel"))
                                     .style(ButtonStyle::Text)
                                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                             )
                         })
-                        .child(
-                            Button::new("door-submit", tr(button))
-                                .disabled(self.sent)
-                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                        ),
+                        .when(page.at_the_door() && self.join, |d| {
+                            d.child(self.link("door-join", tr("Request an account"), Page::Join, cx))
+                        })
+                        .when(!button.is_empty(), |d| {
+                            d.child(
+                                Button::new("door-submit", tr(button))
+                                    .disabled(self.sent)
+                                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                            )
+                        }),
                 )
         };
         div()
@@ -335,6 +402,7 @@ impl Render for Door {
             .items_center()
             .gap(px(16.))
             .children(head)
+            .children(code)
             .child(div().w_full().pt(px(8.)).child(body))
     }
 }
@@ -407,5 +475,22 @@ mod tests {
         assert_eq!(sent.borrow_mut().split_off(0), [json!({"cmd": "web_forgot", "user": "mina"})]);
         assert!(tell(json!({"ev": "lock_told", "what": "forgot"}), cx));
         assert_eq!(door.read_with(cx, |d, _| d.page), Page::Told);
+        // only known devices: it asks, waits with its number, and signs in once it is known
+        let with = |device: &str| {
+            let mut lock = lock.clone();
+            (lock["device"], lock["code"]) = (json!(device), json!("123456"));
+            json!({"ev": "lock", "lock": lock})
+        };
+        tell(with("new"), cx);
+        assert_eq!(door.read_with(cx, |d, _| d.page), Page::Device);
+        door.update(cx, |d, cx| d.submit(cx));
+        assert_eq!(sent.borrow_mut().split_off(0), [json!({"cmd": "web_ask", "name": ""})]);
+        for (device, page) in [("waiting", Page::Waiting), ("refused", Page::Refused), ("off", Page::Off)] {
+            tell(with(device), cx);
+            assert_eq!(door.read_with(cx, |d, _| d.page), page);
+            assert_eq!(cx.debug_bounds("door-code").is_some(), page == Page::Waiting);
+        }
+        tell(with(""), cx);
+        assert_eq!(door.read_with(cx, |d, _| d.page), Page::Enter);
     }
 }

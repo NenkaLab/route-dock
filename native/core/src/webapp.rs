@@ -83,6 +83,10 @@ pub struct Peer {
     pub name: String,
     /// the address the page has in the browser ("https://pc.example:8892")
     pub origin: String,
+    /// from an address of this PC, though not over its loopback (through a card, say)
+    pub own: bool,
+    /// "TLS 1.3"; "": without it
+    pub tls: &'static str,
     tx: mpsc::Sender<String>,
     known: Arc<AtomicBool>,
 }
@@ -193,6 +197,15 @@ enum Way {
     /// plain HTTP within this PC
     Here,
     Tls,
+}
+
+/// One connection: who is at its other end, and how.
+#[derive(Clone, Copy)]
+struct Via {
+    way: Way,
+    from: IpAddr,
+    own: bool,
+    tls: &'static str,
 }
 
 struct Ctx {
@@ -462,11 +475,16 @@ async fn connection(s: tokio::net::TcpStream, peer: SocketAddr, ctx: Arc<Ctx>) {
         let accept = tokio_rustls::TlsAcceptor::from(config).accept(s);
         if let Ok(Ok(s)) = tokio::time::timeout(HANDSHAKE, accept).await {
             let h2 = s.get_ref().1.alpn_protocol() == Some(b"h2");
-            let answer = move |req| answer(req, Way::Tls, from, &ctx);
+            let tls = match s.get_ref().1.protocol_version() {
+                Some(rustls::ProtocolVersion::TLSv1_3) => "TLS 1.3",
+                _ => "TLS 1.2",
+            };
+            let via = Via { way: Way::Tls, from, own, tls };
+            let answer = move |req| answer(req, via, &ctx);
             if h2 { serve2(s, answer).await } else { serve(s, answer).await }
         }
     } else if here {
-        serve(s, move |req| answer(req, Way::Here, from, &ctx)).await;
+        serve(s, move |req| answer(req, Via { way: Way::Here, from, own, tls: "" }, &ctx)).await;
     } else {
         // (not sent on to https: the secret path would go out in the clear first, each time)
         serve(s, |_| {
@@ -578,7 +596,7 @@ async fn connection3(new: quinn::Incoming, ctx: Arc<Ctx>) {
         let ctx = ctx.clone();
         asked.spawn(tokio::time::timeout(ANSWER, async move {
             let Ok((req, mut to)) = req.resolve_request().await else { return };
-            let (head, body) = answer(req, Way::Tls, from, &ctx).into_parts();
+            let (head, body) = answer(req, Via { way: Way::Tls, from, own, tls: "TLS 1.3" }, &ctx).into_parts();
             if to.send_response(http::Response::from_parts(head, ())).await.is_ok() {
                 let body = http_body_util::BodyExt::collect(body).await.unwrap_or_default().to_bytes();
                 let _ = to.send_data(body).await;
@@ -652,7 +670,7 @@ fn own_robots(ctx: &Ctx) -> Option<Vec<u8>> {
     Some(text)
 }
 
-fn answer<B>(mut req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn answer<B>(mut req: http::Request<B>, via: Via, ctx: &Arc<Ctx>) -> Answer {
     // (HTTP/2 and 3 name the host in the address; where both do, they must agree)
     if req.version() >= http::Version::HTTP_2
         && let Some(name) = req.uri().authority().and_then(|a| HeaderValue::from_str(a.as_str()).ok())
@@ -668,23 +686,23 @@ fn answer<B>(mut req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) 
         return plain(200, "text/plain; charset=utf-8", text);
     }
     let own = ctx.robots.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|f| f.is_file());
-    let mut r = allowed(req, way, from, ctx);
+    let mut r = allowed(req, via, ctx);
     if !own {
         r.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     r
 }
 
-fn allowed<B>(req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn allowed<B>(req: http::Request<B>, via: Via, ctx: &Arc<Ctx>) -> Answer {
     let h = req.headers();
-    if way == Way::Here {
+    if via.way == Way::Here {
         // (a proxy on this PC brings others in as if they were here)
         let brought = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
         let Some(host) = own_host(h, ctx.port).filter(|_| !brought.iter().any(|b| h.contains_key(*b))) else {
             return plain(403, "text/plain; charset=utf-8", "This address is for this PC only.");
         };
         let host = host.to_string();
-        return page(req, way, &host, from, ctx);
+        return page(req, via, &host, ctx);
     }
     let tls = ctx.tls.read().unwrap_or_else(|e| e.into_inner());
     let known = tls.as_ref().and_then(|t| Some((certified_host(h, &t.names)?.to_string(), t.public)));
@@ -692,7 +710,7 @@ fn allowed<B>(req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> 
     let Some((host, public)) = known else {
         return plain(403, "text/plain; charset=utf-8", "This name is not in the certificate.");
     };
-    let mut r = page(req, way, &host, from, ctx);
+    let mut r = page(req, via, &host, ctx);
     // (with a certificate browsers do not trust it would take away "continue anyway")
     if public {
         r.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
@@ -707,7 +725,7 @@ fn allowed<B>(req: http::Request<B>, way: Way, from: IpAddr, ctx: &Arc<Ctx>) -> 
     r
 }
 
-fn page<B>(req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn page<B>(req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -> Answer {
     let path = req.uri().path().strip_prefix('/').and_then(|p| p.split_once('/'));
     let Some((secret, name)) = path else { return plain(404, "text/plain", "") };
     if !same(secret, &ctx.secret) {
@@ -718,7 +736,7 @@ fn page<B>(req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<
     }
     let notice = ctx.notice.read().unwrap_or_else(|e| e.into_inner()).clone();
     if name == "ws" {
-        return if notice.is_some() { plain(403, "text/plain", "") } else { upgrade(req, way, host, from, ctx) };
+        return if notice.is_some() { plain(403, "text/plain", "") } else { upgrade(req, via, host, ctx) };
     }
     if let Some((title, text)) = notice {
         return if name.is_empty() { notice_page(&title, &text) } else { plain(404, "text/plain", "") };
@@ -735,7 +753,7 @@ fn page<B>(req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<
     }
     if name == "index.html" {
         // (Safari does not take 'self' for a WebSocket)
-        let ws = if way == Way::Tls { "wss" } else { "ws" };
+        let ws = if via.way == Way::Tls { "wss" } else { "ws" };
         let policy = format!(
             "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' {}; style-src 'unsafe-inline'; \
              connect-src 'self' {ws}://{host}; img-src 'self' data: blob:; font-src 'self' data: blob:; manifest-src 'self'; \
@@ -778,14 +796,14 @@ fn notice_page(title: &str, text: &str) -> Answer {
 }
 
 /// The WebSocket, for a page of this server only.
-fn upgrade<B>(mut req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx: &Arc<Ctx>) -> Answer {
+fn upgrade<B>(mut req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -> Answer {
     if req.version() != http::Version::HTTP_11 {
         return plain(400, "text/plain", "");
     }
     let h = req.headers();
     let has =
         |name, what: &str| one(h, name).is_some_and(|v| v.split(',').any(|w| w.trim().eq_ignore_ascii_case(what)));
-    let scheme = if way == Way::Tls { "https" } else { "http" };
+    let scheme = if via.way == Way::Tls { "https" } else { "http" };
     if one(h, header::ORIGIN) != Some(&format!("{scheme}://{host}")) {
         return plain(403, "text/plain", "");
     }
@@ -808,7 +826,8 @@ fn upgrade<B>(mut req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
-            talk(io, |tx, known| Peer { from, name, origin, tx, known }, &ctx).await;
+            talk(io, |tx, known| Peer { from: via.from, name, origin, own: via.own, tls: via.tls, tx, known }, &ctx)
+                .await;
         }
         ctx.open.fetch_sub(1, Ordering::SeqCst);
     });

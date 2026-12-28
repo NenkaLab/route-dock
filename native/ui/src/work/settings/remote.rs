@@ -68,6 +68,11 @@ impl Settings {
         self.value("web_ui_cert_file").as_str().filter(|_| files).unwrap_or("")
     }
 
+    /// The browsers signed in.
+    pub fn browsers(&self) -> &[Value] {
+        self.core["values"]["web_app_browsers"].as_array().map_or(&[], Vec::as_slice)
+    }
+
     /// The web app: on and off at once, its port with the other settings.
     fn web_app(&self) -> Vec<Row> {
         let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();
@@ -131,7 +136,7 @@ impl Settings {
         if self.value("web_app_port_own") == &json!(true) {
             out.push(row("web_app_port", "Web app port", "", PORT));
         }
-        let browsers = self.core["values"]["web_app_browsers"].as_array().map_or(&[][..], Vec::as_slice);
+        let browsers = self.browsers();
         for b in browsers {
             let text = |k: &str| b[k].as_str().unwrap_or("").to_string();
             let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Browser"));
@@ -238,6 +243,7 @@ impl Settings {
 
         out.push(section("Web app", self.web_app()));
         out.push(section("Web accounts", self.account_rows()));
+        out.push(section("Registered devices", self.device_rows()));
         // (one certificate for both)
         if on("web_app_remote") && !on("web_ui") {
             out.push(section("HTTPS", self.https()));

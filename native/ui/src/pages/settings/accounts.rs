@@ -20,7 +20,7 @@ use crate::{
         text_field::{TextChanged, TextField},
     },
     work::settings::{
-        Row,
+        Row, Settings,
         accounts::{MANAGE, RIGHTS, SETS, called, rights_of, set_of},
     },
 };
@@ -36,6 +36,10 @@ enum Open {
     Password(Value),
     /// somebody who asked for an account
     Join(Value),
+    /// what is known of a device
+    Device(Value),
+    /// only registered devices from now on: the browsers signed in are registered, or not
+    Devices(usize),
 }
 
 const USER: usize = 0;
@@ -49,13 +53,15 @@ impl Open {
             Open::New { .. } => &[USER, PASSWORD, NAME, NOTE],
             Open::Edit(_) | Open::Join(_) => &[NAME, NOTE],
             Open::Password(_) => &[PASSWORD],
+            Open::Device(_) => &[NAME],
+            Open::Devices(_) => &[],
         }
     }
 
     fn of(&self) -> &Value {
         match self {
-            Open::New { .. } => &Value::Null,
-            Open::Edit(v) | Open::Password(v) | Open::Join(v) => v,
+            Open::New { .. } | Open::Devices(_) => &Value::Null,
+            Open::Edit(v) | Open::Password(v) | Open::Join(v) | Open::Device(v) => v,
         }
     }
 }
@@ -70,6 +76,7 @@ pub struct Accounts {
     rights: Vec<String>,
     on: bool,
     renew: bool,
+    keep: bool,
     error: Option<SharedString>,
     refused: usize,
     /// the first account was asked for already
@@ -100,6 +107,7 @@ impl Accounts {
             rights: vec![],
             on: true,
             renew: true,
+            keep: true,
             error: None,
             refused: 0,
             asked: false,
@@ -135,6 +143,7 @@ impl Accounts {
         };
         self.on = of["on"] != json!(false);
         self.renew = open != Open::New { first: true };
+        self.keep = true;
         for (i, f) in self.fields.iter().enumerate() {
             let (label, key) = match i {
                 USER => (tr("ID"), ""),
@@ -156,7 +165,8 @@ impl Accounts {
                 f.conceal();
             });
         }
-        self.to_field = open.fields().first().copied();
+        // (a device is looked at more than it is renamed)
+        self.to_field = open.fields().first().copied().filter(|_| !matches!(open, Open::Device(_)));
         self.before = before;
         (self.open, self.closing, self.error) = (Some(open), false, None);
         cx.notify();
@@ -220,6 +230,8 @@ impl Accounts {
                 "text": self.text(PASSWORD, cx), "renew": self.renew}),
             Open::Join(_) => json!({"cmd": "web_app_join_yes", "id": id, "name": name, "note": note,
                 "rights": self.rights}),
+            Open::Device(_) => json!({"cmd": "web_app_device_edit", "id": id, "name": name, "on": self.on}),
+            Open::Devices(_) => json!({"cmd": "web_app_devices", "on": true, "keep": self.keep}),
         };
         if let Some(send) = &self.send {
             send(v);
@@ -245,6 +257,8 @@ impl Accounts {
             Open::Edit(_) => (tr("Account: {user}").replace("{user}", &user), tr("Save")),
             Open::Password(_) => (tr("New password: {user}").replace("{user}", &user), tr("Change")),
             Open::Join(_) => (tr("Request: {user}").replace("{user}", &user), tr("Approve")),
+            Open::Device(d) => (Settings::device_name(d), tr("Save")),
+            Open::Devices(_) => (tr("Only registered devices"), tr("Turn on")),
         };
         let page = cx.entity().downgrade();
         let press = move |f: fn(&mut Self, &mut Context<Self>)| {
@@ -302,6 +316,10 @@ impl Accounts {
                     .join("\n")
             }
             Open::Password(_) => tr("The account's browsers are signed out"),
+            Open::Devices(0) => {
+                tr("No browser is signed in now. Each one asks for approval the next time it opens the page")
+            }
+            Open::Devices(_) => tr("Browsers that are not registered are signed out and ask for approval"),
             _ => String::new(),
         };
         let page = cx.entity().downgrade();
@@ -329,8 +347,25 @@ impl Accounts {
                         .on_toggle(toggle(|p, on| p.renew = on)),
                 )
             })
-            .when(!matches!(open, Open::Password(_)), |d| d.child(self.rights_picker(c, cx)))
-            .when(matches!(open, Open::Edit(_)), |d| {
+            .when(matches!(open, Open::New { .. } | Open::Edit(_) | Open::Join(_)), |d| {
+                d.child(self.rights_picker(c, cx))
+            })
+            .when_some(if let Open::Device(d) = open { Some(d) } else { None }, |d, device| {
+                let line = |(k, v): (String, String)| {
+                    let k = div().type_style(typescale::LABEL_MEDIUM).text_color(c.on_surface_variant).child(k);
+                    let v = div().type_style(typescale::BODY_MEDIUM).text_color(c.on_surface).child(v);
+                    div().flex().flex_col().child(k).child(v)
+                };
+                let facts = Settings::device_facts(device).into_iter().map(line);
+                d.child(div().flex().flex_col().gap(px(12.)).children(facts))
+                    .child(note(tr("The browser says itself what it is; only its key tells it from others"), c))
+            })
+            .when(matches!(open, Open::Devices(1..)), |d| {
+                let Open::Devices(n) = open else { return d };
+                let label = tr("Register the {n} signed in now").replace("{n}", &n.to_string());
+                d.child(Checkbox::new("devices-keep", label, self.keep).on_toggle(toggle(|p, on| p.keep = on)))
+            })
+            .when(matches!(open, Open::Edit(_) | Open::Device(_)), |d| {
                 d.child(Checkbox::new("account-on", tr("Can sign in"), self.on).on_toggle(toggle(|p, on| p.on = on)))
             })
     }
@@ -417,6 +452,46 @@ impl SettingsPage {
             .wrap()
             .supporting(row.desc.clone())
             .actions(actions.into_iter().flatten())
+    }
+
+    /// Only registered devices from now on: what becomes of the browsers signed in is asked first.
+    pub(super) fn devices_on(&mut self, cx: &mut Context<Self>) {
+        let n = self.settings.browsers().len();
+        self.accounts.update(cx, |a, cx| a.show(Open::Devices(n), None, cx));
+    }
+
+    pub(super) fn device(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
+        let device = self.settings.devices().iter().find(|a| a["id"] == *id).cloned().unwrap_or_default();
+        let temp = device["temp"].is_i64();
+        let button = |what: &str, icon, label: &str| {
+            IconButton::new(format!("device-{what}-{id}"), icon, format!("{}: {}", tr(label), row.label))
+        };
+        let sends = |v: Value| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, _| this.send(v.clone()));
+        let actions = if temp {
+            [
+                button("keep", "check", "Register").on_click(sends(json!({"cmd": "web_app_device_keep", "id": id}))),
+                button("end", "logout", "End").on_click(sends(json!({"cmd": "web_app_temp_end", "id": id}))),
+            ]
+        } else {
+            let (gone, of) = (json!({"cmd": "web_app_device_remove", "id": id}), row.label.clone());
+            [
+                button("look", "info", "Details").on_click(cx.listener(move |this, _, window, cx| {
+                    let (open, before) = (Open::Device(device.clone()), window.focused(cx));
+                    this.accounts.update(cx, |a, cx| a.show(open, before, cx));
+                })),
+                button("remove", "delete", "Remove").on_click(cx.listener(move |this, _, window, cx| {
+                    let text =
+                        tr("Remove '{name}'? It is signed out at once and must ask again.").replace("{name}", &of);
+                    this.ask(text, tr("Remove"), gone.clone(), window.focused(cx), cx);
+                })),
+            ]
+        };
+        ListItem::new(format!("device-{id}"), row.label.clone())
+            .leading("devices")
+            .mark(self.find.mark(row.key))
+            .wrap()
+            .supporting(row.desc.clone())
+            .actions(actions)
     }
 
     pub(super) fn join(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
@@ -506,14 +581,15 @@ mod tests {
         for (open, cmd) in [
             (Open::Edit(account.clone()), "web_app_account_edit"),
             (Open::Join(account.clone()), "web_app_join_yes"),
-            (Open::Password(account), "web_app_account_password"),
+            (Open::Password(account.clone()), "web_app_account_password"),
+            (Open::Device(account), "web_app_device_edit"),
         ] {
             of.update(cx, |a, cx| a.show(open, None, cx));
             cx.run_until_parked();
             if cmd == "web_app_account_password" {
                 cx.simulate_input("another one");
             }
-            cx.simulate_keystrokes("enter");
+            of.update(cx, |a, cx| a.submit(cx));
             let v = sent.borrow_mut().pop().unwrap();
             assert_eq!((&v["cmd"], &v["id"]), (&json!(cmd), &json!("a")));
             if v["rights"].is_array() {

@@ -336,6 +336,7 @@ impl SettingsPage {
         item.switch(on, row.enabled, move |on, _, cx| {
             let on = *on;
             let _ = page.update(cx, |p, cx| match row.kind {
+                Kind::Now(_) if row.key == "web_app_devices" && on => p.devices_on(cx),
                 Kind::Now(_) => p.send(json!({"cmd": row.key, "on": on})),
                 _ => {
                     p.settings.set(row.key, json!(on));
@@ -609,6 +610,11 @@ impl SettingsPage {
             if let Kind::Join(id) = &row.kind {
                 let id = id.clone();
                 items.push(self.join(row, id, cx));
+                continue;
+            }
+            if let Kind::Device(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.device(row, id, cx));
                 continue;
             }
             if let Kind::KeyFile { set } = row.kind {

@@ -61,6 +61,10 @@ impl Settings {
         self.core["values"]["web_app_joins"].as_array().map_or(&[], Vec::as_slice)
     }
 
+    pub fn devices(&self) -> &[Value] {
+        self.core["values"]["web_app_device_list"].as_array().map_or(&[], Vec::as_slice)
+    }
+
     /// The web app is on and nobody can sign in to it.
     pub fn wants_first(&self) -> bool {
         self.core["values"]["web_app"] == json!("on") && self.core["values"]["web_app_first"] == json!(true)
@@ -126,6 +130,87 @@ impl Settings {
         }
         out
     }
+
+    /// What a device is called: by its owner, else as its browser says.
+    pub fn device_name(d: &Value) -> String {
+        let text = |k: &str| d[k].as_str().filter(|t| !t.is_empty()).map(String::from);
+        text("name").or_else(|| text("agent")).unwrap_or_else(|| tr("Browser"))
+    }
+
+    pub(super) fn device_rows(&self) -> Vec<Row> {
+        let on = self.core["values"]["web_app_devices"] == json!(true);
+        let mut out = vec![row(
+            "web_app_devices",
+            "Only registered devices",
+            "A new device asks first, and you let it in here: for good, or for a while without an account",
+            Kind::Now(on),
+        )];
+        if on {
+            let times = [tr("30 minutes"), tr("1 hour"), tr("4 hours")];
+            out.push(row(
+                "web_app_temp",
+                "Let in for a while means",
+                "Such a device sees the cards and the canvas; each change it makes asks for approval",
+                Kind::Choice(times.to_vec()),
+            ));
+        }
+        for d in self.devices() {
+            let text = |k: &str| d[k].as_str().unwrap_or("").to_string();
+            let mut parts = vec![];
+            if let Some(left) = d["temp"].as_i64() {
+                parts.push(tr("{n} more minutes").replace("{n}", &left.to_string()));
+            }
+            if d["on"] == json!(false) {
+                parts.push(tr("Turned off"));
+            }
+            parts.push(text("user"));
+            parts.push(d["from"][0].as_str().unwrap_or("").to_string());
+            parts.push(match d["last"].as_i64().unwrap_or(0) {
+                _ if d["here"] == json!(true) => tr("Connected now"),
+                0 => String::new(),
+                t => local_minute(t),
+            });
+            parts.retain(|p| !p.is_empty());
+            let desc = parts.join(" · ");
+            out.push(Row {
+                label: Self::device_name(d),
+                desc,
+                ..row("web_app_device", "", "", Kind::Device(text("id")))
+            });
+        }
+        out
+    }
+
+    /// All that is known of a device: what it is called, and what it is.
+    pub fn device_facts(d: &Value) -> Vec<(String, String)> {
+        let text = |k: &str| d[k].as_str().unwrap_or("").to_string();
+        let when = |k: &str| d[k].as_i64().filter(|t| *t > 0).map(local_minute).unwrap_or_default();
+        let way = match d["way"].as_str().unwrap_or("") {
+            "here" => tr("This PC"),
+            "card" => tr("Through a card on this PC"),
+            "near" => tr("The local network"),
+            "far" => tr("The internet"),
+            _ => String::new(),
+        };
+        let from =
+            (d["from"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        let by = if d["made"].is_i64() && text("by").is_empty() { tr("This PC") } else { text("by") };
+        let all = [
+            ("Last account", text("user")),
+            ("Browser", text("agent")),
+            ("System", text("system")),
+            ("Model", text("model")),
+            ("Processor", text("cpu")),
+            ("Name on the network", text("host")),
+            ("Addresses, the latest first", from),
+            ("Comes from", way),
+            ("Connection", text("tls")),
+            ("Last seen", when("last")),
+            ("Registered", when("made")),
+            ("Registered by", by),
+        ];
+        all.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (tr(k), v)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +243,20 @@ mod tests {
         let all = ["web_app_join_row", "web_app_account", "web_app_account_add", "web_app_join", "web_app_join_day"];
         assert!(!s.wants_first() && keys == all);
         assert!(rows[1].label == "mina (Mina)" && rows[1].desc.matches('·').count() == 3, "{}", rows[1].desc);
+    }
+
+    #[test]
+    fn a_device_shows_what_is_known_of_it() {
+        let mut s = Settings::default();
+        s.read(&json!({"values": {"web_app_devices": true, "web_app_temp": 1, "web_app_device_list": [
+            {"id": "t", "temp": 12, "name": "", "agent": "Chrome", "from": ["192.0.2.7"], "on": true, "here": true},
+            {"id": "d", "name": "Phone", "user": "mina", "from": [], "on": false, "last": 0, "made": 5, "by": ""}]}}));
+        let rows = s.device_rows();
+        assert_eq!(
+            rows.iter().map(|r| r.key).collect::<Vec<_>>(),
+            ["web_app_devices", "web_app_temp", "web_app_device", "web_app_device"]
+        );
+        assert!(rows[2].label == "Chrome" && rows[2].desc.contains("12") && rows[3].desc.contains("mina"));
+        assert_eq!(Settings::device_facts(&s.devices()[1]).len(), 3);
     }
 }

@@ -4,6 +4,7 @@
 //! account has no right to too.
 
 mod accounts;
+mod asks;
 
 use super::*;
 use routedock_core::dashcert::{self, CertInfo, Pem};
@@ -16,6 +17,7 @@ use routedock_core::webkey;
 use std::net::IpAddr;
 
 pub(super) use accounts::COMMANDS as ACCOUNT_CMDS;
+pub(super) use asks::COMMANDS as ASK_CMDS;
 
 /// the dashboard's port too: one of them at a time, unless this one is given its own
 pub(super) const PORT: u16 = 8892;
@@ -71,7 +73,8 @@ const FREE: [(&str, Right); 28] = [
 const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [(&str, Right); 36] = [
+const CHANGES: [(&str, Right); 37] = [
+    ("web_ask_answer", Right::Approve),
     ("profile_save", Right::Edit),
     ("profile_load", Right::Profile),
     ("profile_delete", Right::Edit),
@@ -247,6 +250,8 @@ pub(super) struct WebClient {
     waiting: Vec<Value>,
     /// what it is in the middle of
     step: Step,
+    /// its system's version, the device's model and processor, as it says
+    hints: [String; 3],
 }
 
 /// Signing in takes more than one message.
@@ -258,6 +263,8 @@ enum Step {
     Proof { asked: pake::Asked, user: String, account: String, since: Instant },
     /// it signed in with a password somebody else chose: its own is to come, then it is in
     Renew { account: String },
+    /// it asks for an account by this name: its password is to come
+    Join { user: String },
 }
 
 impl WebClient {
@@ -317,6 +324,11 @@ struct Session {
     grace: Option<Instant>,
     /// the settings are open, and were last used then
     admin: Option<Instant>,
+    /// nobody's: let in until then, under this name
+    temp: Option<Instant>,
+    called: String,
+    /// no page of it has been open since then
+    left: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -324,6 +336,9 @@ pub(super) struct WebApp {
     server: Option<Server>,
     sessions: HashMap<String, Session>,
     pub(super) accounts: Accounts,
+    asks: asks::Asks,
+    /// who asked for an account or a password and was not looked at in the asking window yet
+    news: std::collections::HashSet<String>,
     /// wrong tries by address: how many in a row, and when the next may be
     fails: HashMap<IpAddr, (u32, Instant)>,
     /// why the port could not be opened
@@ -851,6 +866,7 @@ impl Controller {
             self.webapp.ways_failed = routedock_core::singbox::guard::write_web_app().is_err();
         }
         self.web_app_look();
+        self.web_asks_tick();
         let folders = self.web_folders();
         for c in self.clients.values_mut() {
             if let Line::Web(w) = &mut c.line {
@@ -1012,8 +1028,12 @@ impl Controller {
             rights: vec![],
             waiting: vec![],
             step: Step::None,
+            hints: Default::default(),
         };
-        self.clients.insert(n, Client { line: Line::Web(Box::new(web)), ready: false, panel: false, ask: false });
+        self.clients.insert(
+            n,
+            Client { line: Line::Web(Box::new(web)), ready: false, panel: false, ask: false, notice: false },
+        );
         self.web_tell(n, json!({"ev": "web_nonce", "nonce": nonce}));
     }
 
@@ -1029,8 +1049,12 @@ impl Controller {
     /// The lock as this browser is told: its own, which its account's password opens.
     fn web_lock(&self, n: u64, locked: bool) -> Value {
         let account = self.web_account(n);
-        json!({"enabled": true, "locked": locked, "wait": self.web_wait(n), "sign_in": true,
-            "user": account.map_or("", |a| &a.user), "slots": [{"id": "password", "kind": "password", "label": ""}]})
+        let mut lock = json!({"enabled": true, "locked": locked, "wait": self.web_wait(n), "sign_in": true,
+            "user": account.map_or("", |a| &a.user), "slots": [{"id": "password", "kind": "password", "label": ""}]});
+        if locked {
+            self.web_door_json(n, &mut lock);
+        }
+        lock
     }
 
     fn web_wait(&self, n: u64) -> u64 {
@@ -1081,8 +1105,8 @@ impl Controller {
     /// `n` belongs to session `key` from now on, and gets everything.
     fn web_app_enter(&mut self, n: u64, key: String) {
         let Some(s) = self.webapp.sessions.get(&key) else { return };
-        let Some(account) = self.webapp.accounts.get(&s.account) else { return };
-        let (rights, open) = (account.rights.clone(), s.admin.is_some());
+        let Some(rights) = self.web_rights_of(s) else { return };
+        let (open, temp) = (s.admin.is_some(), s.temp.is_some());
         let admin = open && rights.contains(&Right::Settings);
         if let Some(c) = self.clients.get_mut(&n) {
             c.ready = true;
@@ -1097,9 +1121,12 @@ impl Controller {
         let hello = self.web_words(n).map_or_else(|| hello.clone(), |w| self.web_spoken(&w, &hello, Some(n)));
         let Some(w) = self.web(n) else { return };
         let Some(mut hello) = shown(&hello, &rights, admin, false) else { return };
-        hello["web"] = json!({"admin": self.web_admin(n), "build": self.web_build(), "rights": rights});
+        hello["web"] = json!({"admin": self.web_admin(n), "build": self.web_build(), "rights": rights, "temp": temp});
         hello["lock"] = self.web_lock(n, false);
         let _ = w.tell(hello);
+        if rights.contains(&Right::Approve) {
+            self.web_asks_to(n);
+        }
     }
 
     fn web_app_sign_out(&mut self, key: &str) {
@@ -1162,6 +1189,16 @@ impl Controller {
         }
         if cmd == "hello" {
             self.web_key(n, v);
+            if let Some(w) = self.web_mut(n) {
+                w.hints = ["system", "model", "cpu"]
+                    .map(|k| routedock_core::webaccount::clean_line(text(&v["device"][k]), 60));
+            }
+        }
+        // (a device that is not known does not get as far as a password)
+        let known = signed_in || self.web_door(n).is_empty();
+        let asks = matches!(cmd, "hello" | "web_words" | "web_ask" | "web_join" | "web_joined" | "lock_cancel");
+        if !known && !asks {
+            return self.web_locked(n);
         }
         match cmd {
             "hello" | "web_words" if !signed_in => return self.web_hello(n, v["session"].as_str().unwrap_or("")),
@@ -1170,6 +1207,10 @@ impl Controller {
             "web_choose" => return self.web_choose(n, text(&v["start"])),
             "web_chosen" => return self.web_chosen(n, text(&v["record"])),
             "lock_cancel" => return self.web_cancel(n),
+            "web_ask" if !signed_in => return self.web_ask(n, text(&v["name"])),
+            "web_join" if !signed_in => return self.web_join(n, text(&v["user"]), text(&v["start"])),
+            "web_joined" if !signed_in => return self.web_joined(n, v),
+            "web_forgot" if !signed_in => return self.web_forgot(n, text(&v["user"])),
             _ if !signed_in => return self.web_locked(n),
             // (everything again, in them)
             "web_words" => {
@@ -1213,7 +1254,8 @@ impl Controller {
             self.web_tell(n, json!({"ev": "error", "message": pc_only()}));
             return self.web_refused(n);
         }
-        if right.is_none_or(|r| !self.web_may(n, r)) {
+        let temp = self.web_temp(n);
+        if !temp && right.is_none_or(|r| !self.web_may(n, r)) {
             self.web_tell(n, json!({"ev": "error", "message": tr("Your account may not do this")}));
             return self.web_refused(n);
         }
@@ -1225,6 +1267,9 @@ impl Controller {
                 self.web_tell(n, json!({"ev": "form_errors", "errors": [e]}));
                 return self.web_refused(n);
             }
+        }
+        if let Some(right) = right.filter(|_| temp) {
+            return self.web_temp_command(n, v, right);
         }
         let open = self.web(n).is_some_and(|w| w.admin);
         let only_open = matches!(cmd, "settings_save" | "backup_now");
@@ -1282,6 +1327,11 @@ impl Controller {
                 Ok(v) => self.do_command(n, &v),
                 Err(e) => self.web_tell(n, json!({"ev": "form_errors", "errors": [e]})),
             },
+            "web_ask_answer" => {
+                if let Err(e) = self.web_ask_answer(text(&v["id"]), text(&v["answer"]), Some(n)) {
+                    self.web_tell(n, json!({"ev": "error", "message": ask_error(e)}));
+                }
+            }
             "edit_open" => self.do_command(n, &json!({"cmd": "edit_open", "id": v["id"]})),
             _ => self.do_command(n, v),
         }
@@ -1355,6 +1405,7 @@ impl Controller {
         if !token.is_empty()
             && let Some(s) = self.webapp.sessions.get(&key)
             && self.web(n).is_some_and(|w| w.key.as_ref() == Some(&s.key))
+            && (s.temp.is_some() || self.web_door(n).is_empty())
             && s.used.elapsed() < self.web_app_idle()
             && s.since.elapsed() < SESSION
         {
@@ -1409,6 +1460,15 @@ impl Controller {
                 }
                 self.send_to(n, &json!({"ev": "web_account_done"}));
                 self.web_app_look();
+                return self.send_settings();
+            }
+            c if ASK_CMDS.contains(&c) => {
+                match self.web_asks_set(c, v) {
+                    Ok(()) => self.send_to(n, &json!({"ev": "web_account_done"})),
+                    Err(e) => {
+                        self.send_to(n, &json!({"ev": "web_account_error", "code": e, "message": ask_error(e)}));
+                    }
+                }
                 return self.send_settings();
             }
             _ => return,
@@ -1471,6 +1531,11 @@ impl Controller {
             "web_app_shut": self.webapp.shut, "web_app_accounts": self.web_accounts_json(),
             "web_app_first": self.webapp.accounts.error.is_none() && !self.webapp.accounts.any(),
             "web_app_can_accounts": lacks.is_none(),
+            "web_app_joins": self.web_joins_json(), "web_app_join": self.glob["web_app_join"],
+            "web_app_join_day": self.glob["web_app_join_day"], "web_app_join_ends": self.web_join_ends(),
+            "web_app_devices": self.glob["web_app_devices"], "web_app_device_list": self.web_devices_json(),
+            "web_app_temp": config::WEB_APP_TEMP.iter().position(|m| self.glob["web_app_temp"] == json!(m)).unwrap_or(1),
+            "web_app_asks": self.web_window_asks(),
             "web_app_browsers": self.web_app_browsers(),
             "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
         });
@@ -1504,8 +1569,15 @@ fn far_host(names: &[String], lan: &str) -> String {
 impl Session {
     /// for the log
     fn who(&self) -> String {
-        let all = [&self.user, &self.from.to_string(), &self.name];
+        let all = [&self.user, &self.called, &self.from.to_string(), &self.name];
         all.into_iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join(", ")
+    }
+}
+
+fn ask_error(code: &str) -> String {
+    match code {
+        "ask_gone" => tr("That request is no longer there"),
+        _ => tr("That could not be done"),
     }
 }
 

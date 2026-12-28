@@ -28,6 +28,8 @@ pub enum Role {
     Panel,
     /// asks for the lock before a desktop shortcut's action (gets what a panel gets, and "ask", "ask_done")
     Ask,
+    /// tells of the web app's requests (gets what a panel gets, and "asks")
+    Notice,
 }
 
 pub struct Link {
@@ -75,7 +77,8 @@ impl Link {
                 .expect("ipc thread");
             Link { writer, events: rx }
         };
-        link.send(json!({"cmd": "hello", "token": token, "panel": role != Role::Window, "ask": role == Role::Ask}));
+        link.send(json!({"cmd": "hello", "token": token, "panel": role != Role::Window, "ask": role == Role::Ask,
+            "notice": role == Role::Notice}));
         Ok(link)
     }
 

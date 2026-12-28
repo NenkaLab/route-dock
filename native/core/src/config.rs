@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 pub const LANGUAGE_CODES: [&str; 8] = ["en", "ko", "ja", "zh_CN", "zh_TW", "de", "fr", "es"];
 pub const THEMES: [&str; 3] = ["auto", "light", "dark"];
 pub const UI_SCALES: [i64; 5] = [90, 100, 110, 125, 150];
+/// how long a device let in for a while may stay (minutes)
+pub const WEB_APP_TEMP: [i64; 3] = [30, 60, 240];
 pub const TEXT_SIZES: [i64; 4] = [100, 115, 130, 150];
 pub const MAX_TEST_SITES: usize = 30;
 pub const OVERRIDABLE: [&str; 8] = [
@@ -142,6 +144,10 @@ pub fn global_defaults() -> Map<String, Value> {
         "web_app": "off", "web_app_secret": "", "web_app_port_own": false, "web_app_port": 8892, "web_app_remote": false,
         // other devices only through a card (a proxy or a VPN of this PC)
         "web_app_cards_only": false,
+        // its sign-in page takes requests for accounts, and until when (0: until turned off); only devices let in on
+        // this PC may sign in; how long one let in for a while stays (minutes)
+        "web_app_join": false, "web_app_join_day": true, "web_app_join_until": 0,
+        "web_app_devices": false, "web_app_temp": 60,
         // the last update check that got an answer, and the newer version it found ("" = none): only its number, the
         // release itself is asked for again
         "check_updates": true, "update_checked": 0, "update_found": "",
@@ -398,6 +404,9 @@ pub fn validate_global(raw: &Value) -> Map<String, Value> {
         g.insert("web_app".into(), json!("off"));
     }
     clamp_int(&mut g, "web_app_port", 1, 65535);
+    if !WEB_APP_TEMP.contains(&g["web_app_temp"].as_i64().unwrap_or(0)) {
+        g.insert("web_app_temp".into(), defaults["web_app_temp"].clone());
+    }
     for k in ["sub_serve_host", "web_ui_host"] {
         if s(&g, k).parse::<std::net::IpAddr>().is_err() {
             g.insert(k.into(), json!("0.0.0.0"));

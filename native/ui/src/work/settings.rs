@@ -125,6 +125,8 @@ pub enum Kind {
     /// an account of the web app, or somebody who asks for one: its id
     Account(String),
     Join(String),
+    /// a device that may sign in to it: its id
+    Device(String),
     /// the dashboard's key file: whether there is one
     KeyFile {
         set: bool,

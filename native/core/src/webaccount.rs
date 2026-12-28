@@ -66,12 +66,70 @@ pub struct Account {
     pub forgot: i64,
 }
 
+/// Somebody who asked for an account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Join {
+    pub id: String,
+    pub user: String,
+    pub name: String,
+    pub note: String,
+    pub kept: String,
+    pub from: String,
+    /// the browser it was asked with, and that one's key
+    pub agent: String,
+    pub key: String,
+    pub at: i64,
+}
+
+/// A browser that may try to sign in, while the PC lets in only those it knows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Device {
+    pub id: String,
+    /// its key's SHA-256 (`webkey`)
+    pub key: String,
+    pub name: String,
+    pub on: bool,
+    pub made: i64,
+    /// who let it in ("": this PC)
+    pub by: String,
+    pub last: i64,
+    /// who signed in with it last
+    pub user: String,
+    /// where it came from, the last first
+    pub from: Vec<String>,
+    /// "here", "card", "near", "far"
+    pub way: String,
+    pub tls: String,
+    /// what it says it is; none of this decides anything
+    pub agent: String,
+    pub system: String,
+    pub model: String,
+    pub cpu: String,
+    /// what this PC's network calls it
+    pub host: String,
+}
+
+/// addresses kept of one device
+const ADDRESSES: usize = 5;
+
+impl Device {
+    pub fn came_from(&mut self, address: &str) {
+        self.from.retain(|a| a != address);
+        self.from.insert(0, address.into());
+        self.from.truncate(ADDRESSES);
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Accounts {
     /// RouteDock's own part of every password (`pake::Server`)
     server: String,
     pub list: Vec<Account>,
+    pub joins: Vec<Join>,
+    pub devices: Vec<Device>,
     #[serde(skip)]
     path: PathBuf,
     /// the file is there and could not be read: it is not written over
@@ -161,6 +219,14 @@ impl Accounts {
     pub fn by_user(&self, user: &str) -> Option<&Account> {
         let user = clean_user(user)?;
         self.list.iter().find(|a| a.user == user)
+    }
+
+    pub fn device(&self, key: &str) -> Option<&Device> {
+        self.devices.iter().find(|d| d.key == key && !key.is_empty())
+    }
+
+    pub fn device_mut(&mut self, key: &str) -> Option<&mut Device> {
+        self.devices.iter_mut().find(|d| d.key == key && !key.is_empty())
     }
 
     /// Whether anybody can sign in.

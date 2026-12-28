@@ -73,6 +73,8 @@ pub struct AppView {
     focus_before: Option<Option<FocusHandle>>,
     /// the app lock's layer over the window; while it is locked nothing under it is drawn
     lock: Entity<LockGate>,
+    /// what other browsers ask an account that may approve (the PC has a window for them)
+    asks: Entity<crate::asks::Asks>,
     /// the title bar's opacity popup: shown, or on its way out; and where the keyboard was before it
     opacity: Option<bool>,
     opacity_from: Option<FocusHandle>,
@@ -134,6 +136,11 @@ impl AppView {
             let (core, home) = (core.clone(), focus.clone());
             cx.new(|cx| LockGate::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), home, cx))
         };
+        let asks = {
+            let core = core.clone();
+            cx.new(|_| crate::asks::Asks::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), false))
+        };
+        cx.observe(&asks, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&lock, |this, _, e: &Refused, cx| this.snack(e.0.clone(), true, 6.0, cx)).detach();
         cx.subscribe(&settings, |this, _, e: &crate::pages::settings::Tell, cx| this.core_event(&e.0, cx)).detach();
         // (the lock settings' dialogs are drawn by this view, and the page's own question)
@@ -242,6 +249,7 @@ impl AppView {
             dialog_focus: cx.focus_handle(),
             focus_before: None,
             lock,
+            asks,
             opacity: None,
             opacity_from: None,
             opacity_focus: cx.focus_handle(),
@@ -703,6 +711,7 @@ impl AppView {
             "lock" | "lock_confirm" | "lock_error" | "lock_otp" | "lock_new" | "lock_told" => self.lock_event(v, cx),
             // a change was not confirmed: what waited for it waits no more (the board and settings come anew)
             "lock_refused" => {
+                self.asks.update(cx, |a, cx| a.again(cx));
                 self.after_save = None;
                 self.settings.update(cx, |p, _| p.save_refused());
                 self.wizard.update(cx, |w, cx| w.refused(cx));
@@ -719,6 +728,7 @@ impl AppView {
             }
             "about" => self.settings.update(cx, |p, cx| p.core_about(&v["about"], cx)),
             "bypass_consent" => self.settings.update(cx, |p, cx| p.vm_consent(v, cx)),
+            "web_asks" => self.asks.update(cx, |a, cx| a.set(&v["list"], cx)),
             "web_account_done" | "web_account_error" => self.settings.update(cx, |p, cx| p.account_event(v, cx)),
             "web_cert" | "web_acme" => self.settings.update(cx, |p, cx| p.remote_event(v, cx)),
             "flow" => {
@@ -1253,6 +1263,9 @@ impl Render for AppView {
             .children(consent)
             .children(update)
             .children(welcome)
+            .when(!hidden && !self.asks.read(cx).is_empty() && !self.lock.read(cx).asks(), |d| {
+                d.child(self.asks.clone())
+            })
             .child(self.lock.clone())
             .children(self.opacity_popup(cx))
             .when_some(self.qr_dialog(cx), |d, dialog| {
@@ -1340,6 +1353,7 @@ fn connect_core(
                         let _ = this.update(cx, |this, cx| {
                             this.awaiting_core = false;
                             this.web_state(&v["web"], cx);
+                            this.asks.update(cx, |a, cx| a.set(&serde_json::Value::Null, cx));
                             this.core_profiles(&v["profiles"], cx);
                             this.settings.update(cx, |p, cx| {
                                 p.update_event(&v, cx);
@@ -1435,7 +1449,7 @@ const CANVAS_PAGE: usize = 3;
 const ROUTINES_PAGE: usize = 4;
 const NETWORK_PAGE: usize = 5;
 const LOGS_PAGE: usize = 6;
-const SETTINGS_PAGE: usize = 7;
+pub const SETTINGS_PAGE: usize = 7;
 
 /// The page the tray means by the number it gives.
 fn page_of(tray: u64) -> usize {

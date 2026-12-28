@@ -143,6 +143,7 @@ fn hooks() -> controller::Hooks {
         open: std::sync::Arc::new(|page: u32| ask(Ask::Show(page))),
         hotkeys: std::sync::Arc::new(|| ask(Ask::Hotkeys)),
         ask: std::sync::Arc::new(crate::open_ask),
+        notice: std::sync::Arc::new(crate::open_notice),
         desktop: None,
     }
 }

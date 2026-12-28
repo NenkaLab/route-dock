@@ -96,6 +96,8 @@ pub struct Hooks {
     pub hotkeys: Arc<dyn Fn() + Send + Sync>,
     /// open the window that asks for the lock before a desktop shortcut's action
     pub ask: Arc<dyn Fn() + Send + Sync>,
+    /// open the window that tells of the web app's requests
+    pub notice: Arc<dyn Fn() + Send + Sync>,
     /// where desktop shortcuts go (None: the desktop)
     pub desktop: Option<PathBuf>,
 }
@@ -111,6 +113,7 @@ impl Default for Hooks {
             open: Arc::new(|_| {}),
             hotkeys: Arc::new(|| {}),
             ask: Arc::new(|| {}),
+            notice: Arc::new(|| {}),
             desktop: None,
         }
     }
@@ -215,6 +218,14 @@ impl Handle {
     /// start a stopped card, stop a running one
     pub fn toggle(&self, id: &str) {
         let _ = self.tx.send(Msg::Toggle(id.to_string()));
+    }
+
+    /// The board as it is now, for tests.
+    #[doc(hidden)]
+    pub fn graph(&self) -> Value {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(Msg::Work(Box::new(move |c: &mut Controller| drop(tx.send(json!(c.graph))))));
+        rx.recv().unwrap_or_default()
     }
 
     pub fn stop_all(&self) {
@@ -512,6 +523,8 @@ struct Client {
     panel: bool,
     /// asks for the lock before a desktop shortcut's action (a panel too)
     ask: bool,
+    /// tells of what the web app's browsers ask for (a panel too)
+    notice: bool,
 }
 
 impl Client {
@@ -1935,6 +1948,8 @@ impl Controller {
             "web_app_port_own",
             "web_app_remote",
             "web_app_cards_only",
+            "web_app_join",
+            "web_app_join_day",
         ] {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
@@ -1974,6 +1989,8 @@ impl Controller {
         g.insert("theme_color".into(), json!(vals["theme_color"].as_str().unwrap_or("")));
         let size = config::TEXT_SIZES.get(vals["text_size"].as_u64().unwrap_or(1) as usize).copied().unwrap_or(115);
         g.insert("text_size".into(), json!(size));
+        let temp = vals["web_app_temp"].as_u64().unwrap_or(1) as usize;
+        g.insert("web_app_temp".into(), json!(config::WEB_APP_TEMP.get(temp).copied().unwrap_or(60)));
         for k in ["ui_font", "mono_font"] {
             g.insert(k.into(), json!(routedock_core::parse::strip(vals[k].as_str().unwrap_or(""))));
         }
@@ -1982,6 +1999,7 @@ impl Controller {
         let g = config::validate_global(&Value::Object(g));
         let old = std::mem::replace(&mut self.glob, g);
         *self.shared_glob.locked() = self.glob.clone();
+        self.web_joins_saved(&old);
         self.save();
         self.manager.apply_global(&self.glob, &self.proxies);
         // (the watch just turned on: measure now, from what is known so far)
@@ -4867,6 +4885,7 @@ impl Controller {
                     let window = gone.as_ref().is_some_and(|c| c.ready && !c.panel && !c.is_web());
                     self.lock.forget(n);
                     self.drop_draft(n);
+                    self.web_gone(n);
                     if gone.is_some_and(|c| c.ask) {
                         self.shortcut_given_up();
                     }
@@ -4958,7 +4977,7 @@ impl Controller {
             }
             let _ = tx.send(Msg::ClientGone(n));
         });
-        self.clients.insert(n, Client { line: Line::Window(s), ready: false, panel: false, ask: false });
+        self.clients.insert(n, Client { line: Line::Window(s), ready: false, panel: false, ask: false, notice: false });
     }
 
     fn on_command(&mut self, n: u64, v: &Value) {
@@ -4984,10 +5003,15 @@ impl Controller {
                 if ask {
                     hello["ask"] = json!(self.shortcut_text());
                 }
+                let notice = v["notice"] == json!(true);
+                if notice {
+                    hello["asks"] = json!(self.web_window_asks());
+                }
                 let closed = self.settings_closed();
                 if let Some(c) = self.clients.get_mut(&n) {
                     c.panel = true;
                     c.ask = ask;
+                    c.notice = notice;
                     c.ready = c.send(&hello, closed).is_ok();
                 }
             } else if cmd == "hello" && ipc::same(v["token"].as_str().unwrap_or(""), &self.token) {
@@ -5009,6 +5033,9 @@ impl Controller {
         if cmd.starts_with("lock_") {
             self.lock_command(n, cmd, v);
             return;
+        }
+        if cmd == "web_ask_answer" && self.clients.get(&n).is_some_and(|c| c.notice) {
+            return self.notice_command(n, v);
         }
         if self.lock_gate(n, cmd, v) {
             self.do_command(n, v);
@@ -5101,7 +5128,7 @@ impl Controller {
                 self.send_to(n, &msg);
             }
             "note" => self.note(v),
-            c if c.starts_with("web_app") => self.web_app_set(n, c, v),
+            c if c.starts_with("web_app") || c == "web_ask_answer" => self.web_app_set(n, c, v),
             c if c.starts_with("web_ui_") || c == "sub_serve_rotate" => {
                 self.web_command(n, c, v);
             }

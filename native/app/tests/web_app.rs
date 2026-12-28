@@ -155,11 +155,17 @@ impl App {
         self.pc_expect(is("web_account_done"));
     }
 
+    /// The settings as they are now, not as they were told before.
+    fn values(&mut self) -> Value {
+        std::thread::sleep(Duration::from_millis(100));
+        while self.rx.try_recv().is_ok() {}
+        self.pc(json!({"cmd": "web_app_accounts"}));
+        self.pc_expect(|v| v["settings"]["values"]["web_app_accounts"].is_array())["settings"]["values"].clone()
+    }
+
     /// Every account, as the settings page has them.
     fn accounts(&mut self) -> Vec<Value> {
-        self.pc(json!({"cmd": "web_app_accounts"}));
-        let told = self.pc_expect(|v| v["settings"]["values"]["web_app_accounts"].is_array());
-        told["settings"]["values"]["web_app_accounts"].as_array().unwrap().clone()
+        self.values()["web_app_accounts"].as_array().unwrap().clone()
     }
 
     /// The web app on, with MINA's account and BOSS's: its address.
@@ -1108,5 +1114,319 @@ fn other_devices_need_https_and_its_certificate() {
     let told = save(&mut app, files, &|v| v["web_app_shut"] != "");
     assert_eq!(text(&told, "web_app_url_far"), "");
     assert!(far(app.port).is_none() && get(&text(&told, "web_app_url")).contains("200 OK"));
+    app.end();
+}
+
+impl App {
+    /// The window that tells of requests: what it is asked, and an answer it gives with the lock's `password`.
+    fn notice(&self) -> (TcpStream, News, Value) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.h.port)).unwrap();
+        ipc::send(&mut s, &json!({"cmd": "hello", "token": self.h.token, "panel": true, "notice": true})).unwrap();
+        let rx = reader(&s, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        let hello = expect(&rx, is("hello")).unwrap();
+        (s, rx, hello["asks"].clone())
+    }
+
+    fn set(&mut self, values: &[(&str, Value)]) {
+        let mut all = self.settings.clone();
+        // (what is on already stays so)
+        for (k, v) in [("web_app_port_own", json!(true)), ("web_app_port", json!(self.port))] {
+            all[k] = v;
+        }
+        values.iter().for_each(|(k, v)| all[*k] = v.clone());
+        self.confirmed(json!({"cmd": "settings_save", "values": all}), &USER);
+        let (k, v) = values[0].clone();
+        self.pc_expect(|e| e["ev"] == "settings" && e["settings"]["values"][k] == v);
+        self.settings = all;
+    }
+
+    /// The board as this PC's window has it.
+    fn graph(&mut self) -> Value {
+        self.h.graph()
+    }
+
+    fn does(&mut self, v: Value) {
+        self.confirmed(v, &USER);
+        self.pc_expect(is("web_account_done"));
+    }
+}
+
+#[track_caller]
+fn hears(rx: &News, f: impl Fn(&Value) -> bool) -> Value {
+    expect(rx, f).expect("the window was not told")
+}
+
+#[test]
+fn an_account_is_asked_for_and_given_here() {
+    let mut app = App::start("join");
+    app.lock();
+    let url = app.web_on();
+    let own = routedock_core::util::random_hex(6);
+    let ask = |b: &mut Browser, user: &str, own: &str| {
+        let (state, start) = pake::choose(user, own).unwrap();
+        b.send(json!({"cmd": "web_join", "user": user, "start": start}));
+        let said = b.expect(|v| v["ev"] == "web_offer" || v["ev"] == "lock_error");
+        if said["ev"] == "lock_error" {
+            return said["code"].as_str().unwrap().to_string();
+        }
+        let record = state.finish(said["answer"].as_str().unwrap()).unwrap();
+        b.send(json!({"cmd": "web_joined", "user": "boss", "name": "Kim", "note": "let me in", "record": record}));
+        b.expect(|v| v["ev"] == "lock_told" || v["ev"] == "lock_error")["what"].as_str().unwrap_or("").to_string()
+    };
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello"}));
+    assert_eq!(b.expect(is("hello"))["lock"]["join"], false);
+    assert_eq!(ask(&mut b, "kim", &own), "join_off");
+    app.set(&[("web_app_join", json!(true))]);
+    b.expect(|v| v["ev"] == "lock" && v["lock"]["join"] == true);
+    // (a name that is taken gets the same answer; the third is too many from there)
+    assert_eq!((ask(&mut b, "kim", &own).as_str(), ask(&mut b, "mina", &own).as_str()), ("join", "join"));
+    assert_eq!(ask(&mut b, "third", &own), "join_full");
+    // asked for is not signed in
+    b.user = "kim".into();
+    b.password(&own);
+    assert_eq!(b.expect(is("lock_error"))["code"], "wrong_user");
+
+    let values = app.values();
+    let joins = values["web_app_joins"].as_array().unwrap().clone();
+    assert!(!values["web_app_join_ends"].as_str().unwrap().is_empty());
+    assert_eq!(
+        (&joins[0]["user"], &joins[0]["note"], &joins[0]["taken"]),
+        (&json!("kim"), &json!("let me in"), &json!(false))
+    );
+    assert!(joins[1]["taken"] == true && joins[0]["kept"].is_null() && !joins[0].to_string().contains(&own));
+    let (_s, _rx, asks) = app.notice();
+    assert_eq!(asks.as_array().unwrap().iter().filter(|a| a["kind"] == "join").count(), 2);
+    app.does(json!({"cmd": "web_app_join_yes", "id": joins[0]["id"], "name": "Kim", "rights": ["run"]}));
+    app.confirmed(json!({"cmd": "web_app_join_yes", "id": joins[1]["id"], "rights": ALL}), &USER);
+    assert_eq!(app.pc_expect(is("web_account_error"))["code"], "taken");
+    app.does(json!({"cmd": "web_app_join_no", "id": joins[1]["id"]}));
+    std::thread::sleep(Duration::from_millis(1100));
+    b.password(&own);
+    b.expect(is("web_session"));
+    assert_eq!(b.expect(is("hello"))["web"]["rights"], json!(["see", "run"]));
+    app.end();
+}
+
+#[test]
+fn a_forgotten_password_is_only_a_mark() {
+    let mut app = App::start("forgot");
+    app.lock();
+    let url = app.web_on();
+    let mut boss = Browser::open(&url);
+    boss.sign_in("boss");
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello"}));
+    b.expect(is("hello"));
+    let before = b.all.lock().unwrap().len();
+    for user in ["nobody", "mina", "mina"] {
+        b.send(json!({"cmd": "web_forgot", "user": user}));
+        assert_eq!(b.expect(is("lock_told"))["what"], "forgot");
+    }
+    let said = b.all.lock().unwrap()[before..].to_string();
+    assert!(!said.contains("nobody") && !said.contains("mina"), "{said}");
+    b.send(json!({"cmd": "web_forgot", "user": "boss"}));
+    assert_eq!(b.expect(is("lock_error"))["code"], "forgot_full");
+    let told = boss.expect(is("info"));
+    assert!(told["message"].as_str().unwrap().contains("mina"));
+    let forgot = |app: &mut App| {
+        let marks = |a: &Value| a["forgot"].as_i64().unwrap() > 0;
+        app.accounts().iter().filter(|a| marks(a)).map(|a| a["user"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(forgot(&mut app), ["mina"]);
+    // the password is as it was, and using it takes the mark away
+    b.own_password();
+    b.expect(is("web_session"));
+    assert!(forgot(&mut app).is_empty());
+    app.end();
+}
+
+#[test]
+fn a_new_device_waits_until_it_is_let_in() {
+    let mut app = App::start("devices");
+    app.lock();
+    let url = app.web_on();
+    let mut known = Browser::open(&url);
+    known.sign_in("mina");
+    let mut other = Browser::open(&url);
+    other.sign_in("mina");
+    // the browsers signed in are kept, or not
+    app.does(json!({"cmd": "web_app_devices", "on": true, "keep": true}));
+    let list = |app: &mut App| app.values()["web_app_device_list"].as_array().unwrap().clone();
+    let all = list(&mut app);
+    assert!(
+        all.len() == 2 && all.iter().all(|d| d["on"] == true && d["user"] == "mina" && d["key"].is_null()),
+        "{all:?}"
+    );
+    app.does(json!({"cmd": "web_app_device_remove", "id": all[1]["id"]}));
+
+    let mut b = Browser::open(&url);
+    b.send(json!({"cmd": "hello", "device": {"system": "Windows 11", "model": "PC"}}));
+    let hello = b.expect(is("hello"));
+    assert_eq!((&hello["lock"]["device"], &hello["cards"]), (&json!("new"), &Value::Null));
+    // no password is tried, and none forgotten
+    for v in [
+        json!({"cmd": "web_enter", "user": "mina", "start": pake::enter("mina", &pass("mina")).unwrap().1}),
+        json!({"cmd": "web_forgot", "user": "mina"}),
+        json!({"cmd": "start", "id": "a1"}),
+    ] {
+        b.send(v);
+        assert_eq!(b.expect(is("lock"))["lock"]["device"], "new");
+    }
+    let (mut s, rx, _) = app.notice();
+    b.send(json!({"cmd": "web_ask", "name": "Mina's phone"}));
+    let code = b.expect(|v| v["lock"]["device"] == "waiting")["lock"]["code"].clone();
+    let ask = hears(&rx, is("asks"))["list"][0].clone();
+    assert!(
+        ask["code"] == code && ask["kind"] == "device" && ask["lines"][0].as_str().unwrap().contains("Mina's phone")
+    );
+    // refused, it is not told about again
+    ipc::send(&mut s, &json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "no"})).unwrap();
+    b.expect(|v| v["lock"]["device"] == "refused");
+    b.send(json!({"cmd": "web_ask", "name": "again"}));
+    b.expect(|v| v["lock"]["device"] == "refused");
+
+    // another is registered, once whoever is at the PC has shown that they may
+    let mut c = Browser::open(&url);
+    c.send(json!({"cmd": "hello"}));
+    c.expect(is("hello"));
+    c.send(json!({"cmd": "web_ask", "name": "Tablet"}));
+    let ask = hears(&rx, |v| v["ev"] == "asks" && v["list"][0]["code"].is_string())["list"][0].clone();
+    ipc::send(&mut s, &json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "register"})).unwrap();
+    hears(&rx, is("lock_confirm"));
+    ipc::send(&mut s, &json!({"cmd": "lock_unlock", "kind": "password", "text": *USER})).unwrap();
+    assert_eq!(c.expect(|v| v["ev"] == "lock" && v["lock"]["device"] == "")["lock"]["locked"], true);
+    c.user = "mina".into();
+    c.own_password();
+    c.expect(is("web_session"));
+    let tablet = list(&mut app).into_iter().find(|d| d["name"] == "Tablet").unwrap();
+    // turned off, it is out at once and cannot ask
+    app.does(json!({"cmd": "web_app_device_edit", "id": tablet["id"], "on": false}));
+    c.expect(|v| v["ev"] == "lock" && v["lock"]["device"] == "off");
+    c.send(json!({"cmd": "web_ask", "name": "Tablet"}));
+    assert_eq!(c.expect(is("lock"))["lock"]["device"], "off");
+    app.end();
+}
+
+#[test]
+fn one_let_in_for_a_while_changes_nothing_by_itself() {
+    let mut app = App::start("temp");
+    app.lock();
+    let url = app.web_on();
+    app.account("helper", &["approve"]);
+    app.does(json!({"cmd": "web_app_devices", "on": true}));
+    let (mut s, rx, _) = app.notice();
+    let unlock = |s: &mut TcpStream, v: Value| {
+        ipc::send(s, &v).unwrap();
+        let said = hears(&rx, |v| v["ev"] == "lock_confirm" || v["ev"] == "asks");
+        if said["ev"] == "lock_confirm" {
+            ipc::send(s, &json!({"cmd": "lock_unlock", "kind": "password", "text": *USER})).unwrap();
+            hears(&rx, is("asks"));
+        }
+    };
+    // (two that approve in a browser: one that may do everything, one that may only let others in)
+    let mut ask_and = |name: &str, answer: &str| {
+        let mut b = Browser::open(&url);
+        b.send(json!({"cmd": "hello"}));
+        b.expect(is("hello"));
+        b.send(json!({"cmd": "web_ask", "name": name}));
+        let of = |v: &Value| {
+            let mut l = v["list"].as_array()?.iter();
+            l.find(|a| a["kind"] == "device" && a["lines"].to_string().contains(name)).map(|a| a["id"].clone())
+        };
+        let list = hears(&rx, |v| v["ev"] == "asks" && of(v).is_some());
+        unlock(&mut s, json!({"cmd": "web_ask_answer", "id": of(&list), "answer": answer}));
+        b
+    };
+    let mut boss = ask_and("boss's", "register");
+    boss.expect(|v| v["lock"]["device"] == "");
+    boss.user = "boss".into();
+    boss.own_password();
+    boss.expect(is("web_asks"));
+    let mut helper = ask_and("helper's", "register");
+    helper.expect(|v| v["lock"]["device"] == "");
+    helper.user = "helper".into();
+    helper.own_password();
+    helper.expect(is("web_asks"));
+
+    let mut b = ask_and("guest's", "temp");
+    b.expect(is("web_session"));
+    let hello = b.expect(is("hello"));
+    assert!(hello["web"]["temp"] == true && hello["cards"][0]["name"] == "card" && hello["logs"] == json!([]));
+    b.send(json!({"cmd": "conn_sites"}));
+    // everything else is asked for or refused, never done
+    for (cmd, right) in controller::web_commands() {
+        let shows = matches!(right, Right::See | Right::Test);
+        let looks = matches!(cmd, "edit_open" | "edit_preview" | "edit_close" | "wizard_info");
+        // (these can be told, and are looked at below)
+        let told = matches!(cmd, "start" | "stop" | "toggle" | "stop_all" | "home_power");
+        if shows || looks || told {
+            continue;
+        }
+        let before = app.graph();
+        b.send(json!({"cmd": cmd, "id": "a1", "key": "a1", "keys": ["zz"], "from": "zz", "to": "s", "group": "zz",
+            "action": "duplicate", "on": true, "values": {}}));
+        let said = expect(&b.rx, |v| matches!(v["ev"].as_str(), Some("lock_refused" | "info" | "form_gone")));
+        assert!(said.is_some() && app.graph() == before, "{cmd}");
+    }
+    // (gone with its page, and so is what it asked for)
+    boss.expect(|v| v["list"].as_array().is_some_and(|l| !l.is_empty()));
+    b.s.shutdown(std::net::Shutdown::Both).unwrap();
+    boss.expect(|v| v["ev"] == "web_asks" && v["list"] == json!([]));
+    let mut b = ask_and("guest's", "temp");
+    b.expect(is("web_session"));
+    b.expect(is("hello"));
+
+    // a change, as it is shown to whoever allows it
+    b.send(json!({"cmd": "edit_open", "id": "s"}));
+    b.expect(is("form"));
+    let values = |host: &str| json!({"outbound.host": host, "outbound.password": "another-one"});
+    b.send(json!({"cmd": "edit_save", "values": values("b.example")}));
+    let mine = |v: &Value| {
+        let l = v["list"].as_array()?.iter().find(|a| a["lines"].to_string().contains("b.example"))?;
+        Some(l.clone())
+    };
+    let ask = mine(&boss.expect(|v| v["ev"] == "web_asks" && mine(v).is_some())).unwrap();
+    let lines = ask["lines"].to_string();
+    assert!(
+        lines.contains("192.0.2.1 → b.example") && !lines.contains("another-one") && lines.contains("changed"),
+        "{lines}"
+    );
+    // (changed since: what was shown is what is done)
+    b.send(json!({"cmd": "edit_preview", "values": values("evil.example")}));
+    // one without the right to edit cannot allow an edit
+    helper.send(json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "once"}));
+    let said = helper.expect(|v| v["ev"] == "lock_confirm" || v["ev"] == "error");
+    if said["ev"] == "lock_confirm" {
+        helper.own_password();
+        helper.expect(is("error"));
+    }
+    boss.send(json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "once"}));
+    if expect(&boss.rx, |v| v["ev"] == "lock_confirm" || v["ev"] == "web_asks").unwrap()["ev"] == "lock_confirm" {
+        boss.own_password();
+    }
+    b.expect(|v| v["ev"] == "info" && v["message"].as_str().unwrap().contains("approved"));
+    b.expect(is("form_saved"));
+    let up = app.graph()["outbounds"][0]["outbound"].clone();
+    assert_eq!(up["host"], "b.example");
+    // it approves nothing itself, nor does it get the settings, the log or who is connected
+    for v in [
+        json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "once"}),
+        json!({"cmd": "lock_settings_open"}),
+        json!({"cmd": "settings_save", "values": {"timeout": 5}}),
+        json!({"cmd": "connections"}),
+    ] {
+        b.send(v);
+        b.expect(is("lock_refused"));
+    }
+    // ended here
+    let list = app.values()["web_app_device_list"].clone();
+    let open = |d: &&Value| d["temp"].is_u64() && d["name"] == "guest's";
+    // (the one before may still be there, for a reload)
+    let ids: Vec<Value> = list.as_array().unwrap().iter().filter(open).map(|d| d["id"].clone()).collect();
+    for id in ids {
+        app.does(json!({"cmd": "web_app_temp_end", "id": id}));
+    }
+    b.expect(|v| v["ev"] == "lock" && v["lock"]["device"] == "new");
     app.end();
 }

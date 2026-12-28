@@ -26,6 +26,7 @@ pub fn mac() -> bool {
 mod app_view;
 #[cfg(not(target_family = "wasm"))]
 mod ask;
+mod asks;
 mod assets;
 mod canvas;
 mod colorpick;
@@ -34,6 +35,8 @@ mod form;
 mod gamut;
 mod layout;
 mod lock;
+#[cfg(not(target_family = "wasm"))]
+mod notice;
 mod pages;
 #[cfg(not(target_family = "wasm"))]
 mod panel;
@@ -136,6 +139,12 @@ fn main() {
         // started for a desktop shortcut while the app is locked (ROUTEDOCK_ASK)
         if ask::wanted() {
             ask::open(cx);
+            return;
+        }
+
+        // started when a browser of the web app asks for something (ROUTEDOCK_NOTICE)
+        if notice::wanted() {
+            notice::open(cx);
             return;
         }
 
