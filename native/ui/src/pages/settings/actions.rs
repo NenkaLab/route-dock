@@ -130,6 +130,10 @@ impl SettingsPage {
             Do::WebAppOff => self.send(json!({"cmd": "web_app", "on": false})),
             Do::WebAppInstead => self.send(json!({"cmd": "web_app_instead"})),
             Do::WebAppSignOut => self.send(json!({"cmd": "web_app_sign_out"})),
+            Do::AddAccount => {
+                let (first, before) = (self.settings.accounts().is_empty(), window.focused(cx));
+                self.accounts.update(cx, |a, cx| a.add(first, before, cx));
+            }
             Do::AllowFirewall => self.send(json!({"cmd": "firewall_allow"})),
             Do::Restart => self.send(json!({"cmd": "restart", "app": true})),
             Do::DeleteLogs => self.ask(

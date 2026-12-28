@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 62] = [
+const CHANGE_CMDS: [&str; 67] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -73,6 +73,11 @@ const CHANGE_CMDS: [&str; 62] = [
     "web_app_instead",
     "web_app_rotate",
     "web_app_sign_out",
+    "web_app_account_add",
+    "web_app_account_edit",
+    "web_app_account_password",
+    "web_app_account_remove",
+    "web_app_account_heard",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
@@ -773,6 +778,7 @@ impl Controller {
             PathBuf::from(format!("{}.broken", c.display())),
             routedock_core::profiles::dir_of(c),
             routedock_core::prefabs::path_of(c),
+            routedock_core::webaccount::path_of(c),
         ]
     }
 
@@ -951,6 +957,10 @@ impl Controller {
                     &routedock_core::prefabs::path_of(&self.config_path),
                     None,
                     Some(&keys),
+                ) + routedock_core::webaccount::rewrite(
+                    &routedock_core::webaccount::path_of(&self.config_path),
+                    None,
+                    Some(&keys),
                 ) + routedock_core::tls::rewrite_keys(&self.data_dir().join("certs"), None, Some(&keys));
                 if failed > 0 {
                     self.app_log(
@@ -1082,6 +1092,10 @@ impl Controller {
             None,
         ) + routedock_core::prefabs::rewrite(
             &routedock_core::prefabs::path_of(&self.config_path),
+            Some(&keys),
+            None,
+        ) + routedock_core::webaccount::rewrite(
+            &routedock_core::webaccount::path_of(&self.config_path),
             Some(&keys),
             None,
         ) + routedock_core::tls::rewrite_keys(&self.data_dir().join("certs"), Some(&keys), None);

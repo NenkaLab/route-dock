@@ -10,6 +10,7 @@ use routedock_core::i18n::tr;
 use serde_json::{Value, json};
 
 use super::{
+    door::{Door, Page},
     form::{Cancelled, LockForm, Send, Step},
     state::{LockState, Place, error_text},
 };
@@ -35,6 +36,8 @@ pub enum Asks {
 pub struct LockGate {
     send: Send,
     form: Entity<LockForm>,
+    /// what is drawn on a browser's lock screen, around the form
+    door: Entity<Door>,
     enabled: bool,
     asks: Option<Asks>,
     /// it is going away (drawn for `motion::EXIT` more)
@@ -60,7 +63,8 @@ impl LockGate {
             cx.notify();
         })
         .detach();
-        Self { send, form, enabled: false, asks: None, leaving: false, move_focus: None, before: None, home }
+        let door = cx.new(|cx| Door::new(send.clone(), form.clone(), cx));
+        Self { send, form, door, enabled: false, asks: None, leaving: false, move_focus: None, before: None, home }
     }
 
     pub fn locked(&self) -> bool {
@@ -93,6 +97,9 @@ impl LockGate {
             self.leave(cx);
         }
         let open = self.asks.is_some() && !self.leaving;
+        if self.door.update(cx, |d, cx| d.core_event(v, cx)) {
+            return cx.notify();
+        }
         match v["ev"].as_str().unwrap_or("") {
             // (the way sent for a change was right: a refusal comes as "lock_error", a code as "lock_otp")
             "lock" if open && !locked && (!enabled || self.form.read(cx).sent) => self.leave(cx),
@@ -122,6 +129,9 @@ impl LockGate {
 
     fn open(&mut self, asks: Asks, cx: &mut Context<Self>) {
         self.asks = Some(asks);
+        if asks == Asks::Unlock {
+            self.door.update(cx, |d, cx| d.show(Page::Enter, cx));
+        }
         self.leaving = false;
         self.move_focus = Some(true);
         self.form.update(cx, |f, cx| {
@@ -156,7 +166,11 @@ impl LockGate {
                 if self.before.is_none() {
                     self.before = window.focused(cx);
                 }
-                self.form.update(cx, |f, cx| f.focus(window, cx));
+                if self.asks == Some(Asks::Unlock) && self.form.read(cx).signs_in() {
+                    self.door.update(cx, |d, cx| d.focus(window, cx));
+                } else {
+                    self.form.update(cx, |f, cx| f.focus(window, cx));
+                }
             }
             Some(false) => {
                 let to = self.before.take().unwrap_or_else(|| self.home.clone());
@@ -171,25 +185,19 @@ impl LockGate {
         let shown = !self.leaving;
         // (a low window: a smaller badge, so the button stays in view)
         let (badge, pad) = if window.viewport_size().height < px(600.) { (56., 16.) } else { (96., 24.) };
-        let why = if self.form.read(cx).admin_password() {
-            tr("Sign in with the admin's password. A PIN or another way does not work here")
-        } else {
-            tr("The cards keep running. Unlock to see and change them")
-        };
-        let column = div()
-            .w_full()
-            .max_w(px(420.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(16.))
-            .children(intro(badge, why, &c))
-            .child(div().w_full().pt(px(8.)).child(self.form.clone()));
+        let why = tr("The cards keep running. Unlock to see and change them");
+        let signs_in = self.form.read(cx).signs_in();
+        let column = div().w_full().max_w(px(420.)).flex().flex_col().items_center().gap(px(16.)).map(|d| {
+            if signs_in {
+                return d.child(self.door.clone());
+            }
+            d.children(intro(badge, why, &c)).child(div().w_full().pt(px(8.)).child(self.form.clone()))
+        });
         let scroll = crate::ui::focus::scroll("lock-screen", window, cx);
         let page = div()
             .id("lock-screen")
             .role(Role::Main)
-            .aria_label(tr("RouteDock is locked"))
+            .aria_label(if signs_in { tr("Sign in") } else { tr("RouteDock is locked") })
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&scroll)
@@ -220,6 +228,12 @@ impl LockGate {
                 (tr("Confirm the change"), tr("Only the admin can change settings: confirm with the admin's way"))
             }
             _ => (tr("Confirm the change"), tr("Settings are changed only after the lock is confirmed")),
+        };
+        let account = self.form.read(cx).account().to_string();
+        let why = if account.is_empty() {
+            why
+        } else {
+            tr("Type the password of account '{user}' again").replace("{user}", &account)
         };
         let title = if code { tr("Two-step code") } else { title };
         let form = self.form.clone();

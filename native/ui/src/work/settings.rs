@@ -2,6 +2,7 @@
 //! yet, and which settings each tab shows. The core saves the whole of its values at once (controller.rs
 //! `save_settings`), so what this page does not show goes back as it came.
 
+pub mod accounts;
 pub mod bypass;
 pub mod find;
 pub mod remote;
@@ -121,6 +122,9 @@ pub enum Kind {
     Address(remote::Address),
     /// a browser signed in to the web app: its id
     Browser(String),
+    /// an account of the web app, or somebody who asks for one: its id
+    Account(String),
+    Join(String),
     /// the dashboard's key file: whether there is one
     KeyFile {
         set: bool,
@@ -152,6 +156,7 @@ pub enum Do {
     /// the web app on, and the dashboard, which has its port, off
     WebAppInstead,
     WebAppSignOut,
+    AddAccount,
 }
 
 impl Do {
@@ -167,6 +172,7 @@ impl Do {
             Do::CheckUpdate => "Check now",
             Do::ShowUpdate => "Details",
             Do::SignOutAll | Do::WebAppSignOut => "Sign out",
+            Do::AddAccount => "Add",
             Do::WebAppOff => "Turn off",
             Do::WebAppInstead => "Turn off the dashboard",
             Do::GetCert => "Get certificate now",
@@ -182,6 +188,7 @@ impl Do {
             Do::Restart | Do::CheckUpdate => "sync",
             Do::ShowUpdate => "info",
             Do::SignOutAll | Do::WebAppSignOut => "logout",
+            Do::AddAccount => "add",
             Do::WebAppOff | Do::WebAppInstead => "power_settings_new",
             Do::GetCert | Do::AllowFirewall => "shield",
             Do::ReadCert => "description",

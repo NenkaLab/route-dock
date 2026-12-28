@@ -1,0 +1,252 @@
+//! The web app's accounts: who may sign in from a browser and do what. Kept beside the settings in a file of its own,
+//! sealed by the app lock, so that no backup, settings file or undo step has it.
+
+use crate::lock::{self, Keys};
+use crate::pake::{self, clean_user};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// Everybody who signed in sees the cards, the board and the statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Right {
+    See,
+    Log,
+    /// open connections: who goes where
+    Conns,
+    Test,
+    Run,
+    Profile,
+    Edit,
+    Settings,
+    /// lets others in for a while, and allows their changes
+    Approve,
+}
+
+impl Right {
+    /// those there are in `list`; one of a later version is left out
+    pub fn read(list: &Value) -> Vec<Right> {
+        let known = |v: &Value| serde_json::from_value(v.clone()).ok();
+        let mut out: Vec<Right> = list.as_array().into_iter().flatten().filter_map(known).collect();
+        out.insert(0, Right::See);
+        let mut seen = vec![];
+        out.retain(|r| {
+            !seen.contains(r) && {
+                seen.push(*r);
+                true
+            }
+        });
+        out
+    }
+}
+
+fn rights<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Right>, D::Error> {
+    Ok(Right::read(&Value::deserialize(d)?))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
+    pub id: String,
+    /// what is typed to sign in (`clean_user`); never changed, as the password is bound to it
+    pub user: String,
+    pub name: String,
+    pub note: String,
+    #[serde(deserialize_with = "rights")]
+    pub rights: Vec<Right>,
+    pub on: bool,
+    /// what the password is known by (`pake`)
+    pub kept: String,
+    /// the password is somebody else's choice: another is chosen at the next sign-in
+    pub renew: bool,
+    pub made: i64,
+    pub last: i64,
+    /// "I forgot my password" was said then
+    pub forgot: i64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Accounts {
+    /// RouteDock's own part of every password (`pake::Server`)
+    server: String,
+    pub list: Vec<Account>,
+    #[serde(skip)]
+    path: PathBuf,
+    /// the file is there and could not be read: it is not written over
+    #[serde(skip)]
+    pub error: Option<String>,
+}
+
+/// what the app lock binds the file's encryption to
+const LOCK_WHAT: &str = "web-accounts";
+/// without the app lock: for this user of this PC alone
+const OWN: &str = "own";
+
+pub fn path_of(config_path: &Path) -> PathBuf {
+    config_path.with_file_name("web-accounts.json")
+}
+
+/// a text of the user's, for one line
+pub fn clean_line(text: &str, most: usize) -> String {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(most).collect();
+    text.trim().to_string()
+}
+
+impl Accounts {
+    pub fn load(path: &Path) -> Accounts {
+        Self::load_with(path, lock::open_keys().as_ref())
+    }
+
+    fn load_with(path: &Path, keys: Option<&Keys>) -> Accounts {
+        let empty = |error| Accounts { path: path.into(), error, ..Default::default() };
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(None),
+            Err(e) => return empty(Some(e.to_string())),
+        };
+        match Self::parse(&text, keys) {
+            Ok(a) => Accounts { path: path.into(), ..a },
+            Err(e) => empty(Some(e)),
+        }
+    }
+
+    fn parse(text: &str, keys: Option<&Keys>) -> Result<Accounts, String> {
+        let plain = if lock::is_sealed(text) {
+            keys.and_then(|k| lock::open_text(k, LOCK_WHAT, text)).ok_or("locked")?
+        } else {
+            let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            crate::secret::unprotect(v[OWN].as_str().unwrap_or("")).ok_or("another user's")?.into()
+        };
+        serde_json::from_str(&plain).map_err(|e| e.to_string())
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_with(lock::open_keys().as_ref())
+    }
+
+    fn save_with(&self, keys: Option<&Keys>) -> Result<(), String> {
+        if let Some(e) = &self.error {
+            return Err(e.clone());
+        }
+        let text = json!(self).to_string();
+        let text = match keys {
+            Some(k) => lock::seal_text(k, LOCK_WHAT, &text),
+            None => json!({OWN: crate::secret::protect(&text).map_err(|e| e.0)?}).to_string(),
+        };
+        lock::write_private(&self.path, text.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// The keys passwords are checked with; made once.
+    pub fn server(&mut self) -> pake::Server {
+        if let Some(s) = pake::Server::read(&self.server) {
+            return s;
+        }
+        let new = pake::Server::new();
+        self.server = new.text();
+        // (none of the passwords there were fits it)
+        self.list.iter_mut().for_each(|a| a.kept.clear());
+        new
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Account> {
+        self.list.iter().find(|a| a.id == id && !id.is_empty())
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Account> {
+        self.list.iter_mut().find(|a| a.id == id && !id.is_empty())
+    }
+
+    pub fn by_user(&self, user: &str) -> Option<&Account> {
+        let user = clean_user(user)?;
+        self.list.iter().find(|a| a.user == user)
+    }
+
+    /// Whether anybody can sign in.
+    pub fn any(&self) -> bool {
+        self.list.iter().any(|a| a.on && !a.kept.is_empty())
+    }
+
+    /// A new account, on, its password not chosen yet; Err: why not.
+    pub fn add(&mut self, user: &str) -> Result<&mut Account, &'static str> {
+        let user = clean_user(user).ok_or("user")?;
+        if self.by_user(&user).is_some() {
+            return Err("taken");
+        }
+        let id = crate::util::random_hex(6);
+        self.list.push(Account {
+            id,
+            user,
+            on: true,
+            rights: vec![Right::See],
+            made: lock::now(),
+            ..Default::default()
+        });
+        Ok(self.list.last_mut().expect("just added"))
+    }
+
+    /// `password` for account `id`, chosen on this PC.
+    pub fn choose(&mut self, id: &str, password: &str, renew: bool) -> Result<(), &'static str> {
+        if !(pake::MIN..=pake::MAX).contains(&password.chars().count()) {
+            return Err("password_short");
+        }
+        let server = self.server();
+        let account = self.get_mut(id).ok_or("gone")?;
+        account.kept = server.keep(&account.user, password).ok_or("bad_input")?;
+        (account.renew, account.forgot) = (renew, 0);
+        Ok(())
+    }
+}
+
+/// Read with `from` and written again with `to`, when the app lock is turned on or off. How many files that failed
+/// for (0 or 1).
+pub fn rewrite(path: &Path, from: Option<&Keys>, to: Option<&Keys>) -> usize {
+    usize::from(path.exists() && Accounts::load_with(path, from).save_with(to).is_err())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> Keys {
+        lock::Vault::create(&lock::Secret::of("password", &crate::util::random_hex(8)).unwrap(), 12, Default::default())
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_right_nobody_knows_is_not_one() {
+        assert_eq!(Right::read(&json!(["run", "see", "everything", "run"])), [Right::See, Right::Run]);
+        let a: Account = serde_json::from_value(json!({"rights": ["edit"]})).unwrap();
+        assert!(a.rights == [Right::See, Right::Edit] && !a.on);
+    }
+
+    #[test]
+    fn the_file_is_opened_by_the_lock_or_this_user_alone() {
+        let dir = std::env::temp_dir().join(format!("routedock-accounts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("web-accounts.json");
+        let _ = std::fs::remove_file(&path);
+        let (own, other) = (keys(), keys());
+        let mut a = Accounts::load_with(&path, None);
+        let id = a.add("mina").unwrap().id.clone();
+        assert!(a.add("MINA").is_err() && !a.any());
+        assert_eq!(a.choose(&id, "short", false), Err("password_short"));
+        a.choose(&id, &crate::util::random_hex(8), true).unwrap();
+        assert!(a.any() && a.list[0].renew);
+        a.save_with(Some(&own)).unwrap();
+        let there = |keys| Accounts::load_with(&path, keys);
+        assert_eq!(there(Some(&own)).list, a.list);
+        // (what cannot be read is not written over)
+        for keys in [None, Some(&other)] {
+            let bad = there(keys);
+            assert!(bad.list.is_empty() && bad.error.is_some() && bad.save_with(Some(&own)).is_err());
+        }
+        assert_eq!((rewrite(&path, Some(&other), None), rewrite(&path, Some(&own), None)), (1, 0));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mina"));
+        assert_eq!((there(None).list, rewrite(&path, None, Some(&own))), (a.list.clone(), 0));
+        assert_eq!(there(Some(&own)).list, a.list);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -140,6 +140,8 @@ impl AppView {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let lock_page = settings.read(cx).lock.clone();
         cx.observe(&lock_page, |_, _, cx| cx.notify()).detach();
+        let accounts = settings.read(cx).accounts.clone();
+        cx.observe(&accounts, |_, _, cx| cx.notify()).detach();
         // (locked or open again: what is under it goes or comes back)
         cx.observe(&lock, |_, _, cx| cx.notify()).detach();
         let stats = cx.new(|_| StatsPage::new(core.clone()));
@@ -698,7 +700,7 @@ impl AppView {
             }
             "log" => self.logs.update(cx, |p, cx| p.core_event(v, cx)),
             "conn_sites" | "conn_start" | "conn_result" | "conn_done" => self.conn_event(v, cx),
-            "lock" | "lock_confirm" | "lock_error" | "lock_otp" => self.lock_event(v, cx),
+            "lock" | "lock_confirm" | "lock_error" | "lock_otp" | "lock_new" | "lock_told" => self.lock_event(v, cx),
             // a change was not confirmed: what waited for it waits no more (the board and settings come anew)
             "lock_refused" => {
                 self.after_save = None;
@@ -717,6 +719,7 @@ impl AppView {
             }
             "about" => self.settings.update(cx, |p, cx| p.core_about(&v["about"], cx)),
             "bypass_consent" => self.settings.update(cx, |p, cx| p.vm_consent(v, cx)),
+            "web_account_done" | "web_account_error" => self.settings.update(cx, |p, cx| p.account_event(v, cx)),
             "web_cert" | "web_acme" => self.settings.update(cx, |p, cx| p.remote_event(v, cx)),
             "flow" => {
                 self.canvas.update(cx, |p, cx| {
@@ -1142,6 +1145,8 @@ impl Render for AppView {
         let wizard = if hidden { None } else { self.wizard.update(cx, |w, cx| w.dialog(cx)) };
         let file = if hidden { None } else { self.file.update(cx, |f, cx| f.dialog(window, cx)) };
         let consent = if hidden { None } else { self.settings.update(cx, |p, cx| p.vm_dialog(cx)) };
+        let accounts = self.settings.read(cx).accounts.clone();
+        let account = if hidden { None } else { accounts.update(cx, |a, cx| a.dialog(window, cx)) };
         let leave = if hidden { None } else { self.leave_dialog(cx) };
         let lock_dialog = if hidden { None } else { lock_page.update(cx, |p, cx| p.dialog(window, cx)) };
 
@@ -1240,6 +1245,7 @@ impl Render for AppView {
             .children(file)
             .children(over)
             .children(lock_dialog)
+            .children(account)
             .children(question)
             .children(profile)
             .children(routine)

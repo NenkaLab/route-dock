@@ -81,6 +81,8 @@ pub struct Peer {
     pub from: IpAddr,
     /// what browser it says it is ("Chrome · Android"; "": it does not)
     pub name: String,
+    /// the address the page has in the browser ("https://pc.example:8892")
+    pub origin: String,
     tx: mpsc::Sender<String>,
     known: Arc<AtomicBool>,
 }
@@ -802,10 +804,11 @@ fn upgrade<B>(mut req: http::Request<B>, way: Way, host: &str, from: IpAddr, ctx
     );
     let accept = base64::engine::general_purpose::STANDARD.encode(sum);
     let name = browser_name(one(h, header::USER_AGENT).unwrap_or(""));
+    let origin = format!("{scheme}://{host}");
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
-            talk(io, from, name, &ctx).await;
+            talk(io, |tx, known| Peer { from, name, origin, tx, known }, &ctx).await;
         }
         ctx.open.fetch_sub(1, Ordering::SeqCst);
     });
@@ -847,14 +850,18 @@ fn browser_name(agent: &str) -> String {
     [browser, system].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ctx) {
+async fn talk(
+    io: hyper::upgrade::Upgraded,
+    peer: impl FnOnce(mpsc::Sender<String>, Arc<AtomicBool>) -> Peer,
+    ctx: &Ctx,
+) {
     let limits = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
     let ws = WebSocketStream::from_raw_socket(hyper_util::rt::TokioIo::new(io), Role::Server, Some(limits)).await;
     let (mut out, mut inp) = ws.split();
     let (tx, mut rx) = mpsc::channel(QUEUE);
     let known = Arc::new(AtomicBool::new(false));
     let n = ctx.next.fetch_add(1, Ordering::Relaxed);
-    (ctx.on)(Event::Open(n, Peer { from, name, tx, known: known.clone() }));
+    (ctx.on)(Event::Open(n, peer(tx, known.clone())));
     let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
     let mut heard = tokio::time::Instant::now();
     let mut words = WORDS;
@@ -873,7 +880,8 @@ async fn talk(io: hyper::upgrade::Upgraded, from: IpAddr, name: String, ctx: &Ct
                 heard = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        words -= 1.;
+                        // (signed out later, it starts with all of them)
+                        words = if known.load(Ordering::Relaxed) { WORDS } else { words - 1. };
                         if !known.load(Ordering::Relaxed) && (words < 0. || text.len() > STRANGER_MAX) {
                             break;
                         }

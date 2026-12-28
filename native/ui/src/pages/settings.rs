@@ -2,6 +2,7 @@
 //! or take it back. What there is and what is changed is `work::settings`; the core keeps and saves it.
 
 mod about;
+mod accounts;
 mod actions;
 mod bypass;
 mod find;
@@ -62,6 +63,8 @@ pub struct SettingsPage {
     /// the text boxes by their value's key, made when first shown
     fields: HashMap<&'static str, (Entity<TextField>, Subscription)>,
     pub lock: Entity<LockSettings>,
+    /// the web app's accounts: their dialogs
+    pub accounts: Entity<accounts::Accounts>,
     /// the apply bar: shown, or on its way out
     bar: Option<bool>,
     /// a theme colour of one's own is being entered
@@ -93,6 +96,7 @@ impl SettingsPage {
             tab: Tab::Proxy,
             fields: HashMap::new(),
             lock: cx.new(LockSettings::new),
+            accounts: cx.new(accounts::Accounts::new),
             bar: None,
             own_colour: false,
             picking: None,
@@ -112,6 +116,7 @@ impl SettingsPage {
     pub fn attach_core(&mut self, core: crate::panel::link::Sender, cx: &mut Context<Self>) {
         let send: Send = std::rc::Rc::new(move |v| core.send(&v));
         self.lock.update(cx, |l, cx| l.attach(send.clone(), cx));
+        self.accounts.update(cx, |a, _| a.attach(send.clone()));
         self.core = Some(send);
     }
 
@@ -124,6 +129,8 @@ impl SettingsPage {
             self.panes.take_keys();
         }
         self.settings.read(v);
+        let first = self.settings.wants_first() && !self.settings.is_web();
+        self.accounts.update(cx, |a, cx| a.first(first, cx));
         self.refill(cx);
         self.vm_news(cx);
         self.found(cx);
@@ -138,6 +145,7 @@ impl SettingsPage {
         self.find.field.update(cx, |f, cx| f.set_text("", cx));
         self.answer(false, None, cx);
         self.lock.update(cx, |l, cx| l.put_away(cx));
+        self.accounts.update(cx, |a, cx| a.close(cx));
     }
 
     /// The page is used: it stays open for that much longer.
@@ -190,7 +198,11 @@ impl SettingsPage {
     /// A dialog of the settings is over the page.
     fn asks(&self, cx: &gpui::App) -> bool {
         let update = self.settings.updates.stage.is_some();
-        self.question.is_some() || update || self.consent_asks() || self.lock.read(cx).open()
+        self.question.is_some()
+            || update
+            || self.consent_asks()
+            || self.lock.read(cx).open()
+            || self.accounts.read(cx).asks()
     }
 
     fn send(&self, v: Value) {
@@ -587,6 +599,16 @@ impl SettingsPage {
             if let Kind::Browser(id) = &row.kind {
                 let id = id.clone();
                 items.push(self.browser(row, id, cx));
+                continue;
+            }
+            if let Kind::Account(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.account(row, id, cx));
+                continue;
+            }
+            if let Kind::Join(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.join(row, id, cx));
                 continue;
             }
             if let Kind::KeyFile { set } = row.kind {

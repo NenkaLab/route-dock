@@ -13,6 +13,10 @@ name = "routedock_core"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 zeroize = "1"
+base64 = "0.22"
+sha2 = "0.10"
+opaque-ke = { version = "4.0.1", default-features = false, features = ["argon2", "ristretto255"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [workspace]

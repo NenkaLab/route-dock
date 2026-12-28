@@ -4,6 +4,7 @@
 //! `settings`). The core decides; the window only asks and shows.
 
 pub mod device;
+pub mod door;
 pub mod form;
 pub mod gate;
 pub mod manage;

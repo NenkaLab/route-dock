@@ -58,8 +58,9 @@ pub struct LockState {
     pub fido_creds: Vec<String>,
     pub passkey_creds: Vec<String>,
     pub challenge: String,
-    /// in a browser: only the admin has a password, and nothing else signs in
-    pub admin_password: bool,
+    /// in a browser: an account signs in, and whose is
+    pub sign_in: bool,
+    pub user: String,
 }
 
 impl LockState {
@@ -91,7 +92,8 @@ impl LockState {
             fido_creds: list("fido_creds"),
             passkey_creds: list("passkey_creds"),
             challenge: text(&v["challenge"]),
-            admin_password: on("admin_password"),
+            sign_in: on("sign_in"),
+            user: text(&v["user"]),
         }
     }
 }
@@ -124,8 +126,17 @@ pub fn error_text(code: &str, wait: i64, left: Option<u64>) -> String {
             Some(n) => tr("Wrong. {n} more wrong attempts wipe the settings").replace("{n}", &n.to_string()),
             None => tr("Wrong. Try again"),
         },
+        "wrong_user" => tr("The ID or the password is wrong"),
+        "user" => tr("An ID has 3 to 32 letters (a-z), digits, and . _ - @"),
+        "taken" => tr("There is an account with that ID"),
+        "many" => tr("There are too many accounts"),
+        "gone" => tr("That account is gone"),
+        "accounts_file" => tr("The web accounts could not be read or saved: see the log"),
+        "join_off" => tr("New accounts are not taken now. Ask the admin"),
+        "join_full" => tr("Too many requests are waiting. Try again later"),
         "wait" => tr("Too many wrong attempts: wait {n} seconds").replace("{n}", &wait.to_string()),
         "wiped" => tr("Too many wrong attempts: the settings were wiped"),
+        "no_key" => tr("This browser cannot keep a key, which signing in needs. Try a window that is not private"),
         "no_slot" => tr("That way is not set up"),
         "admin_needed" => tr("Only the admin can do this: confirm with the admin's way"),
         "password_short" => tr("A password needs at least 8 characters"),

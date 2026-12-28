@@ -26,6 +26,7 @@ mod routines;
 mod setfile;
 mod shortcut;
 mod webapp;
+pub use webapp::commands as web_commands;
 mod webdash;
 mod wizard;
 
@@ -3186,6 +3187,7 @@ impl Controller {
             return;
         }
         self.load_prefabs();
+        self.web_accounts_load();
         match config::load_from(&self.config_path) {
             Ok(l) => {
                 self.glob = l.global;

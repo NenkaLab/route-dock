@@ -54,7 +54,7 @@ impl Address {
     }
 }
 
-fn row(key: &'static str, label: &str, desc: &str, kind: Kind) -> Row {
+pub(super) fn row(key: &'static str, label: &str, desc: &str, kind: Kind) -> Row {
     let desc = if desc.is_empty() { String::new() } else { tr(desc) };
     Row { key, label: tr(label), desc, kind, enabled: true, waiting: false }
 }
@@ -72,12 +72,8 @@ impl Settings {
     fn web_app(&self) -> Vec<Row> {
         let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();
         let on = told("web_app") == "on";
-        let mut switch = row(
-            "web_app",
-            "Web app",
-            "RouteDock's window in a browser. You sign in with the app lock's password",
-            Kind::Now(on),
-        );
+        let mut switch =
+            row("web_app", "Web app", "RouteDock's window in a browser. You sign in with a web account", Kind::Now(on));
         switch.enabled = on || self.core["values"]["web_app_can"] == json!(true);
         let note = told("web_app_note");
         if !note.is_empty() {
@@ -107,12 +103,7 @@ impl Settings {
             let what = Kind::Address(Address::WebApp);
             out.push(Row { desc: url, ..row("web_app_url", "Web app address", "", what) });
         }
-        let mut remote = row(
-            "web_app_remote",
-            "Other devices",
-            "Phones and other PCs, over HTTPS only. Turning on the app lock's two-step code too is recommended",
-            Kind::Switch,
-        );
+        let mut remote = row("web_app_remote", "Other devices", "Phones and other PCs, over HTTPS only", Kind::Switch);
         let shut = told("web_app_shut");
         if on && !shut.is_empty() && self.value("web_app_remote") == &json!(true) {
             remote.desc += &format!("\n{shut}");
@@ -147,7 +138,7 @@ impl Settings {
             let from = if b["here"] == json!(true) { tr("This PC") } else { text("from") };
             out.push(Row {
                 label: name,
-                desc: format!("{from} · {}", local_minute(b["since"].as_i64().unwrap_or(0))),
+                desc: [text("user"), from, local_minute(b["since"].as_i64().unwrap_or(0))].join(" · "),
                 ..row("web_app_browser", "", "", Kind::Browser(text("id")))
             });
         }
@@ -246,6 +237,7 @@ impl Settings {
         }
 
         out.push(section("Web app", self.web_app()));
+        out.push(section("Web accounts", self.account_rows()));
         // (one certificate for both)
         if on("web_app_remote") && !on("web_ui") {
             out.push(section("HTTPS", self.https()));
@@ -439,19 +431,19 @@ mod tests {
     #[test]
     fn every_browser_signed_in_has_a_row() {
         let mut told = core();
-        let b = |id: &str, name: &str, here: bool| json!({"id": id, "name": name, "from": "10.0.0.7", "here": here, "since": 1_700_000_000});
+        let b = |id: &str, name: &str, here: bool| json!({"id": id, "user": "mina", "name": name, "from": "10.0.0.7", "here": here, "since": 1_700_000_000});
         told["values"]["web_app_browsers"] = json!([b("a", "Chrome · Android", false)]);
         let mut s = from_core();
         s.read(&told);
         let row = s.row(Tab::Remote, "web_app_browser").unwrap();
-        assert!(row.label == "Chrome · Android" && row.desc.starts_with("10.0.0.7 · "), "{}", row.desc);
+        assert!(row.label == "Chrome · Android" && row.desc.starts_with("mina · 10.0.0.7 · "), "{}", row.desc);
         assert!(row.kind == Kind::Browser("a".into()) && !has(&s, "web_app_sign_out"));
         told["values"]["web_app_browsers"].as_array_mut().unwrap().push(b("b", "", true));
         s.read(&told);
         let rows: Vec<_> = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows).collect();
         let last = rows.iter().rfind(|r| r.key == "web_app_browser").unwrap();
         // (another test may change the language meanwhile)
-        assert!(!last.label.is_empty() && !last.desc.starts_with("10.0.0.7"));
+        assert!(!last.label.is_empty() && !last.desc.contains("10.0.0.7"));
         assert!(has(&s, "web_app_sign_out"));
     }
 
