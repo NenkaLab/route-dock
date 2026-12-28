@@ -5,6 +5,7 @@
 
 mod accounts;
 mod asks;
+mod own;
 
 use super::*;
 use routedock_core::dashcert::{self, CertInfo, Pem};
@@ -39,7 +40,7 @@ const TRIER_TIME: Duration = Duration::from_secs(3600);
 const WAITING: usize = 32;
 
 /// What a browser that signed in may send at once, and the right it takes.
-const FREE: [(&str, Right); 28] = [
+const FREE: [(&str, Right); 30] = [
     ("start", Right::Run),
     ("stop", Right::Run),
     ("toggle", Right::Run),
@@ -67,13 +68,20 @@ const FREE: [(&str, Right); 28] = [
     ("wizard_info", Right::Edit),
     // (nothing to do for them here, and the window sends them by itself)
     ("log_clear", Right::See),
+    ("web_me", Right::See),
+    ("web_me_out", Right::See),
     ("file_close", Right::See),
     ("bypass_refresh", Right::See),
 ];
 const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [(&str, Right); 37] = [
+const CHANGES: [(&str, Right); 42] = [
+    ("web_me_password", Right::See),
+    ("web_me_code", Right::See),
+    ("web_me_code_off", Right::See),
+    ("web_me_key", Right::See),
+    ("web_me_key_remove", Right::See),
     ("web_ask_answer", Right::Approve),
     ("profile_save", Right::Edit),
     ("profile_load", Right::Profile),
@@ -265,6 +273,14 @@ enum Step {
     Renew { account: String },
     /// it asks for an account by this name: its password is to come
     Join { user: String },
+    /// the password was right: the two-step code is to come
+    Code { account: String, since: Instant },
+    /// a two-step code is set up: the first one from the app is to come; `then`: it is in once it did
+    NewCode { account: String, secret: String, then: bool },
+    /// a passkey is to sign this; `make`: a new one, by this name
+    Key { challenge: Vec<u8>, make: Option<String>, since: Instant },
+    /// signed in, it changes its password
+    Own { account: String },
 }
 
 impl WebClient {
@@ -337,6 +353,8 @@ pub(super) struct WebApp {
     sessions: HashMap<String, Session>,
     pub(super) accounts: Accounts,
     asks: asks::Asks,
+    /// passkeys alone may be used, and cannot
+    stuck: bool,
     /// who asked for an account or a password and was not looked at in the asking window yet
     news: std::collections::HashSet<String>,
     /// wrong tries by address: how many in a row, and when the next may be
@@ -848,6 +866,15 @@ impl Controller {
         } else if let Some(s) = &self.webapp.server {
             s.set_notice(None);
         }
+        // (a certificate that ran out, or another: nobody gets in by a password instead)
+        let stuck = self.webapp.server.is_some()
+            && self.web_app_state() == "on"
+            && self.glob["web_app_passkeys"] == json!("only")
+            && !self.web_passkeys_can();
+        if stuck && !self.webapp.stuck {
+            self.web_note(Level::Warn, &tr("Web app: nobody can sign in. Only passkeys are allowed, and they need a certificate that browsers trust"));
+        }
+        self.webapp.stuck = stuck;
         let mut ids: Vec<String> = self.webapp.sessions.values().map(|s| s.id.clone()).collect();
         ids.sort();
         let told = (lacks.is_none(), self.web_app_state().to_string(), ids);
@@ -1050,7 +1077,7 @@ impl Controller {
     fn web_lock(&self, n: u64, locked: bool) -> Value {
         let account = self.web_account(n);
         let mut lock = json!({"enabled": true, "locked": locked, "wait": self.web_wait(n), "sign_in": true,
-            "user": account.map_or("", |a| &a.user), "slots": [{"id": "password", "kind": "password", "label": ""}]});
+            "user": account.map_or("", |a| &a.user), "slots": self.web_ways(n)});
         if locked {
             self.web_door_json(n, &mut lock);
         }
@@ -1206,6 +1233,11 @@ impl Controller {
             "web_prove" => return self.web_prove(n, text(&v["proof"])),
             "web_choose" => return self.web_choose(n, text(&v["start"])),
             "web_chosen" => return self.web_chosen(n, text(&v["record"])),
+            "lock_otp" => return self.web_code(n, text(&v["text"])),
+            "web_code_set" => return self.web_code_set(n, text(&v["text"])),
+            "web_key_ask" => return self.web_key_ask(n),
+            "web_key_proof" => return self.web_key_proof(n, v),
+            "web_key_made" => return self.web_key_made(n, v),
             "lock_cancel" => return self.web_cancel(n),
             "web_ask" if !signed_in => return self.web_ask(n, text(&v["name"])),
             "web_join" if !signed_in => return self.web_join(n, text(&v["user"]), text(&v["start"])),
@@ -1283,7 +1315,8 @@ impl Controller {
             return self.web_refused(n);
         }
         // (the settings page is always asked for, also right after another confirmation)
-        let may = if cmd == "lock_settings_open" { open } else { free || self.web_grace(n) };
+        let mine = change && cmd.starts_with("web_me_");
+        let may = if cmd == "lock_settings_open" { open } else { free || !mine && self.web_grace(n) };
         if !may {
             let Some(w) = self.web_mut(n) else { return };
             if w.waiting.len() < WAITING {
@@ -1327,6 +1360,7 @@ impl Controller {
                 Ok(v) => self.do_command(n, &v),
                 Err(e) => self.web_tell(n, json!({"ev": "form_errors", "errors": [e]})),
             },
+            c if c.starts_with("web_me") => self.web_me(n, v),
             "web_ask_answer" => {
                 if let Err(e) = self.web_ask_answer(text(&v["id"]), text(&v["answer"]), Some(n)) {
                     self.web_tell(n, json!({"ev": "error", "message": ask_error(e)}));
@@ -1533,6 +1567,8 @@ impl Controller {
             "web_app_can_accounts": lacks.is_none(),
             "web_app_joins": self.web_joins_json(), "web_app_join": self.glob["web_app_join"],
             "web_app_join_day": self.glob["web_app_join_day"], "web_app_join_ends": self.web_join_ends(),
+            "web_app_otp": self.glob["web_app_otp"], "web_app_passkeys": self.web_passkeys_index(),
+            "web_app_passkeys_can": self.web_passkeys_can(), "web_app_passkeys_admin": self.web_passkeys_admin(),
             "web_app_devices": self.glob["web_app_devices"], "web_app_device_list": self.web_devices_json(),
             "web_app_temp": config::WEB_APP_TEMP.iter().position(|m| self.glob["web_app_temp"] == json!(m)).unwrap_or(1),
             "web_app_asks": self.web_window_asks(),

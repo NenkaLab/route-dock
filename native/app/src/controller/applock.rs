@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 75] = [
+const CHANGE_CMDS: [&str; 77] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -78,6 +78,8 @@ const CHANGE_CMDS: [&str; 75] = [
     "web_app_account_password",
     "web_app_account_remove",
     "web_app_account_heard",
+    "web_app_account_code_off",
+    "web_app_account_keys_off",
     "web_ask_answer",
     "web_app_join_yes",
     "web_app_join_no",

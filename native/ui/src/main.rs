@@ -35,6 +35,7 @@ mod form;
 mod gamut;
 mod layout;
 mod lock;
+mod myaccount;
 #[cfg(not(target_family = "wasm"))]
 mod notice;
 mod pages;

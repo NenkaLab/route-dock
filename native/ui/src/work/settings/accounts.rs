@@ -99,6 +99,12 @@ impl Settings {
             if a["on"] != json!(true) {
                 parts.push(tr("Turned off"));
             }
+            if a["code"] == json!(true) {
+                parts.push(tr("Two-step code"));
+            }
+            if let Some(n) = a["keys"].as_u64().filter(|n| *n > 0) {
+                parts.push(tr("Passkeys: {n}").replace("{n}", &n.to_string()));
+            }
             if a["forgot"].as_i64().unwrap_or(0) > 0 {
                 parts.push(tr("Says the password is forgotten"));
             }
@@ -128,6 +134,31 @@ impl Settings {
         if self.value("web_app_join") == &json!(true) {
             out.push(row("web_app_join_day", "Stop by itself after 24 hours", "", Kind::Switch));
         }
+        out.push(row(
+            "web_app_otp",
+            "Two-step code for every account",
+            "Whoever has none sets one up at the next sign-in. A passkey needs no code",
+            Kind::Switch,
+        ));
+        let ways = ["Password only", "Password or passkey", "Passkey only"].map(tr).to_vec();
+        let mut keys = row("web_app_passkeys", "Passkeys", "", Kind::Choice(ways));
+        let now = self.value("web_app_passkeys").as_u64().unwrap_or(0);
+        let can = |k: &str| self.core["values"][k] == json!(true);
+        keys.desc = if !can("web_app_passkeys_can") {
+            tr(
+                "Needs a domain and a certificate that browsers trust, such as Let's Encrypt's, with the web app open to other devices",
+            )
+        } else if !can("web_app_passkeys_admin") {
+            tr(
+                "Each account adds its own under My account in the browser. Passkeys alone can be chosen once an account that may approve has one",
+            )
+        } else if now == 2 {
+            tr("Accounts without a passkey cannot sign in. To add one, allow passwords for a while")
+        } else {
+            tr("Each account adds its own under My account in the browser")
+        };
+        keys.enabled = can("web_app_passkeys_can") || now > 0;
+        out.push(keys);
         out
     }
 
@@ -240,7 +271,15 @@ mod tests {
             [{"id": "a", "user": "mina", "name": "Mina", "rights": ["see"], "on": false, "forgot": 5, "last": 0}]}}));
         let rows = s.account_rows();
         let keys: Vec<_> = rows.iter().map(|r| r.key).collect();
-        let all = ["web_app_join_row", "web_app_account", "web_app_account_add", "web_app_join", "web_app_join_day"];
+        let all = [
+            "web_app_join_row",
+            "web_app_account",
+            "web_app_account_add",
+            "web_app_join",
+            "web_app_join_day",
+            "web_app_otp",
+            "web_app_passkeys",
+        ];
         assert!(!s.wants_first() && keys == all);
         assert!(rows[1].label == "mina (Mina)" && rows[1].desc.matches('·').count() == 3, "{}", rows[1].desc);
     }

@@ -85,6 +85,8 @@ pub struct Peer {
     pub origin: String,
     /// from an address of this PC, though not over its loopback (through a card, say)
     pub own: bool,
+    /// the site a passkey is for: a name, with a certificate browsers trust
+    pub site: Option<String>,
     /// "TLS 1.3"; "": without it
     pub tls: &'static str,
     tx: mpsc::Sender<String>,
@@ -181,13 +183,20 @@ struct Tls {
     names: Vec<String>,
     /// one browsers trust
     public: bool,
+    /// ... as its chain says, until then (Unix seconds; 0: not)
+    trusted: i64,
 }
 
 impl Tls {
     fn new(pem: &Pem) -> Result<Tls, String> {
         let info = dashcert::info_pem(&pem.cert)?;
         let config = dashcert::server_config(pem, &[b"h2", b"http/1.1"], false)?;
-        Ok(Tls { config, names: info.names, public: !info.self_signed })
+        Ok(Tls {
+            config,
+            names: info.names,
+            public: !info.self_signed,
+            trusted: if dashcert::trusted(pem) { info.not_after_unix } else { 0 },
+        })
     }
 }
 
@@ -337,6 +346,12 @@ impl Server {
     /// Whether other devices are taken.
     pub fn open_to_others(&self) -> bool {
         self.ctx.tls.read().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// Whether passkeys can be used: browsers trust the certificate, and it is for a name.
+    pub fn trusted(&self) -> bool {
+        let tls = self.ctx.tls.read().unwrap_or_else(|e| e.into_inner());
+        tls.as_ref().is_some_and(|t| t.trusted > crate::lock::now())
     }
 
     pub fn cards_only(&self) -> bool {
@@ -823,11 +838,21 @@ fn upgrade<B>(mut req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -
     let accept = base64::engine::general_purpose::STANDARD.encode(sum);
     let name = browser_name(one(h, header::USER_AGENT).unwrap_or(""));
     let origin = format!("{scheme}://{host}");
+    let tls = ctx.tls.read().unwrap_or_else(|e| e.into_inner());
+    let trusted = via.way == Way::Tls && tls.as_ref().is_some_and(|t| t.trusted > crate::lock::now());
+    drop(tls);
+    let bare = host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(host, |(h, _)| h);
+    let named = trusted && !bare.starts_with('[') && bare.parse::<IpAddr>().is_err();
+    let site = named.then(|| bare.to_ascii_lowercase());
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
-            talk(io, |tx, known| Peer { from: via.from, name, origin, own: via.own, tls: via.tls, tx, known }, &ctx)
-                .await;
+            talk(
+                io,
+                |tx, known| Peer { from: via.from, name, origin, site, own: via.own, tls: via.tls, tx, known },
+                &ctx,
+            )
+            .await;
         }
         ctx.open.fetch_sub(1, Ordering::SeqCst);
     });
@@ -1410,7 +1435,13 @@ mod tests {
             if let Some(h) = host {
                 req = req.header("host", h);
             }
-            answer(req.body(()).unwrap(), Way::Tls, [10, 0, 0, 1].into(), &s.ctx).status().as_u16()
+            answer(
+                req.body(()).unwrap(),
+                Via { way: Way::Tls, from: [10, 0, 0, 1].into(), own: false, tls: "" },
+                &s.ctx,
+            )
+            .status()
+            .as_u16()
         };
         for version in [http::Version::HTTP_2, http::Version::HTTP_3] {
             assert_eq!(status(None, version), 200);

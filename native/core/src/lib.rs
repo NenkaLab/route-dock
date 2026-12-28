@@ -76,6 +76,7 @@ pub mod usage;
 pub mod util;
 pub mod webaccount;
 pub mod webapp;
+pub mod webauthn;
 pub mod webkey;
 pub mod webui;
 pub mod wg;

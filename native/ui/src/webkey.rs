@@ -138,3 +138,75 @@ pub async fn device() -> Value {
     };
     asked.await.unwrap_or_default()
 }
+
+fn unb64u(s: &str) -> Uint8Array {
+    let text = s.replace('-', "+").replace('_', "/");
+    let bytes = web_sys::window().and_then(|w| w.atob(&text).ok()).unwrap_or_default();
+    Uint8Array::from(&bytes.chars().map(|c| c as u8).collect::<Vec<_>>()[..])
+}
+
+fn b64u(buffer: &JsValue) -> String {
+    b64(buffer).replace('+', "-").replace('/', "_").trim_end_matches('=').into()
+}
+
+/// "web_key_do" (core/src/webauthn.rs): a passkey is made, or signs. What to answer; nothing in it when the user, or
+/// the browser, would not.
+pub async fn passkey(v: &Value) -> Value {
+    let make = v["make"] == json!(true);
+    let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    let run = async {
+        let known = Array::new();
+        for id in v["keys"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            known.push(&options(&[("type", "public-key".into()), ("id", unb64u(id).into())]));
+        }
+        let mut ask = vec![("challenge", unb64u(&text("challenge")).into()), ("timeout", 120_000.into())];
+        if make {
+            let kinds = Array::new();
+            for alg in [-7, -257] {
+                kinds.push(&options(&[("type", "public-key".into()), ("alg", alg.into())]));
+            }
+            let id = Uint8Array::from(text("account").as_bytes());
+            let user = options(&[
+                ("id", id.into()),
+                ("name", text("user").as_str().into()),
+                ("displayName", text("user").as_str().into()),
+            ]);
+            // (kept on the device with whose it is: signing in then asks for no name)
+            let how = options(&[
+                ("residentKey", "required".into()),
+                ("requireResidentKey", true.into()),
+                ("userVerification", "required".into()),
+            ]);
+            ask.extend([
+                ("rp", options(&[("id", text("site").as_str().into()), ("name", "RouteDock".into())]).into()),
+                ("user", user.into()),
+                ("pubKeyCredParams", kinds.into()),
+                ("authenticatorSelection", how.into()),
+                ("excludeCredentials", known.into()),
+                ("attestation", "none".into()),
+            ]);
+        } else {
+            ask.extend([
+                ("rpId", text("site").as_str().into()),
+                ("allowCredentials", known.into()),
+                ("userVerification", "required".into()),
+            ]);
+        }
+        let nav = web_sys::window().ok_or(JsValue::NULL)?.navigator();
+        let all = Reflect::get(&nav, &"credentials".into())?;
+        let call: js_sys::Function = Reflect::get(&all, &if make { "create" } else { "get" }.into())?.dyn_into()?;
+        let asked = call.call1(&all, &options(&[("publicKey", options(&ask).into())]))?;
+        let made = JsFuture::from(asked.dyn_into::<Promise>()?).await?;
+        let said = Reflect::get(&made, &"response".into())?;
+        let part = |k: &str| Reflect::get(&said, &k.into()).map(|p| b64u(&p));
+        if make {
+            let read: js_sys::Function = Reflect::get(&said, &"getAuthenticatorData".into())?.dyn_into()?;
+            let auth = b64u(&read.call0(&said)?);
+            return Ok(json!({"cmd": "web_key_made", "client": part("clientDataJSON")?, "auth": auth}));
+        }
+        let id = b64u(&Reflect::get(&made, &"rawId".into())?);
+        Ok::<_, JsValue>(json!({"cmd": "web_key_proof", "id": id, "client": part("clientDataJSON")?,
+            "auth": part("authenticatorData")?, "sig": part("signature")?}))
+    };
+    run.await.unwrap_or_else(|_| json!({"cmd": if make { "web_key_made" } else { "web_key_proof" }}))
+}

@@ -126,7 +126,7 @@ impl LockForm {
 
     /// The name is asked for too.
     fn asks_user(&self) -> bool {
-        self.state.sign_in && self.state.user.is_empty() && self.step == Step::Way
+        self.state.sign_in && self.state.user.is_empty() && self.step == Step::Way && self.kind() == "password"
     }
 
     /// The name typed, for what else can be done with it.
@@ -306,6 +306,13 @@ impl LockForm {
         if !self.ready(cx) {
             return;
         }
+        // (the browser asks for it)
+        if self.asks_itself() && self.kind() == "webkey" {
+            (self.send)(json!({"cmd": "web_key_ask"}));
+            self.sent = true;
+            self.say(None, cx);
+            return cx.notify();
+        }
         if self.asks_itself() {
             self.ask_device(window, cx);
             return;
@@ -438,6 +445,7 @@ impl Render for LockForm {
         let button = match (self.step, self.kind()) {
             (Step::Code, _) => tr("Check"),
             (_, "hello") => with_hello("Use {name}"),
+            (_, "webkey") => tr("Use a passkey"),
             _ if itself => tr("Use the key"),
             _ if self.button.is_some() => self.button.clone().unwrap_or_default().to_string(),
             _ if self.confirming => tr("Confirm the change"),
@@ -457,6 +465,11 @@ impl Render for LockForm {
                 )
             },
         );
+        // (only passkeys are taken, and there can be none at this address)
+        if self.state.sign_in && self.state.ways.is_empty() {
+            let why = [error_text("passkey_only", 0, None), error_text("passkey_here", 0, None)].join("\n");
+            return div().w_full().text_center().child(note(why.into(), c.on_surface_variant));
+        }
         let form = div()
             .flex()
             .flex_col()

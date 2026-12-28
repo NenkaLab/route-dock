@@ -250,6 +250,15 @@ async fn talk(
                             let _ = out.send_with_str(&answer.to_string());
                         }
                     }
+                    // (it waits for the user, and the line goes on meanwhile)
+                    "web_key_do" => {
+                        let out = out.clone();
+                        cx.spawn(async move |_| {
+                            let answer = crate::webkey::passkey(&v).await;
+                            let _ = out.send_with_str(&answer.to_string());
+                        })
+                        .detach();
+                    }
                     "web_nonce" => {
                         let device = crate::webkey::device().await;
                         let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));

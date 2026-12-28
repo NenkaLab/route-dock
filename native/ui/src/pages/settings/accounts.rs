@@ -13,7 +13,7 @@ use crate::{
     lock::{form::Send, state::error_text},
     theme::{ColorRoles, Theme, typescale},
     ui::{
-        ButtonGroup, FilterChip, IconButton, ListItem, StyledExt,
+        Button, ButtonGroup, ButtonStyle, FilterChip, IconButton, ListItem, StyledExt,
         checkbox::Checkbox,
         dialog::Dialog,
         motion,
@@ -359,6 +359,23 @@ impl Accounts {
                 let facts = Settings::device_facts(device).into_iter().map(line);
                 d.child(div().flex().flex_col().gap(px(12.)).children(facts))
                     .child(note(tr("The browser says itself what it is; only its key tells it from others"), c))
+            })
+            .when_some(if let Open::Edit(a) = open { Some(a) } else { None }, |d, a| {
+                let off = |what: &'static str, label: &str| {
+                    let v = json!({"cmd": what, "id": a["id"]});
+                    Button::new(what, tr(label)).style(ButtonStyle::Text).on_click(cx.listener(move |this, _, _, _| {
+                        this.send.iter().for_each(|send| send(v.clone()));
+                    }))
+                };
+                let code = a["code"] == json!(true);
+                let keys = a["keys"].as_u64().is_some_and(|n| n > 0);
+                let both = [
+                    code.then(|| off("web_app_account_code_off", "Remove the two-step code")),
+                    keys.then(|| off("web_app_account_keys_off", "Remove the passkeys")),
+                ];
+                d.when(code || keys, |d| {
+                    d.child(div().flex().flex_wrap().gap(px(8.)).children(both.into_iter().flatten()))
+                })
             })
             .when(matches!(open, Open::Devices(1..)), |d| {
                 let Open::Devices(n) = open else { return d };

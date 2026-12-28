@@ -77,7 +77,7 @@ pub fn key_of(auth: &[u8]) -> Option<Vec<u8>> {
     let n = u16::from_be_bytes([auth[53], auth[54]]) as usize;
     let cose = auth.get(55 + n..)?;
     let (mut kty, mut alg, mut crv, mut x, mut y) = (None, None, None, None, None);
-    let mut c = Cbor { b: cose, i: 0 };
+    let mut c = Cbor::new(cose);
     for _ in 0..c.map()? {
         match c.int()? {
             1 => kty = c.int(),
@@ -103,12 +103,16 @@ pub fn key_of(auth: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// just enough CBOR for a COSE key: maps, integers, byte and text strings
-struct Cbor<'a> {
+pub(crate) struct Cbor<'a> {
     b: &'a [u8],
     i: usize,
 }
 
 impl<'a> Cbor<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Self {
+        Cbor { b, i: 0 }
+    }
+
     fn head(&mut self) -> Option<(u8, u64)> {
         let ib = *self.b.get(self.i)?;
         self.i += 1;
@@ -126,14 +130,14 @@ impl<'a> Cbor<'a> {
         Some((major, n))
     }
 
-    fn map(&mut self) -> Option<u64> {
+    pub(crate) fn map(&mut self) -> Option<u64> {
         match self.head()? {
             (5, n) if n <= 16 => Some(n),
             _ => None,
         }
     }
 
-    fn int(&mut self) -> Option<i64> {
+    pub(crate) fn int(&mut self) -> Option<i64> {
         match self.head()? {
             (0, n) => i64::try_from(n).ok(),
             (1, n) => i64::try_from(n).ok().map(|n| -1 - n),
@@ -141,18 +145,19 @@ impl<'a> Cbor<'a> {
         }
     }
 
-    fn bytes(&mut self) -> Option<&'a [u8]> {
+    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
         match self.head()? {
             (2 | 3, n) => {
-                let s = self.b.get(self.i..self.i + n as usize)?;
-                self.i += n as usize;
+                let end = self.i.checked_add(usize::try_from(n).ok()?)?;
+                let s = self.b.get(self.i..end)?;
+                self.i = end;
                 Some(s)
             }
             _ => None,
         }
     }
 
-    fn skip(&mut self) -> Option<()> {
+    pub(crate) fn skip(&mut self) -> Option<()> {
         let at = self.i;
         match self.head()? {
             (0 | 1 | 7, _) => Some(()),

@@ -5,37 +5,33 @@ use routedock_core::pake::{self, Choosing, Entering};
 use serde_json::{Value, json};
 
 #[derive(Default)]
-enum Doing {
-    #[default]
-    Nothing,
-    Entering(Entering),
-    /// a new password, and the command that takes what comes of it
-    Choosing(Choosing, Value),
+pub struct Sign {
+    entering: Option<Entering>,
+    /// a new password, and the command that takes what comes of it (it waits while the old one is confirmed)
+    choosing: Option<(Choosing, Value)>,
 }
-
-#[derive(Default)]
-pub struct Sign(Doing);
 
 impl Sign {
     /// A command of the app's as it is sent. (None: it cannot be)
     pub fn out(&mut self, mut v: Value) -> Option<Value> {
         let cmd = v["cmd"].as_str().unwrap_or("").to_string();
-        if v["text"].is_null() || !matches!(cmd.as_str(), "lock_unlock" | "web_renew" | "web_join") {
+        if v["text"].is_null() || !matches!(cmd.as_str(), "lock_unlock" | "web_renew" | "web_join" | "web_me_password")
+        {
             return Some(v);
         }
         let password = v["text"].take();
         let (user, password) = (v["user"].as_str().unwrap_or(""), password.as_str().unwrap_or(""));
         if cmd == "lock_unlock" {
             let (state, start) = pake::enter(user, password)?;
-            self.0 = Doing::Entering(state);
+            self.entering = Some(state);
             return Some(json!({"cmd": "web_enter", "user": user, "start": start}));
         }
         let (state, start) = pake::choose(user, password)?;
-        let asked =
-            json!({"cmd": if cmd == "web_join" { cmd } else { "web_choose".into() }, "user": user, "start": start});
+        let as_is = matches!(cmd.as_str(), "web_join" | "web_me_password");
+        let asked = json!({"cmd": if as_is { cmd } else { "web_choose".into() }, "user": user, "start": start});
         v["cmd"] = json!(if asked["cmd"] == "web_join" { "web_joined" } else { "web_chosen" });
         v.as_object_mut()?.retain(|k, _| k != "text");
-        self.0 = Doing::Choosing(state, v);
+        self.choosing = Some((state, v));
         Some(asked)
     }
 
@@ -47,17 +43,14 @@ impl Sign {
     /// What to answer to such a one.
     pub fn heard(&mut self, v: &Value) -> Option<Value> {
         let answer = v["answer"].as_str().unwrap_or("");
-        match std::mem::take(&mut self.0) {
-            // (a wrong password shows here: the core says so to the user)
-            Doing::Entering(state) => {
-                Some(json!({"cmd": "web_prove", "proof": state.prove(answer).unwrap_or_default()}))
-            }
-            Doing::Choosing(state, mut then) => {
-                then["record"] = json!(state.finish(answer)?);
-                Some(then)
-            }
-            Doing::Nothing => None,
+        if v["ev"] == "web_offer" {
+            let (state, mut then) = self.choosing.take()?;
+            then["record"] = json!(state.finish(answer)?);
+            return Some(then);
         }
+        // (a wrong password shows here: the core says so to the user)
+        let proof = self.entering.take()?.prove(answer).unwrap_or_default();
+        Some(json!({"cmd": "web_prove", "proof": proof}))
     }
 }
 

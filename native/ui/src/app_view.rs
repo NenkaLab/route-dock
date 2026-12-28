@@ -75,6 +75,10 @@ pub struct AppView {
     lock: Entity<LockGate>,
     /// what other browsers ask an account that may approve (the PC has a window for them)
     asks: Entity<crate::asks::Asks>,
+    /// a browser's own account
+    me: Entity<crate::myaccount::MyAccount>,
+    /// it is signed in with one
+    has_account: bool,
     /// the title bar's opacity popup: shown, or on its way out; and where the keyboard was before it
     opacity: Option<bool>,
     opacity_from: Option<FocusHandle>,
@@ -141,6 +145,13 @@ impl AppView {
             cx.new(|_| crate::asks::Asks::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), false))
         };
         cx.observe(&asks, |_, _, cx| cx.notify()).detach();
+        let me = {
+            let core = core.clone();
+            cx.new(|cx| {
+                crate::myaccount::MyAccount::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), cx)
+            })
+        };
+        cx.observe(&me, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&lock, |this, _, e: &Refused, cx| this.snack(e.0.clone(), true, 6.0, cx)).detach();
         cx.subscribe(&settings, |this, _, e: &crate::pages::settings::Tell, cx| this.core_event(&e.0, cx)).detach();
         // (the lock settings' dialogs are drawn by this view, and the page's own question)
@@ -250,6 +261,8 @@ impl AppView {
             focus_before: None,
             lock,
             asks,
+            me,
+            has_account: false,
             opacity: None,
             opacity_from: None,
             opacity_focus: cx.focus_handle(),
@@ -282,6 +295,9 @@ impl AppView {
     fn web_state(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) {
         let Some(admin) = v["admin"].as_str() else { return };
         self.web_settings = admin != "off";
+        if let Some(temp) = v["temp"].as_bool() {
+            self.has_account = !temp;
+        }
         if !self.pages().contains(&self.page) {
             self.page = 0;
         }
@@ -341,6 +357,7 @@ impl AppView {
         let only_state = serde_json::json!({"ev": "lock", "lock": v["lock"]});
         self.lock.update(cx, |l, cx| l.core_event(if to_page { &only_state } else { v }, cx));
         if self.lock.read(cx).locked() {
+            self.me.update(cx, |a, cx| a.close(cx));
             self.file.update(cx, |f, _| f.put_away());
             self.qr = None;
             self.focus_before = None;
@@ -708,6 +725,13 @@ impl AppView {
             }
             "log" => self.logs.update(cx, |p, cx| p.core_event(v, cx)),
             "conn_sites" | "conn_start" | "conn_result" | "conn_done" => self.conn_event(v, cx),
+            "web_code_new" if v["signing"] == true => self.lock.update(cx, |l, cx| l.core_event(v, cx)),
+            "lock_error" if self.me.read(cx).takes_code() && !self.lock.read(cx).asks() => {
+                self.me.update(cx, |a, cx| a.core_event(v, cx));
+            }
+            "web_me" | "web_me_done" | "web_me_error" | "web_code_new" => {
+                self.me.update(cx, |a, cx| a.core_event(v, cx));
+            }
             "lock" | "lock_confirm" | "lock_error" | "lock_otp" | "lock_new" | "lock_told" => self.lock_event(v, cx),
             // a change was not confirmed: what waited for it waits no more (the board and settings come anew)
             "lock_refused" => {
@@ -975,6 +999,12 @@ impl AppView {
         let name = self.bar_title(menu.is_some(), hidden);
         let named = menu.is_some();
         let update = if hidden { None } else { self.settings.read(cx).update_waiting() };
+        let me = (self.has_account && !hidden).then(|| {
+            ui::IconButton::new("title-me", "person", tr("My account")).on_click(cx.listener(|this, _, window, cx| {
+                let before = window.focused(cx);
+                this.me.update(cx, |a, cx| a.open(before, cx));
+            }))
+        });
         div()
             .id("titlebar")
             .flex()
@@ -1011,6 +1041,7 @@ impl AppView {
             )
             // (only while there is a newer version, and then the bar's one filled button; with its word where there is
             // room for it)
+            .children(me)
             .when_some(update, |d, name| {
                 let settings = self.settings.clone();
                 let show = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1157,6 +1188,7 @@ impl Render for AppView {
         let consent = if hidden { None } else { self.settings.update(cx, |p, cx| p.vm_dialog(cx)) };
         let accounts = self.settings.read(cx).accounts.clone();
         let account = if hidden { None } else { accounts.update(cx, |a, cx| a.dialog(window, cx)) };
+        let me = if hidden { None } else { self.me.update(cx, |a, cx| a.dialog(window, cx)) };
         let leave = if hidden { None } else { self.leave_dialog(cx) };
         let lock_dialog = if hidden { None } else { lock_page.update(cx, |p, cx| p.dialog(window, cx)) };
 
@@ -1182,6 +1214,7 @@ impl Render for AppView {
             || consent.is_some()
             || lock_dialog.is_some()
             || leave.is_some()
+            || me.is_some()
             || self.qr.is_some()
             || over.is_some();
 
@@ -1256,6 +1289,7 @@ impl Render for AppView {
             .children(over)
             .children(lock_dialog)
             .children(account)
+            .children(me)
             .children(question)
             .children(profile)
             .children(routine)

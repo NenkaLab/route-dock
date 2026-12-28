@@ -52,7 +52,7 @@ fn reader(s: &TcpStream, f: impl FnOnce(TcpStream, std::sync::mpsc::Sender<Value
     rx
 }
 
-fn expect(rx: &News, f: impl Fn(&Value) -> bool) -> Option<Value> {
+fn expect(rx: &News, mut f: impl FnMut(&Value) -> bool) -> Option<Value> {
     let until = Instant::now() + Duration::from_secs(10);
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
@@ -275,13 +275,18 @@ impl Browser {
 
     /// Another connection of the browser that has `key`.
     fn with(url: &str, key: TestKey) -> Browser {
-        let mine = key;
         let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
-        let mut s = TcpStream::connect(host).unwrap();
+        Self::at(TcpStream::connect(host).unwrap(), &format!("http://{host}"), path, key)
+    }
+
+    /// At `origin`, wherever `s` goes.
+    fn at(mut s: TcpStream, origin: &str, path: &str, key: TestKey) -> Browser {
+        let mine = key;
+        let host = origin.split_once("://").unwrap().1;
         let key = base64::engine::general_purpose::STANDARD.encode([7u8; 16]);
         write!(
             s,
-            "GET /{path}ws HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nConnection: Upgrade\r\nUpgrade: \
+            "GET /{path}ws HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nConnection: Upgrade\r\nUpgrade: \
              websocket\r\nUser-Agent: X (X11; Linux x86_64) Firefox/145.0\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
         )
         .unwrap();
@@ -325,7 +330,7 @@ impl Browser {
             rx,
             all,
             key: mine,
-            words: webkey::words(&nonce, &format!("http://{host}")),
+            words: webkey::words(&nonce, origin),
             user: "mina".into(),
             left: Default::default(),
         }
@@ -350,6 +355,12 @@ impl Browser {
             return v;
         }
         expect(&self.rx, f).expect("the browser was not told")
+    }
+
+    fn refused_code(&mut self, code: &str) {
+        self.send(json!({"cmd": "lock_otp", "text": code}));
+        assert_eq!(self.expect(is("lock_error"))["code"], "otp_wrong");
+        std::thread::sleep(Duration::from_millis(2100));
     }
 
     /// As the page does it: the password itself is never sent.
@@ -1127,6 +1138,7 @@ impl App {
         (s, rx, hello["asks"].clone())
     }
 
+    #[track_caller]
     fn set(&mut self, values: &[(&str, Value)]) {
         let mut all = self.settings.clone();
         // (what is on already stays so)
@@ -1136,7 +1148,12 @@ impl App {
         values.iter().for_each(|(k, v)| all[*k] = v.clone());
         self.confirmed(json!({"cmd": "settings_save", "values": all}), &USER);
         let (k, v) = values[0].clone();
-        self.pc_expect(|e| e["ev"] == "settings" && e["settings"]["values"][k] == v);
+        let mut said = vec![];
+        let done = expect(&self.rx, |e| {
+            said.push(e["ev"].to_string() + &e["message"].to_string());
+            e["ev"] == "settings" && e["settings"]["values"][&k] == v
+        });
+        assert!(done.is_some(), "{k}: {said:?}");
         self.settings = all;
     }
 
@@ -1428,5 +1445,262 @@ fn one_let_in_for_a_while_changes_nothing_by_itself() {
         app.does(json!({"cmd": "web_app_temp_end", "id": id}));
     }
     b.expect(|v| v["ev"] == "lock" && v["lock"]["device"] == "new");
+    app.end();
+}
+
+/// A way for `Browser` to the app over HTTPS: takes one connection.
+fn through_tls(port: u16, name: &'static str, root: rustls::pki_types::CertificateDer<'static>) -> TcpStream {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(root).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut tls = rustls::ClientConnection::new(Arc::new(config), name.try_into().unwrap()).unwrap();
+    let mut far = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let door = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mine = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+    let mut near = door.accept().unwrap().0;
+    std::thread::spawn(move || {
+        let soon = Some(Duration::from_millis(3));
+        (near.set_read_timeout(soon).unwrap(), far.set_read_timeout(soon).unwrap());
+        let quiet =
+            |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+        let mut b = [0; 16384];
+        loop {
+            while tls.wants_write() {
+                if tls.write_tls(&mut far).is_err() {
+                    return;
+                }
+            }
+            match tls.read_tls(&mut far) {
+                Ok(0) => return drop(near.shutdown(std::net::Shutdown::Both)),
+                Ok(_) => drop(tls.process_new_packets().unwrap()),
+                Err(e) if quiet(&e) => {}
+                Err(_) => return,
+            }
+            while let Ok(n @ 1..) = tls.reader().read(&mut b) {
+                near.write_all(&b[..n]).unwrap();
+            }
+            if tls.is_handshaking() {
+                continue;
+            }
+            match near.read(&mut b) {
+                Ok(0) => return,
+                Ok(n) => tls.writer().write_all(&b[..n]).unwrap(),
+                Err(e) if quiet(&e) => {}
+                Err(_) => return,
+            }
+        }
+    });
+    mine
+}
+
+/// The code of `secret`'s app, `off` steps from now.
+fn code(secret: &Value, off: i64) -> String {
+    use routedock_core::totp;
+    let secret = totp::unbase32(secret.as_str().unwrap()).unwrap();
+    format!("{:06}", totp::code_at(&secret, totp::step_of(routedock_core::lock::now()) + off))
+}
+
+#[test]
+fn a_two_step_code_follows_the_password() {
+    let mut app = App::start("code");
+    app.lock();
+    let url = app.web_on();
+    let mut b = Browser::open(&url);
+    b.sign_in("mina");
+    // set up by its owner, who shows once more who it is
+    b.send(json!({"cmd": "web_me_code"}));
+    b.expect(is("lock_confirm"));
+    b.own_password();
+    let new = b.expect(is("web_code_new"));
+    assert!(new["uri"].as_str().unwrap().contains("mina") && new["signing"] == false);
+    b.send(json!({"cmd": "web_code_set", "text": "000000"}));
+    assert_eq!(b.expect(is("lock_error"))["code"], "otp_wrong");
+    std::thread::sleep(Duration::from_millis(1100));
+    let first = code(&new["secret"], -1);
+    b.send(json!({"cmd": "web_code_set", "text": first}));
+    b.expect(is("web_me_done"));
+    assert_eq!(b.expect(is("web_me"))["code"], true);
+
+    // the password alone does nothing any more, and a code is taken once
+    let mut c = Browser::open(&url);
+    c.send(json!({"cmd": "hello"}));
+    c.user = "mina".into();
+    c.own_password();
+    let asked = c.expect(is("lock_otp"));
+    assert!(asked["lock"]["locked"] == true && !c.all.lock().unwrap().contains("web_session"));
+    c.refused_code(&first);
+    c.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 0)}));
+    c.expect(is("web_session"));
+    // a change takes both too
+    c.send(json!({"cmd": "web_me_code_off"}));
+    c.expect(is("lock_confirm"));
+    c.own_password();
+    c.expect(is("lock_otp"));
+    c.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 1)}));
+    assert_eq!(c.expect(is("web_me"))["code"], false);
+
+    // needed by everybody: whoever has none sets one up before anything else
+    app.set(&[("web_app_otp", json!(true))]);
+    let mut d = Browser::open(&url);
+    d.send(json!({"cmd": "hello"}));
+    d.user = "boss".into();
+    d.own_password();
+    let new = d.expect(is("web_code_new"));
+    assert!(new["signing"] == true && !d.all.lock().unwrap().contains("web_session"));
+    d.send(json!({"cmd": "web_code_set", "text": code(&new["secret"], 0)}));
+    d.expect(is("web_session"));
+    d.send(json!({"cmd": "web_me_code_off"}));
+    d.expect(is("lock_confirm"));
+    d.own_password();
+    d.expect(is("lock_otp"));
+    d.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 1)}));
+    assert_eq!(d.expect(is("web_me_error"))["code"], "code_must");
+    // lost: taken away on the PC
+    let boss = app.accounts().iter().find(|a| a["user"] == "boss").unwrap().clone();
+    assert!(boss["code"] == true && !app.values().to_string().contains(new["secret"].as_str().unwrap()));
+    app.does(json!({"cmd": "web_app_account_code_off", "id": boss["id"]}));
+    assert!(app.accounts().iter().all(|a| a["code"] == false));
+    app.end();
+}
+
+#[test]
+fn an_account_changes_its_password_and_sees_its_browsers() {
+    let mut app = App::start("own");
+    app.lock();
+    let url = app.web_on();
+    let (mut b, mut other, mut boss) = (Browser::open(&url), Browser::open(&url), Browser::open(&url));
+    (b.sign_in("mina"), other.sign_in("mina"), boss.sign_in("boss"));
+    b.send(json!({"cmd": "web_me"}));
+    let me = b.expect(is("web_me"));
+    let all = me["sessions"].as_array().unwrap();
+    assert!(all.len() == 2 && all[0]["this"] == true && me["key_can"] == false, "{me}");
+    // nobody ends another account's
+    boss.send(json!({"cmd": "web_me_out", "id": all[0]["id"]}));
+    assert_eq!(boss.expect(is("web_me"))["sessions"].as_array().unwrap().len(), 1);
+    let new = routedock_core::util::random_hex(6);
+    let (state, start) = pake::choose("mina", &new).unwrap();
+    b.send(json!({"cmd": "web_me_password", "start": start}));
+    b.expect(is("lock_confirm"));
+    b.own_password();
+    let record = state.finish(b.expect(is("web_offer"))["answer"].as_str().unwrap()).unwrap();
+    b.send(json!({"cmd": "web_chosen", "record": record}));
+    b.expect(is("web_me_done"));
+    assert_eq!(other.expect(is("lock"))["lock"]["locked"], true);
+    other.own_password();
+    assert_eq!(other.expect(is("lock_error"))["code"], "wrong_user");
+    std::thread::sleep(Duration::from_millis(1100));
+    other.password(&new);
+    other.expect(is("web_session"));
+    app.end();
+}
+
+#[test]
+fn a_passkey_signs_in_where_the_certificate_is_trusted() {
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    use routedock_core::webauthn::{self, Site, TestDevice};
+    let mut app = App::start("passkey");
+    app.lock();
+    let mut ca = CertificateParams::new(vec![]).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["rd.example".to_string()]).unwrap().signed_by(&key, &ca).unwrap();
+    let (c, k) = (app.home.join("c.pem"), app.home.join("k.pem"));
+    std::fs::write(&c, cert.pem()).unwrap();
+    std::fs::write(&k, key.serialize_pem()).unwrap();
+    app.web_on();
+    let files = [
+        ("web_app_remote", json!(true)),
+        ("web_ui_tls", json!(2)),
+        ("web_ui_cert_file", json!(c)),
+        ("web_ui_key_file", json!(k)),
+    ];
+    app.set(&files);
+    let mode = |app: &mut App| app.values()["web_app_passkeys"].clone();
+    // an authority nobody knows: passkeys cannot be turned on
+    app.set(&[("timeout", json!(60)), ("web_app_passkeys", json!(1))]);
+    assert_eq!(mode(&mut app), 0);
+    routedock_core::dashcert::set_test_root(&ca.pem());
+    app.set(&[("web_app_remote", json!(false))]);
+    app.set(&[("web_app_remote", json!(true))]);
+    app.set(&[("web_app_passkeys", json!(1))]);
+    // (nor alone, while no account that may let others in has one)
+    app.set(&[("timeout", json!(70)), ("web_app_passkeys", json!(2))]);
+    assert_eq!(mode(&mut app), 1);
+
+    let url = app.values()["web_app_url"].as_str().unwrap().to_string();
+    let path = url.rsplit_once("/").unwrap().0.rsplit_once('/').unwrap().1.to_string() + "/";
+    let origin = format!("https://rd.example:{}", app.port);
+    let open = || {
+        let mut b = Browser::at(through_tls(app.port, "rd.example", ca.der().clone()), &origin, &path, TestKey::new());
+        b.send(json!({"cmd": "hello"}));
+        let ways = b.expect(is("hello"))["lock"]["slots"].clone();
+        (b, ways)
+    };
+    let kinds =
+        |v: &Value| v.as_array().unwrap().iter().map(|w| w["kind"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let at = Site { host: "rd.example".into(), origin: origin.clone() };
+    let device = TestDevice::new();
+    let b64 = webauthn::b64;
+    let (mut b, ways) = open();
+    assert_eq!(kinds(&ways), ["password", "webkey"]);
+    b.user = "boss".into();
+    b.own_password();
+    b.expect(is("web_session"));
+    b.send(json!({"cmd": "web_me_key", "name": "Phone"}));
+    b.expect(is("lock_confirm"));
+    b.own_password();
+    let asked = b.expect(is("web_key_do"));
+    assert!(asked["make"] == true && asked["site"] == "rd.example");
+    let challenge = webauthn::unb64(asked["challenge"].as_str().unwrap()).unwrap();
+    let (client, auth) = device.make(&at, &challenge);
+    b.send(json!({"cmd": "web_key_made", "client": b64(&client), "auth": b64(&auth)}));
+    b.expect(is("web_me_done"));
+    let me = b.expect(is("web_me"));
+    assert_eq!((&me["keys"][0]["name"], &me["keys"][0]["here"]), (&json!("Phone"), &json!(true)));
+
+    let sign = |b: &mut Browser, device: &TestDevice, id: &[u8]| {
+        b.send(json!({"cmd": "web_key_ask"}));
+        let asked = b.expect(is("web_key_do"));
+        let challenge = webauthn::unb64(asked["challenge"].as_str().unwrap()).unwrap();
+        let (client, auth, sig) = device.sign(&at, &challenge, true);
+        json!({"cmd": "web_key_proof", "id": b64(id), "client": b64(&client), "auth": b64(&auth), "sig": b64(&sig)})
+    };
+    // another device under this one's name, then an answer that was used already
+    let (mut c, _) = open();
+    let v = sign(&mut c, &TestDevice::new(), &device.id);
+    c.send(v);
+    assert_eq!(c.expect(is("lock_error"))["code"], "passkey_unknown");
+    std::thread::sleep(Duration::from_millis(1100));
+    let v = sign(&mut c, &device, &device.id);
+    c.send(v.clone());
+    c.expect(is("web_session"));
+    assert_eq!(c.expect(is("hello"))["lock"]["user"], "boss");
+    let (mut d, _) = open();
+    d.send(json!({"cmd": "web_key_ask"}));
+    d.expect(is("web_key_do"));
+    d.send(v);
+    assert_eq!(d.expect(is("lock_error"))["code"], "passkey_unknown");
+    std::thread::sleep(Duration::from_millis(1100));
+
+    // from now on nothing else
+    app.set(&[("web_app_passkeys", json!(2))]);
+    let mut e = Browser::open(&url);
+    e.send(json!({"cmd": "hello"}));
+    assert_eq!(e.expect(is("hello"))["lock"]["slots"], json!([]));
+    e.user = "boss".into();
+    e.own_password();
+    assert_eq!(e.expect(is("lock_error"))["code"], "passkey_only");
+    // a change is confirmed with it too
+    c.send(json!({"cmd": "lock_settings_open"}));
+    assert_eq!(kinds(&c.expect(is("lock_confirm"))["lock"]["slots"]), ["webkey"]);
+    let v = sign(&mut c, &device, &device.id);
+    c.send(v);
+    assert_eq!(c.expect(is("web"))["admin"], "open");
     app.end();
 }

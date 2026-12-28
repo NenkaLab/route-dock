@@ -64,6 +64,23 @@ pub struct Account {
     pub last: i64,
     /// "I forgot my password" was said then
     pub forgot: i64,
+    /// the two-step code's secret (base32; "": none), and the step of the last one taken
+    pub otp: String,
+    pub otp_last: i64,
+    pub keys: Vec<Passkey>,
+}
+
+/// A passkey of an account (`webauthn`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Passkey {
+    pub id: String,
+    pub key: String,
+    pub name: String,
+    /// the site it was made at: it works at no other
+    pub site: String,
+    pub made: i64,
+    pub last: i64,
 }
 
 /// Somebody who asked for an account.

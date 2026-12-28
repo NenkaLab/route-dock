@@ -147,6 +147,8 @@ pub fn global_defaults() -> Map<String, Value> {
         // its sign-in page takes requests for accounts, and until when (0: until turned off); only devices let in on
         // this PC may sign in; how long one let in for a while stays (minutes)
         "web_app_join": false, "web_app_join_day": true, "web_app_join_until": 0,
+        // passkeys: "off", "on" (or a password), "only"; every account needs a two-step code
+        "web_app_passkeys": "off", "web_app_otp": false,
         "web_app_devices": false, "web_app_temp": 60,
         // the last update check that got an answer, and the newer version it found ("" = none): only its number, the
         // release itself is asked for again
@@ -404,6 +406,9 @@ pub fn validate_global(raw: &Value) -> Map<String, Value> {
         g.insert("web_app".into(), json!("off"));
     }
     clamp_int(&mut g, "web_app_port", 1, 65535);
+    if !["off", "on", "only"].contains(&s(&g, "web_app_passkeys").as_str()) {
+        g.insert("web_app_passkeys".into(), json!("off"));
+    }
     if !WEB_APP_TEMP.contains(&g["web_app_temp"].as_i64().unwrap_or(0)) {
         g.insert("web_app_temp".into(), defaults["web_app_temp"].clone());
     }

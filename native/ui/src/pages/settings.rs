@@ -350,7 +350,7 @@ impl SettingsPage {
     fn choice(&self, row: Row, cx: &Context<Self>) -> ListItem {
         let page = cx.entity().downgrade();
         let key = row.key;
-        let item = ListItem::new(format!("set-{key}"), row.label).mark(self.find.mark(key)).wrap();
+        let item = ListItem::new(format!("set-{key}"), row.label).mark(self.find.mark(key)).wrap().enabled(row.enabled);
         let item = if row.desc.is_empty() { item } else { item.supporting(row.desc) };
         let value = self.settings.value(key);
         match row.kind {

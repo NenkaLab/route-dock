@@ -196,6 +196,33 @@ pub fn load(glob: &Map<String, Value>, dir: &Path) -> Result<Option<Pem>, String
     }
 }
 
+/// tests: an authority trusted like a public one
+static TEST_ROOT: std::sync::RwLock<Option<CertificateDer<'static>>> = std::sync::RwLock::new(None);
+
+#[doc(hidden)]
+pub fn set_test_root(pem: &str) {
+    *TEST_ROOT.write().unwrap() = CertificateDer::from_pem_slice(pem.as_bytes()).ok();
+}
+
+/// Whether browsers trust the certificate: its chain ends at a public authority, now. (A company's own authority may be
+/// trusted by some of them; nothing here can tell.)
+pub fn trusted(pem: &Pem) -> bool {
+    use rustls::client::{WebPkiServerVerifier, danger::ServerCertVerifier};
+    let chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(pem.cert.as_bytes()).filter_map(Result::ok).collect();
+    let Some((own, between)) = chain.split_first() else { return false };
+    let name = info_der(own).ok().and_then(|i| i.names.into_iter().find(|n| n.parse::<std::net::IpAddr>().is_err()));
+    let name = name.and_then(|n| rustls::pki_types::ServerName::try_from(n.replacen('*', "any", 1)).ok());
+    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    if let Some(root) = TEST_ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        let _ = roots.add(root);
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let look = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider).build();
+    let (Some(name), Ok(look)) = (name, look) else { return false };
+    look.verify_server_cert(own, between, &name, &[], rustls::pki_types::UnixTime::now()).is_ok()
+}
+
 /// Over TCP TLS 1.3 first and 1.2 for older clients (ECDHE and AEAD only); QUIC needs TLS 1.3 alone.
 pub fn server_config(pem: &Pem, alpn: &[&[u8]], quic: bool) -> Result<Arc<ServerConfig>, String> {
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.cert.as_bytes())
@@ -226,6 +253,12 @@ pub fn server_config(pem: &Pem, alpn: &[&[u8]], quic: bool) -> Result<Arc<Server
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_public_authority_is_trusted() {
+        let (cert, key) = make_self_signed(&["rd.example".to_string()], 30).unwrap();
+        assert!(!trusted(&Pem { cert, key }) && !trusted(&Pem { cert: String::new(), key: String::new() }));
+    }
 
     #[test]
     fn self_signed_info_and_config() {

@@ -1950,6 +1950,7 @@ impl Controller {
             "web_app_cards_only",
             "web_app_join",
             "web_app_join_day",
+            "web_app_otp",
         ] {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
@@ -1989,6 +1990,7 @@ impl Controller {
         g.insert("theme_color".into(), json!(vals["theme_color"].as_str().unwrap_or("")));
         let size = config::TEXT_SIZES.get(vals["text_size"].as_u64().unwrap_or(1) as usize).copied().unwrap_or(115);
         g.insert("text_size".into(), json!(size));
+        self.web_passkeys_saved(vals, &mut g);
         let temp = vals["web_app_temp"].as_u64().unwrap_or(1) as usize;
         g.insert("web_app_temp".into(), json!(config::WEB_APP_TEMP.get(temp).copied().unwrap_or(60)));
         for k in ["ui_font", "mono_font"] {

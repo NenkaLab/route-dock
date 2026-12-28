@@ -16,7 +16,7 @@ pub struct Way {
 impl Way {
     /// Windows Hello and the keys ask for themselves: nothing is typed
     pub fn asks_itself(&self) -> bool {
-        matches!(self.kind.as_str(), "hello" | "fido2" | "yubikey" | "passkey")
+        matches!(self.kind.as_str(), "hello" | "fido2" | "yubikey" | "passkey" | "webkey")
     }
 
     pub fn icon(&self) -> &'static str {
@@ -31,7 +31,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "recovery" => "history",
         "keyfile" => "description",
         "hello" => "fingerprint",
-        "fido2" => "passkey",
+        "fido2" | "webkey" => "passkey",
         "yubikey" => "key",
         "passkey" => "smartphone",
         "network" => "network_check",
@@ -68,7 +68,8 @@ impl LockState {
         let on = |k: &str| v[k] == Value::Bool(true);
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let list = |k: &str| v[k].as_array().into_iter().flatten().map(text).collect();
-        const ASKED: [&str; 8] = ["password", "pin", "keyfile", "hello", "fido2", "yubikey", "passkey", "recovery"];
+        const ASKED: [&str; 9] =
+            ["webkey", "password", "pin", "keyfile", "hello", "fido2", "yubikey", "passkey", "recovery"];
         let mut ways: Vec<Way> = v["slots"]
             .as_array()
             .into_iter()
@@ -108,6 +109,7 @@ pub fn kind_title(kind: &str) -> String {
         "fido2" => "Security key (FIDO2)",
         "yubikey" => "YubiKey (challenge-response)",
         "passkey" => "Phone passkey (this PC)",
+        "webkey" => "Passkey",
         "network" => "Trusted network",
         "tang" => "Company key server (Tang)",
         _ => "This OS account",
@@ -134,6 +136,14 @@ pub fn error_text(code: &str, wait: i64, left: Option<u64>) -> String {
         "accounts_file" => tr("The web accounts could not be read or saved: see the log"),
         "join_off" => tr("New accounts are not taken now. Ask the admin"),
         "join_full" => tr("Too many requests are waiting. Try again later"),
+        "passkey_only" => tr("Only passkeys are taken here"),
+        "passkey_here" => {
+            tr("A passkey needs RouteDock's own name as the address, with a certificate that browsers trust")
+        }
+        "passkey_none" => tr("The passkey was not used"),
+        "passkey_unknown" => tr("That passkey is not known here"),
+        "passkey_many" => tr("There are too many passkeys: remove one first"),
+        "code_must" => tr("The admin requires a two-step code"),
         "ask_full" => tr("Another request is waiting already. Try again in a moment"),
         "ask_gone" => tr("That request is no longer there"),
         "forgot_full" => tr("The admin was told several times already. Try again later"),

@@ -28,6 +28,8 @@ pub enum Page {
     /// asked for an account, or told of a forgotten password: what now
     Joined,
     Told,
+    /// a two-step code is needed and there is none yet
+    Code,
     /// this browser is not known: it may ask to be let in, waits, was refused, or was turned off
     Device,
     Waiting,
@@ -40,6 +42,7 @@ const NEW: usize = 1;
 const AGAIN: usize = 2;
 const NAME: usize = 3;
 const NOTE: usize = 4;
+const CODE: usize = 5;
 
 impl Page {
     fn fields(self) -> &'static [usize] {
@@ -48,6 +51,7 @@ impl Page {
             Page::Join => &[USER, NEW, AGAIN, NAME, NOTE],
             Page::Forgot => &[USER],
             Page::Device => &[NAME],
+            Page::Code => &[CODE],
             _ => &[],
         }
     }
@@ -93,6 +97,7 @@ impl Page {
                 "If there is an account with that ID, ask the admin for its new password",
                 "Back to sign in",
             ),
+            Page::Code => ("Set up the two-step code", "The admin requires one for every account", "Check and sign in"),
             Page::Device => (
                 "This device is not registered",
                 "Only registered devices can sign in here. The admin sees your request and decides",
@@ -113,12 +118,14 @@ pub struct Door {
     send: Send,
     pub page: Page,
     form: Entity<LockForm>,
-    fields: [Entity<TextField>; 5],
+    fields: [Entity<TextField>; 6],
     /// new accounts can be asked for
     join: bool,
     /// what this browser is to the core, and the number that shows it is this one that asks
     device: String,
     code: String,
+    /// the two-step code's secret: as a link, and in letters
+    secret: (String, String),
     sent: bool,
     refused: usize,
     /// the keys go to the page's first field when next drawn
@@ -128,7 +135,7 @@ pub struct Door {
 
 impl Door {
     pub fn new(send: Send, form: Entity<LockForm>, cx: &mut Context<Self>) -> Self {
-        let fields = [(); 5].map(|_| cx.new(|cx| TextField::new("", cx)));
+        let fields = [(); 6].map(|_| cx.new(|cx| TextField::new("", cx)));
         let mut typed: Vec<_> = fields
             .iter()
             .map(|f| {
@@ -147,6 +154,7 @@ impl Door {
             join: false,
             device: String::new(),
             code: String::new(),
+            secret: Default::default(),
             sent: false,
             refused: 0,
             to_field: None,
@@ -173,6 +181,11 @@ impl Door {
         cx.notify();
         match v["ev"].as_str().unwrap_or("") {
             "lock_new" => self.show(Page::Renew, cx),
+            "web_code_new" => {
+                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                self.secret = (text("uri"), text("secret"));
+                self.show(Page::Code, cx);
+            }
             "lock_told" => self.show(if v["what"] == "join" { Page::Joined } else { Page::Told }, cx),
             "lock_error" if self.page != Page::Enter => {
                 (self.sent, self.refused) = (false, self.refused + 1);
@@ -181,7 +194,7 @@ impl Door {
                 self.say(Some(at), Some(error_text(code, v["wait"].as_i64().unwrap_or(0), None).into()), cx);
             }
             // (given up there, or the core let go of it)
-            "lock" if self.page == Page::Renew => {
+            "lock" if matches!(self.page, Page::Renew | Page::Code) => {
                 self.show(Page::Enter, cx);
                 return false;
             }
@@ -203,11 +216,13 @@ impl Door {
                 AGAIN => tr("New password again"),
                 NAME if page == Page::Device => tr("What is this device called?"),
                 NAME => tr("Your name"),
+                CODE => tr("Code"),
                 _ => tr("A message for the admin (optional)"),
             };
             f.update(cx, |f, cx| {
                 f.set_label(label);
                 f.set_secret(matches!(i, NEW | AGAIN));
+                f.set_digits(i == CODE);
                 f.set_text(if i == USER { &user } else { "" }, cx);
                 f.conceal();
             });
@@ -247,7 +262,9 @@ impl Door {
             return;
         }
         let page = self.page;
-        if let Some(i) = page.fields().iter().find(|i| **i < NAME && self.text(**i, cx).trim().is_empty()) {
+        if let Some(i) =
+            page.fields().iter().find(|i| (**i < NAME || **i == CODE) && self.text(**i, cx).trim().is_empty())
+        {
             self.to_field = Some(*i);
             return cx.notify();
         }
@@ -270,6 +287,7 @@ impl Door {
             Page::Join => json!({"cmd": "web_join", "user": user, "text": new, "name": self.text(NAME, cx),
                 "note": self.text(NOTE, cx)}),
             Page::Forgot => json!({"cmd": "web_forgot", "user": user}),
+            Page::Code => json!({"cmd": "web_code_set", "text": self.text(CODE, cx).trim()}),
             Page::Device => json!({"cmd": "web_ask", "name": self.text(NAME, cx)}),
             _ => return self.show(Page::Enter, cx),
         };
@@ -279,7 +297,7 @@ impl Door {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Renew {
+        if matches!(self.page, Page::Renew | Page::Code) {
             (self.send)(json!({"cmd": "lock_cancel"}));
         }
         self.show(Page::Enter, cx);
@@ -352,8 +370,12 @@ impl Render for Door {
                 .child(self.form.clone())
                 .child(div().flex().flex_wrap().justify_center().gap(px(8.)).children(more.into_iter().flatten()))
         } else {
-            let fields = page.fields().iter().map(|i| self.fields[*i].clone());
-            let form = div().flex().flex_col().gap(px(20.)).children(fields);
+            let form = if page == Page::Code {
+                crate::myaccount::code_setup(&self.secret.0, &self.secret.1, &self.fields[CODE], cx)
+            } else {
+                let fields = page.fields().iter().map(|i| self.fields[*i].clone());
+                div().flex().flex_col().gap(px(20.)).children(fields)
+            };
             let done = page.fields().is_empty();
             div()
                 .flex()

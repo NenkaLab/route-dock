@@ -5,12 +5,14 @@ use super::*;
 use routedock_core::webaccount::{self, Account};
 
 /// What this PC's settings page may send about them.
-pub(in crate::controller) const COMMANDS: [&str; 5] = [
+pub(in crate::controller) const COMMANDS: [&str; 7] = [
     "web_app_account_add",
     "web_app_account_edit",
     "web_app_account_password",
     "web_app_account_remove",
     "web_app_account_heard",
+    "web_app_account_code_off",
+    "web_app_account_keys_off",
 ];
 
 pub(super) const NAME: usize = 60;
@@ -38,7 +40,8 @@ impl Controller {
     pub(super) fn web_accounts_json(&self) -> Value {
         let row = |a: &Account| {
             json!({"id": a.id, "user": a.user, "name": a.name, "note": a.note, "rights": a.rights, "on": a.on,
-                "renew": a.renew, "made": a.made, "last": a.last, "forgot": a.forgot})
+                "renew": a.renew, "made": a.made, "last": a.last, "forgot": a.forgot,
+                "code": !a.otp.is_empty(), "keys": a.keys.len()})
         };
         self.webapp.accounts.list.iter().map(row).collect()
     }
@@ -95,6 +98,17 @@ impl Controller {
                 self.web_accounts_save();
                 return Ok(());
             }
+            // (a phone that is lost)
+            "web_app_account_code_off" => {
+                let a = accounts.get_mut(&id).expect("looked up");
+                a.otp.clear();
+                tr("Web app: the two-step code of account '{user}' was removed").replace("{user}", &a.user)
+            }
+            "web_app_account_keys_off" => {
+                let a = accounts.get_mut(&id).expect("looked up");
+                a.keys.clear();
+                tr("Web app: the passkeys of account '{user}' were removed").replace("{user}", &a.user)
+            }
             _ => {
                 let user = accounts.get(&id).expect("looked up").user.clone();
                 accounts.list.retain(|a| a.id != id);
@@ -149,6 +163,9 @@ impl Controller {
         if self.web_wait(n) > 0 {
             return self.web_error(n, "wait");
         }
+        if self.glob["web_app_passkeys"] == json!("only") {
+            return self.web_error(n, "passkey_only");
+        }
         let Some(w) = self.web(n) else { return };
         // (one let in for a while has no account to confirm with)
         if w.session.is_some() && self.web_account(n).is_none() {
@@ -183,16 +200,10 @@ impl Controller {
         let right = asked.right(&user, proof) && since.elapsed() < PROOF_TIME;
         // (turned off or signed out meanwhile: no better than wrong)
         let same = self.web_account(n).is_none_or(|a| a.id == account);
-        let Some(a) = self.webapp.accounts.get(&account).filter(|a| right && same && a.on) else {
+        if !(right && same && self.webapp.accounts.get(&account).is_some_and(|a| a.on)) {
             return self.web_failed(n, &user);
-        };
-        if a.renew {
-            if let Some(w) = self.web_mut(n) {
-                w.step = Step::Renew { account };
-            }
-            return self.web_tell(n, json!({"ev": "lock_new", "lock": self.web_lock(n, true)}));
         }
-        self.web_allowed(n, &account);
+        self.web_proven(n, account, false);
     }
 
     /// A password of its own instead of the one it was given.
@@ -207,7 +218,8 @@ impl Controller {
 
     pub(super) fn web_chosen(&mut self, n: u64, record: &str) {
         let Some(w) = self.web_mut(n) else { return };
-        let Step::Renew { account } = &w.step else { return };
+        let (Step::Renew { account } | Step::Own { account }) = &w.step else { return };
+        let own = matches!(w.step, Step::Own { .. });
         if !pake::keepable(record) {
             return self.web_error(n, "bad_input");
         }
@@ -221,7 +233,10 @@ impl Controller {
         }
         let msg = tr("Web app: '{user}' chose a new password").replace("{user}", &user);
         self.web_note(Level::Info, &msg);
-        self.web_allowed(n, &account);
+        if own {
+            return self.web_me_done(n, "password", true);
+        }
+        self.web_proven(n, account, true);
     }
 
     /// A browser gave up: what waited is not done.
@@ -274,8 +289,8 @@ impl Controller {
         self.web_accounts_save();
     }
 
-    /// The password was right: the browser is signed in, or what waited is done.
-    fn web_allowed(&mut self, n: u64, account: &str) {
+    /// It was shown who it is: the browser is signed in, or what waited is done.
+    pub(super) fn web_allowed(&mut self, n: u64, account: &str) {
         let now = Instant::now();
         let grace = Some(now + self.web_app_grace());
         let Some(w) = self.web(n) else { return };
