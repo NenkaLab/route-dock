@@ -3,7 +3,7 @@
 //! does, answers its hello like controller.rs `panel_hello`, sends a "panel" event a second with moving rates,
 //! and prints and applies the commands the panel sends.
 //!
-//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--admin-on] [--otp] [--large] [--edit <block>] [--programs] [--exe path\to\panel.exe]
+//!     cargo run --example fake_core [-- --lang ko|ja|en] [--dark] [--light] [--locked] [--confirm] [--lock-on] [--admin-on] [--otp] [--large] [--edit <block>] [--programs] [--file new|locked|ready] [--exe path\to\panel.exe]
 //!
 //! With --window it starts the window instead (as the tray's "Open"): answers its hello with the canvas of
 //! `sample-graph.json` built by the core as controller.rs does, does the window's canvas edits (move, connect,
@@ -33,6 +33,22 @@ fn grouped(mut g: Graph) -> Graph {
         relays.iter_mut().find(|r| r["id"] == json!(id)).unwrap()["name"] = json!(name);
     }
     g
+}
+
+/// A backup being saved ("new") or opened, as controller/setfile.rs tells it.
+fn opened_file(stage: &str) -> Value {
+    let mut v = json!({"ev": "file", "stage": stage, "kind": "settings", "sealed": true, "name": "a.rdconf", "path": "C:/x/RouteDock-backup-2026-12-28.rdconf",
+        "meta": {"app": "RouteDock", "app_version": "4.11.0", "created": 1_798_434_180, "os": "windows",
+            "encrypted": "all", "holds": {}},
+        "cards": 6, "exits": 4, "others": 3, "routines": 2, "profiles": 2, "snippets": 1, "prefabs": 1,
+        "servers": "a.example, b.example", "cautions": ["루틴: 2개"], "pc": "DESKTOP-1", "note": "집 PC 옮기기 전"});
+    // (inside the encryption)
+    if stage == "locked" {
+        for k in ["servers", "cautions", "pc", "note"] {
+            v[k] = Value::Null;
+        }
+    }
+    v
 }
 
 fn main() {
@@ -88,7 +104,7 @@ fn main() {
     // (--lock-on: a lock that is open and asks nothing, to look at its settings)
     let with_lock = locked || confirm || otp || args.iter().any(|a| a == "--lock-on");
     let mut lock = (with_lock || window).then(|| {
-        let mut l = FakeLock { locked, confirm, otp, ..FakeLock::new(with_lock) };
+        let mut l = FakeLock { locked, confirm, ..FakeLock::new(with_lock) };
         if otp {
             l.policy["otp"] = json!("unlock");
         }
@@ -796,8 +812,9 @@ struct FakeLock {
     locked: bool,
     /// changes ask first, unless one was confirmed in the last 20 s
     confirm: bool,
-    otp: bool,
     code_wanted: bool,
+    /// whose code is being set up: its place in the policy
+    draft: &'static str,
     fails: u32,
     wait_until: Option<Instant>,
     grace_until: Option<Instant>,
@@ -848,7 +865,17 @@ impl FakeLock {
         json!({"enabled": self.enabled, "locked": self.locked, "tray_locked": self.locked, "wait": self.wait(),
             "challenge": "", "slots": self.slots, "policy": self.policy, "admin_separate": self.admin_separate,
             "paused": self.pause.is_some(), "pause_until": self.pause.unwrap_or(0), "os_lock_known": true,
-            "idle_known": true})
+            "idle_known": true, "codes": {"user": self.code(false), "admin": self.code(true)}})
+    }
+
+    /// (kept apart as the real one keeps them: `Vault::otp_when`)
+    fn code(&self, admin: bool) -> &str {
+        let key = if self.admin_separate && admin { "otp_admin" } else { "otp" };
+        self.policy[key].as_str().unwrap_or("")
+    }
+
+    fn code_key(&self, v: &Value) -> &'static str {
+        if self.admin_separate && v["admin"] == json!(true) { "otp_admin" } else { "otp" }
     }
 
     fn phrase(words: u64) -> String {
@@ -919,13 +946,12 @@ impl FakeLock {
             }
             "lock_otp_on" if text("code") != "000000" => Some("otp_wrong"),
             "lock_otp_on" => {
-                self.policy["otp"] = v["when"].clone();
-                self.otp = true;
+                self.policy[std::mem::take(&mut self.draft)] = v["when"].clone();
                 None
             }
             "lock_otp_off" => {
-                self.policy["otp"] = json!("");
-                self.otp = false;
+                let key = self.code_key(v);
+                self.policy[key] = json!("");
                 None
             }
             "lock_admin" => {
@@ -939,6 +965,11 @@ impl FakeLock {
                             self.add("password", "Admin", &secret);
                         }
                         self.admin_separate = on;
+                        let (from, to) = if on { ("otp", "otp_admin") } else { ("otp_admin", "otp") };
+                        if let Some(code) = self.policy[from].as_str().filter(|c| !c.is_empty()).map(String::from) {
+                            self.policy[to] = json!(code);
+                            self.policy[from] = json!("");
+                        }
                         None
                     }
                 }
@@ -1000,7 +1031,9 @@ impl FakeLock {
             "lock_otp_new" => {
                 let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
                 let uri = format!("otpauth://totp/RouteDock:fake?secret={secret}&issuer=RouteDock");
-                send(json!({"ev": "lock_otp_new", "uri": uri, "secret": secret}));
+                self.draft = self.code_key(v);
+                send(json!({"ev": "lock_otp_new", "uri": uri, "secret": secret,
+                    "admin": self.draft == "otp_admin"}));
                 return true;
             }
             "lock_net_look" => {
@@ -1054,7 +1087,9 @@ impl FakeLock {
             send(json!({"ev": "lock", "lock": self.json()}));
             return true;
         }
-        if self.otp && cmd == "lock_unlock" {
+        let admin = (self.secrets.iter().zip(&self.slots))
+            .any(|(s, slot)| s.1 == kind && s.2 == text && slot["admin"] == json!(true));
+        if cmd == "lock_unlock" && self.code(admin) == "unlock" {
             self.code_wanted = true;
             send(json!({"ev": "lock_otp", "lock": self.json()}));
             return true;
@@ -1398,6 +1433,13 @@ fn serve_window(
             assert_eq!(v["panel"], false);
             // (--edit <block>: its sheet is open from the start)
             let args: Vec<String> = std::env::args().collect();
+            if let Some(stage) = args.iter().position(|a| a == "--file").and_then(|i| args.get(i + 1)).cloned() {
+                let send = send.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_secs(2));
+                    send(opened_file(&stage));
+                });
+            }
             confirmed = args
                 .iter()
                 .position(|a| a == "--edit")
@@ -1770,6 +1812,11 @@ fn serve_window(
             settings["log_files"] =
                 json!({"count": 0, "bytes": 0, "text": routedock_core::i18n::tr("No saved log files")});
             send(json!({"ev": "settings", "settings": settings}));
+            continue;
+        }
+        // (--file: any password opens it)
+        if cmd == "file_open" {
+            send(opened_file("ready"));
             continue;
         }
         if ["backup_now", "backup", "restore", "restart"].contains(&cmd) {

@@ -579,7 +579,7 @@ fn lock_mark(vault: &Vault) -> String {
         })
         .collect();
     slots.sort();
-    hash(&format!("{slots:?}{}{}", vault.admin_separate, vault.otp))
+    hash(&format!("{slots:?}{}{}{}", vault.admin_separate, vault.otp, vault.otp_admin))
 }
 
 fn admin_password(vault: &Vault) -> bool {
@@ -1371,7 +1371,7 @@ impl Controller {
     fn web_opened(&mut self, n: u64, vault: &Vault, keys: Keys) {
         let Some(w) = self.web_mut(n) else { return };
         // (to sign in, the code is always asked where there is one, whatever this PC asks)
-        let asked = if w.session.is_some() { vault.otp_needed(&keys, true) } else { !vault.otp.is_empty() };
+        let asked = if w.session.is_some() { vault.otp_needed(&keys, true) } else { vault.has_otp(&keys) };
         if asked || vault.otp_needed(&keys, false) {
             w.code = Some((keys, Instant::now()));
             let lock = self.web_lock(n, self.web(n).is_some_and(|w| w.session.is_none()));
@@ -1389,17 +1389,16 @@ impl Controller {
         if since.elapsed() > CODE_TIME {
             return self.web_cancel(n);
         }
-        let Some(secret) = vault.otp_secret(&keys) else { return self.web_error(n, "otp_missing") };
-        match routedock_core::totp::verify(&secret, text, lock::now(), vault.otp_last) {
-            Some(step) => {
-                // (a code is good once, here and on this PC)
-                vault.otp_last = step;
+        match vault.take_otp(&keys, text, lock::now()) {
+            None => self.web_error(n, "otp_missing"),
+            // (a code is good once, here and on this PC)
+            Some(true) => {
                 if vault.save(&self.lock_dir()).is_err() {
                     return self.web_error(n, "file");
                 }
                 self.web_allowed(n, vault.may_change(&keys));
             }
-            None => {
+            Some(false) => {
                 if let Some(w) = self.web_mut(n) {
                     w.code = Some((keys, since));
                 }

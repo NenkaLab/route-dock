@@ -41,6 +41,8 @@ const ABOUT: &str = "Encrypts the settings and asks for a password or PIN to ope
 const ABOUT_NOW: &str = "Locks the window and the tray panel; the cards keep running";
 const ABOUT_PAUSE: &str = "While paused, RouteDock does not lock by itself: not when idle, when the screen locks or the computer sleeps, or when the window opens. Changing settings still asks. Restarting the computer ends the pause; restarting RouteDock does not";
 const ABOUT_CODE: &str = "After the password, PIN or another way, a 6-digit code from an authenticator app on your phone is asked too. The recovery phrase opens without it";
+const ABOUT_USER_CODE: &str = "Asked at every unlock after a user's way. All users share it";
+const ABOUT_ADMIN_CODE: &str = "Asked after an admin's way. The recovery phrase opens without it";
 const ABOUT_ADMIN: &str =
     "Only the admin's ways can change settings; the other ways only open RouteDock (for shared or company PCs)";
 const ABOUT_OFF: &str = "Decrypts the settings again. The admin's way is asked again";
@@ -69,6 +71,7 @@ enum Open {
         uri: String,
         secret: String,
         when: usize,
+        admin: bool,
     },
     Admin,
     /// a length of one's own for this part of the policy, and its name
@@ -223,7 +226,8 @@ impl LockSettings {
             }
             "lock_otp_new" => {
                 let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                self.show(Open::Otp { uri: text("uri"), secret: text("secret"), when: 0 }, cx);
+                let admin = v["admin"] == json!(true);
+                self.show(Open::Otp { uri: text("uri"), secret: text("secret"), when: 0, admin }, cx);
             }
             "lock_net" => self.network(v, cx),
             _ => {}
@@ -246,7 +250,7 @@ impl LockSettings {
             Some(Open::Setup { .. }) => on,
             _ if !on || locked => true,
             Some(Open::Add { .. }) => self.lock.slots.len() > ways,
-            Some(Open::Otp { .. }) => !self.lock.otp().is_empty(),
+            Some(Open::Otp { admin, .. }) => !self.lock.code(*admin).is_empty(),
             Some(Open::Admin) => self.lock.admin_separate(),
             Some(_) => false,
         };
@@ -563,7 +567,7 @@ impl LockSettings {
         out.push(hit(key, label, desc, "Lock"));
         out.extend(self.lock.switches().into_iter().map(|(key, label, desc, _)| hit(key, label, desc, "When to lock")));
         out.extend(self.lock.choices().into_iter().map(|c| hit(c.key, c.label, c.desc, "When to lock")));
-        out.push(hit("two-step", tr("Two-step code"), tr(ABOUT_CODE), "Two-step code"));
+        out.push(hit("two-step", tr("Two-step code"), tr(ABOUT_CODE), "Extra verification"));
         out.push(hit("lock-admin", tr("Admin lock"), tr(ABOUT_ADMIN), "Admin lock"));
         if self.lock.admin_separate() {
             let c = self.lock.settings_choice();
@@ -594,9 +598,9 @@ impl LockSettings {
         }
         vec![
             mark::around(self.ways(cx), self.found("ways"), window, cx),
+            mark::around(self.extra(cx), self.found("two-step"), window, cx),
             self.now(cx).into_any_element(),
             self.when(cx).into_any_element(),
-            mark::around(self.two_step(cx), self.found("two-step"), window, cx),
             self.admin(cx).into_any_element(),
             self.turn_off(cx).into_any_element(),
         ]
@@ -798,26 +802,40 @@ impl LockSettings {
         })
     }
 
-    fn two_step(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let on = !self.lock.otp().is_empty();
-        let desc = tr(ABOUT_CODE);
-        let row = if on {
-            self.row(
-                "otp-off",
-                tr("Two-step code"),
-                desc,
-                ("", tr("Turn off"), ButtonStyle::Outlined),
-                cx,
-                |this, _| this.send(json!({"cmd": "lock_otp_off"})),
-            )
-        } else {
-            self.row("otp-on", tr("Two-step code"), desc, ("add", tr("Set up"), ButtonStyle::Tonal), cx, |this, _| {
-                this.send(json!({"cmd": "lock_otp_new"}))
+    fn code_name(&self, admin: bool) -> String {
+        match (self.lock.admin_separate(), admin) {
+            (false, _) => tr("Two-step code"),
+            (true, false) => tr("User code"),
+            (true, true) => tr("Admin code"),
+        }
+    }
+
+    fn code_row(&self, admin: bool, desc: String, cx: &mut Context<Self>) -> ListItem {
+        let title = self.code_name(admin);
+        if self.lock.code(admin).is_empty() {
+            let id = if admin { "otp-admin-on" } else { "otp-on" };
+            self.row(id, title, desc, ("add", tr("Set up"), ButtonStyle::Tonal), cx, move |this, _| {
+                this.send(json!({"cmd": "lock_otp_new", "admin": admin}))
             })
+        } else {
+            let id = if admin { "otp-admin-off" } else { "otp-off" };
+            self.row(id, title, desc, ("", tr("Turn off"), ButtonStyle::Outlined), cx, move |this, _| {
+                this.send(json!({"cmd": "lock_otp_off", "admin": admin}))
+            })
+        }
+    }
+
+    /// What is asked after a way to unlock: one code, or the users' and the admin's with the admin lock on.
+    fn extra(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut rows = if self.lock.admin_separate() {
+            vec![self.code_row(false, tr(ABOUT_USER_CODE), cx), self.code_row(true, tr(ABOUT_ADMIN_CODE), cx)]
+        } else {
+            vec![self.code_row(false, tr(ABOUT_CODE), cx)]
         };
-        let choice = on.then(|| self.choice(self.lock.otp_choice(), cx));
-        group(tr("Two-step code"), None, cx)
-            .child(list(Theme::colors(cx).surface_container, std::iter::once(row).chain(choice)))
+        if !self.lock.code(true).is_empty() {
+            rows.push(self.choice(self.lock.code_choice(), cx));
+        }
+        group(tr("Extra verification"), None, cx).child(list(Theme::colors(cx).surface_container, rows))
     }
 
     fn admin(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -984,6 +1002,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_admin_and_the_users_have_a_code_each(cx: &mut TestAppContext) {
+        let (lock, sent, cx) = open(cx);
+        let mut state = on();
+        state["admin_separate"] = json!(true);
+        state["codes"] = json!({"user": "unlock", "admin": ""});
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        let new = json!({"ev": "lock_otp_new", "uri": "otpauth://totp/a?secret=AAAA", "secret": "AAAA", "admin": true});
+        tell(&lock, new, cx);
+        // (the users' code is on: it is the admin's that is waited for)
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        assert!(lock.read_with(cx, |l, _| l.asks()));
+        put(&lock, &[(1, "123456")], cx);
+        assert_eq!(sent.borrow()[0], json!({"cmd": "lock_otp_on", "code": "123456", "when": "unlock"}));
+        state["codes"]["admin"] = json!("unlock");
+        tell(&lock, json!({"ev": "lock", "lock": state}), cx);
+        lock.read_with(cx, |l, _| {
+            assert!(!l.asks());
+            let c = l.lock.code_choice();
+            assert_eq!(l.lock.choose(&c, 1)["policy"]["otp_admin"], "change");
+        });
+    }
+
+    #[gpui::test]
     fn turning_it_off_asks_for_a_way(cx: &mut TestAppContext) {
         let (lock, _, cx) = open(cx);
         let sent = Sent::default();
@@ -1008,7 +1049,12 @@ mod tests {
             Open::Rename("b".into()),
             Open::Remove("b".into(), "PIN".into()),
             Open::Renew(2),
-            Open::Otp { uri: "otpauth://totp/a?secret=AAAABBBB".into(), secret: "AAAABBBB".into(), when: 1 },
+            Open::Otp {
+                uri: "otpauth://totp/a?secret=AAAABBBB".into(),
+                secret: "AAAABBBB".into(),
+                when: 1,
+                admin: false,
+            },
             Open::Admin,
             Open::Minutes("idle_minutes", "Lock when idle".into()),
             Open::Pause { timed: true, on: [true; PAUSES.len()] },

@@ -4,7 +4,7 @@
 
 ## 자동 테스트
 
-모두 `native/` 폴더에서 실행합니다. GitHub Actions의 CI(`.github/workflows/ci.yml`)는 main push·PR마다 먼저 Linux에서 포맷·clippy를 한 번 돌리고(lint), 통과하면 Windows·Linux·macOS에서 테스트(test, Windows·macOS는 그 OS의 clippy 포함)와 릴리스 빌드(release-build, `routedock`, `routedock-ui` 아티팩트)를 따로 동시에 돌립니다. 창(`native/ui`)은 따로 된 workspace라 테스트도 따로 돌리고(test-window), Linux·macOS에서는 릴리스 빌드의 창을 띄워 사진을 남깁니다(`window-<OS>` 아티팩트). 릴리스(`release.yml`)는 세 OS의 설치본(Windows 설치기·zip, Linux AppImage·tar.gz, macOS dmg·zip)을 만들며, Linux·macOS는 실제 기기에서 아직 확인하지 않아 실패해도 Windows만으로 릴리스됩니다.
+모두 `native/` 폴더에서 실행합니다. GitHub Actions의 CI(`.github/workflows/ci.yml`)는 main push·PR마다 먼저 Linux에서 포맷·clippy를 한 번 돌리고(lint), 통과하면 Windows·Linux·macOS에서 테스트(test, Windows·macOS는 그 OS의 clippy 포함)와 릴리스 빌드(release-build, `routedock`, `routedock-ui` 아티팩트)를 따로 동시에 돌립니다. 브라우저용 창(web)은 lint와 함께 시작하며 `web` 아티팩트로 따로 올라갑니다. CI의 아티팩트는 7일 동안 남습니다. 창(`native/ui`)은 따로 된 workspace라 테스트도 따로 돌리고(test-window), Linux·macOS에서는 릴리스 빌드의 창을 띄워 사진을 남깁니다(`window-<OS>` 아티팩트). 릴리스(`release.yml`)는 세 OS의 설치본(Windows 설치기·zip, Linux AppImage·tar.gz, macOS dmg·zip)을 만들며, Linux·macOS는 실제 기기에서 아직 확인하지 않아 실패해도 Windows만으로 릴리스됩니다.
 
 ```powershell
 python ..\tools\fetch_singbox.py      # sing-box·Hysteria 엔진 (처음 한 번, bin\windows-amd64)
@@ -160,6 +160,8 @@ python tools\build_rust.py           # dist\release-rust 에 zip·설치기 (각
 6. **로그 백업:** 설정 → 로그와 백업에서 로그 백업을 켜고 [지금 백업]을 누르면 지난 날짜마다 `backups\logs\logs-날짜.tar.xz`가 생기고 7-Zip 등으로 풀립니다. 보관 기간을 1일로 줄이고 자동 삭제를 켠 뒤 다시 백업하면 지난 파일이 지워져야 합니다.
 7. **폴더 선택:** 로그 폴더·백업 폴더 [변경], [설정 백업]·[백업에서 복원]이 처음에는 RouteDock 데이터 폴더(또는 고른 폴더)에서 열려야 합니다.
 8. **백업의 프로필·스니펫·프리팹:** 셋을 하나씩 만들어 [설정 백업]으로 저장하고, 빈 `ROUTEDOCK_HOME`에서 그 파일로 교체하면 셋 다 돌아와야 합니다. 프로필 내용을 바꾼 뒤 같은 백업을 다시 열면 바뀔 이름이 미리 나오고, [추가]는 "이름 2"로 따로 들어가며, 백업에 없는 프로필은 어느 쪽이든 남아야 합니다.
+9. **파일 정보:** 메모를 적어 [설정 백업]으로 저장하고 다시 열면, 비밀번호를 넣기 전에 만든 버전·시각·운영체제와 카드·출구·루틴·프로필 등의 개수가 보이고, 연 뒤에는 PC 이름과 메모도 보여야 합니다. 4.10.0 이전 파일은 버전과 시각만 나옵니다. 비밀번호 없이 저장한 프리팹은 "비밀번호·키 제외"가 나옵니다. 자동 백업 `.json`은 메모장으로 열면 맨 앞에 `meta`가 있어야 하고(앱 잠금 중에 만든 것도), 4.10.0에서도 새 파일이 열려야 합니다.
+10. **파일 관리자의 파일 정보:** Windows 설치판을 설치한 뒤 `.rdconf`의 속성 → 자세히에 프로그램 이름(버전과 운영체제), 설명(개수), 콘텐츠 상태(암호화 여부), 콘텐츠 작성 날짜가 나와야 합니다. 바로 안 보이면 로그아웃 후 다시 확인합니다. 그 창을 한 번 연 상태로 설치판을 다시 실행하거나 앱에서 업데이트해도 탐색기가 닫히지 않고 끝나야 하며, 제거하면 프로그램 폴더가 남지 않아야 합니다. macOS는 `mdls 파일`에 `kMDItemDescription`이, Linux는 `getfattr -d 파일`에 `user.xdg.comment`가 나와야 합니다.
 9. **프리팹:** 블록 둘 이상을 그룹으로 묶고 그룹 머리 우클릭 → [프리팹으로 만들기]. 캔버스 메뉴 → 프리팹으로 사본을 하나 더 넣고, 한쪽 서버 주소를 바꾸면 그 그룹 머리에 "여기서 바뀜"이 나옵니다. 프리팹 메뉴 → [변경 내용을 모든 사본에 적용]을 누르면 다른 사본도 바뀌고, Ctrl+Z 한 번으로 둘 다 돌아와야 합니다.
 10. **파일로 공유(Windows 설치판):** 프로필·스니펫·프리팹을 파일로 저장한 뒤 각각 두 번 누르면 내용이 먼저 보여야 합니다. 비밀번호 없이 저장한 `.rdprefab`을 다른 PC에서 추가하면 안의 비밀번호와 키가 비어 있어야 합니다.
 
@@ -237,6 +239,8 @@ python tools\build_rust.py           # dist\release-rust 에 zip·설치기 (각
     확인 창 → 켜짐. 잠근 뒤 비밀번호를 넣으면 코드 칸이 나오고, 틀린 코드는 "틀렸어요"(실패 횟수에 들어감), 맞으면 열립니다.
     "설정 변경을 확인할 때만"이면 잠금 화면에서는 안 묻고 설정을 바꿀 때 확인 창 다음에 코드 창이 떠야 합니다. 복구 문구로는
     코드 없이 열려야 하고, [끄기]도 확인 + 코드를 거쳐야 합니다.
+    관리자 잠금을 켜면 [추가 인증]이 사용자 코드와 관리자 코드 두 줄로 나뉘고 있던 코드는 관리자용이 됩니다. 각각 등록하면 자기
+    코드로만 열려야 하고, 관리자 잠금을 끄면 관리자 코드 하나만 남아야 합니다.
 14. 보안 키(Windows): 키가 없으면 디버그 빌드를 `ROUTEDOCK_MOCK_KEYS=1`로 켜서 소프트웨어 키로 봅니다. 목록에 "보안 키
     (FIDO2)"와 "YubiKey (챌린지-응답)"가 보이고, [키 사용]을 누르면 "키를 두 번 터치하세요…" 문구 뒤 추가됩니다. 잠근 뒤
     잠금 화면의 같은 방법으로 열려야 합니다. 실물 FIDO2 키: Windows 보안 키 창이 두 번(등록, 확인) 뜨고, 잠금 해제 때 한 번

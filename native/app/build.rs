@@ -1,3 +1,6 @@
+#[cfg(windows)]
+include!("../version_info.rs");
+
 fn main() {
     // the exe files' icon in Explorer and the taskbar (Windows resource; needs the Windows SDK's rc.exe)
     // (skipped until examples/make_ico.rs has made the .ico: that example builds this crate first)
@@ -9,5 +12,8 @@ fn main() {
         && ["icons/routedock.ico", "icons/prefab.ico"].iter().all(|f| std::path::Path::new(f).exists())
     {
         embed_resource::compile("app.rc", embed_resource::NONE).manifest_optional().unwrap();
+        version_info("routedock", "RouteDock");
+        version_info("routedock-ctl", "RouteDock command line");
+        version_info("routedock-update", "RouteDock updater");
     }
 }

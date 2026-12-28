@@ -6,7 +6,7 @@
 //! ```text
 //! 14 bytes  89 "ROUTEDOCK" 0D 0A 1A 0A   what it is (an editor that saves it as text breaks these)
 //!  2        the layout's version, 4 the head's length (little endian)
-//!           the head: {"kind": "settings", "meta": {"app", "app_version", "created"},
+//!           the head: {"kind": "settings", "meta": {"app", "app_version", "created", "os", "holds"},
 //!               "key": {"algorithm": "argon2id", "memory_kib", "passes", "lanes", "salt"},
 //!               "cipher": "chacha20-poly1305"}
 //!           the content: nonce | ciphertext and tag, or without a password (no "key" and "cipher") as it is
@@ -14,10 +14,11 @@
 //! ```
 //! The head and the content are JSON, deflated.
 //!
-//! What is outside the content can be read without the password, so it says nothing of what is inside; it is bound to
-//! the encryption all the same (the AEAD's additional data), so nothing of the file can be changed without the
-//! password. The checksum keeps nobody out (anyone can make a new one, also of a file without a password): it tells a
-//! file broken on its way, or edited as text, before a password is asked for.
+//! What is outside the content can be read without the password, so of what is inside it says only how much there is
+//! ([`Counts`]), no names or addresses; it is bound to the encryption all the same (the AEAD's additional data), so
+//! nothing of the file can be changed without the password. The checksum keeps nobody out (anyone can make a new one,
+//! also of a file without a password): it tells a file broken on its way, or edited as text, before a password is
+//! asked for.
 //! Inside is a [`Payload`]: the settings with the type of every field ([`Types`]). A value that is not of its
 //! field's type makes the file damaged, and a field this version knows differently is told before it is used.
 
@@ -102,13 +103,74 @@ impl Content {
     }
 }
 
-/// Who made it and when (readable without the password)
+/// How much is in it
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counts {
+    pub cards: usize,
+    pub exits: usize,
+    /// routers and relays
+    pub others: usize,
+    pub routines: usize,
+    /// None: the file says nothing of them
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippets: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefabs: Option<usize>,
+}
+
+impl Counts {
+    pub fn of(global: &Obj, graph: &Obj) -> Counts {
+        let n = |o: &Obj, k: &str| o.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+        Counts {
+            cards: n(graph, "inbounds"),
+            exits: n(graph, "outbounds"),
+            others: n(graph, "routers") + n(graph, "relays"),
+            routines: n(global, "routines"),
+            ..Counts::default()
+        }
+    }
+}
+
+/// Who made it, when and how much is in it (readable without the password). The automatic backups have it too
+/// ([`config::with_meta`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub app: String,
     pub app_version: String,
     /// seconds since 1970, UTC
     pub created: i64,
+    /// "windows", "macos" or "linux" ("": up to 4.10 no file said it, nor what follows)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Counts>,
+    /// it had passwords or keys, which are not in the file
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_left_out: bool,
+    /// a backup RouteDock made by itself
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// a backup's: "all", "secrets" or "none" (one of these files tells it by its key)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub encrypted: String,
+}
+
+impl Meta {
+    pub fn now(holds: Counts) -> Meta {
+        Meta {
+            app: "RouteDock".into(),
+            app_version: crate::update::current_version().into(),
+            created: lock::now(),
+            os: std::env::consts::OS.into(),
+            holds: Some(holds),
+            secrets_left_out: false,
+            auto: false,
+            encrypted: String::new(),
+        }
+    }
 }
 
 /// how the key is made from the password
@@ -312,6 +374,15 @@ pub struct Payload {
     /// with their earlier versions: copies on the boards may follow one of those
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefabs: Option<Vec<Prefab>>,
+    /// the PC a backup is of
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pc: String,
+    /// what the user wrote about it
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// for [`Meta::secrets_left_out`]
+    #[serde(skip)]
+    pub secrets_left_out: bool,
 }
 
 /// blocks kept under a name: a profile or a snippet
@@ -332,6 +403,18 @@ impl Payload {
             profiles: None,
             snippets: None,
             prefabs: None,
+            pc: String::new(),
+            note: String::new(),
+            secrets_left_out: false,
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            profiles: self.profiles.as_ref().map(Vec::len),
+            snippets: self.snippets.as_ref().map(Vec::len),
+            prefabs: self.prefabs.as_ref().map(Vec::len),
+            ..Counts::of(&self.global, &self.graph)
         }
     }
 
@@ -386,11 +469,7 @@ pub fn write(kind: Content, payload: &Payload, password: Option<&str>) -> Result
     let (memory_kib, passes, lanes) = lock::KDF;
     let head = Head {
         kind,
-        meta: Meta {
-            app: "RouteDock".into(),
-            app_version: crate::update::current_version().into(),
-            created: lock::now(),
-        },
+        meta: Meta { secrets_left_out: payload.secrets_left_out, ..Meta::now(payload.counts()) },
         key: password.map(|_| {
             let salt = lock::b64(&lock::random::<16>());
             KeyFrom::Argon2id { memory_kib, passes, lanes, salt }
@@ -455,10 +534,94 @@ pub fn save(path: &Path, kind: Content, payload: &Payload, password: Option<&str
         }
         std::fs::rename(&tmp, &path).map_err(disk)
     });
-    if saved.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match &saved {
+        Err(_) => drop(std::fs::remove_file(&tmp)),
+        Ok(()) => {
+            if let Ok(head) = head(&file) {
+                label(&path, &head.meta, if head.key.is_some() { "all" } else { "none" });
+            }
+        }
     }
     saved
+}
+
+/// How much there is and whether it is encrypted, in the app's language: "Cards 2 · Exits 1 · Encrypted"
+#[cfg(not(windows))]
+fn told(meta: &Meta, encrypted: &str) -> String {
+    use crate::i18n::tr;
+    let n = meta.holds.unwrap_or_default();
+    let more = [
+        (tr("Other blocks"), n.others),
+        (tr("Routines"), n.routines),
+        (tr("Profiles"), n.profiles.unwrap_or(0)),
+        (tr("Snippets"), n.snippets.unwrap_or(0)),
+        (tr("Prefabs"), n.prefabs.unwrap_or(0)),
+    ];
+    let count = |(name, n): (String, usize)| format!("{name} {n}");
+    let mut all = vec![count((tr("Cards"), n.cards)), count((tr("Exits"), n.exits))];
+    all.extend(more.into_iter().filter(|(_, n)| *n > 0).map(count));
+    all.push(match encrypted {
+        "all" => tr("Encrypted"),
+        "secrets" => tr("Only passwords encrypted"),
+        _ => tr("Not encrypted"),
+    });
+    if meta.secrets_left_out {
+        all.push(tr("Without its passwords and keys"));
+    }
+    all.join(" · ")
+}
+
+/// What the file manager can show of a file without opening it: extended attributes, which Dolphin and others (Linux)
+/// and Spotlight (macOS) read. They are lost where a file goes through something that has none, and it is as good
+/// without them. (Windows reads the file itself: native/props.)
+pub fn label(path: &Path, meta: &Meta, encrypted: &str) {
+    #[cfg(not(windows))]
+    {
+        let app = format!("{} {}", meta.app, meta.app_version);
+        for (linux, macos, text) in [
+            ("user.xdg.comment", "com.apple.metadata:kMDItemDescription", told(meta, encrypted)),
+            ("user.xdg.publisher", "com.apple.metadata:kMDItemCreator", app),
+        ] {
+            let mac = cfg!(target_os = "macos");
+            let value = if mac { plist_text(&text) } else { text.into_bytes() };
+            let _ = set_attribute(path, if mac { macos } else { linux }, &value);
+        }
+    }
+    #[cfg(windows)]
+    let _ = (path, meta, encrypted);
+}
+
+#[cfg(not(windows))]
+fn set_attribute(path: &Path, name: &str, value: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let name = std::ffi::CString::new(name)?;
+    let (path, name, data) = (path.as_ptr(), name.as_ptr(), value.as_ptr().cast());
+    // SAFETY: two texts that end in a zero, and `value` with its length
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::setxattr(path, name, data, value.len(), 0, 0) };
+    #[cfg(not(target_os = "macos"))]
+    let r = unsafe { libc::setxattr(path, name, data, value.len(), 0) };
+    if r == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// a binary property list of one text, the form Spotlight takes
+#[cfg(any(test, not(windows)))]
+fn plist_text(text: &str) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().take(u16::MAX.into()).collect();
+    let mut out = b"bplist00".to_vec();
+    // (6: UTF-16 text; F and a two-byte number: its length)
+    out.extend([0x6f, 0x11]);
+    out.extend((units.len() as u16).to_be_bytes());
+    out.extend(units.iter().flat_map(|u| u.to_be_bytes()));
+    let table = out.len() as u64;
+    // where the only object is; then the sizes of an offset and a reference, how many objects, the top one, the table
+    out.push(8);
+    out.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+    for n in [1, 0, table] {
+        out.extend(n.to_be_bytes());
+    }
+    out
 }
 
 /// a new file, on the disk when this returns
@@ -633,6 +796,8 @@ mod tests {
         assert_eq!((&p.global, &p.graph), (&global, &graph));
         assert_eq!(p.types.inbound["port"], Field { kind: FieldType::Integer, optional: false });
         assert_eq!(p.types.inbound["auth_enabled"].kind, FieldType::Bool);
+        let holds = Counts { cards: 2, exits: 1, others: 1, routines: 1, ..Counts::default() };
+        assert_eq!((h.meta.holds, h.meta.os.as_str()), (Some(holds), std::env::consts::OS));
         // (one card goes somewhere, the other nowhere)
         assert_eq!(p.types.inbound_block["target"], Field { kind: FieldType::Text, optional: true });
         // what this version wrote it knows
@@ -719,6 +884,38 @@ mod tests {
         }
     }
 
+    /// The files of 4.10 and before say less, and what a later version adds is passed over (as 4.10 does with what
+    /// this one added).
+    #[test]
+    fn heads_that_say_less_or_more() {
+        let (global, graph) = settings();
+        let p = Payload { note: "before the move".into(), pc: "DESK".into(), ..Payload::settings(&global, &graph) };
+        let file = super::write(Content::Settings, &p, Some(PW)).unwrap();
+        assert!(!has(&inflate(&file[START..parts(&file).unwrap().1.start], MAX_HEAD).unwrap(), "DESK"));
+        let back = read(&file, PW).unwrap();
+        assert_eq!((back.note.as_str(), back.pc.as_str()), ("before the move", "DESK"));
+        let old = with_head(&file, |h| {
+            h["meta"] = json!({"app": "RouteDock", "app_version": "4.10.0", "created": 1_798_243_200});
+        });
+        let meta = head(&sum_again(old)).unwrap().meta;
+        assert_eq!((meta.app_version.as_str(), meta.os.as_str(), meta.holds), ("4.10.0", "", None));
+        let later = with_head(&file, |h| {
+            h["meta"]["color"] = json!("red");
+            h["meta"]["holds"]["themes"] = json!(2);
+        });
+        assert_eq!(head(&sum_again(later)).unwrap().meta.holds, Some(p.counts()));
+        // (4.10's own form of the head)
+        #[derive(Deserialize)]
+        struct Meta410 {
+            app: String,
+            app_version: String,
+            created: i64,
+        }
+        let h = serde_json::to_value(head(&file).unwrap().meta).unwrap();
+        let m = Meta410::deserialize(&h).unwrap();
+        assert!(m.app == "RouteDock" && !m.app_version.is_empty() && m.created > 0);
+    }
+
     /// the kept profiles, snippets and prefabs go along, and their values are looked at like the board's
     #[test]
     fn what_is_kept_beside_the_settings() {
@@ -747,6 +944,32 @@ mod tests {
         bad.profiles.as_mut().unwrap()[0].graph["outbounds"][0]["outbound"]["port"] = json!("443");
         let text = super::write(Content::Settings, &bad, Some(PW)).unwrap();
         assert_eq!(read(&text, PW).unwrap_err(), Error::Damaged("outbound.port".into()));
+    }
+
+    #[test]
+    fn a_text_as_a_property_list() {
+        let p = plist_text("카드 2");
+        assert_eq!(&p[..12], b"bplist00\x6f\x11\x00\x04");
+        assert_eq!((&p[12..14], p.len()), (&"카".encode_utf16().next().unwrap().to_be_bytes()[..], 12 + 8 + 1 + 32));
+        assert_eq!((p[20], p[p.len() - 1]), (8, 20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_saved_file_is_labelled() {
+        let (global, graph) = settings();
+        let path = std::env::temp_dir().join(format!("routedock-label-{}.rdconf", std::process::id()));
+        save(&path, &global, &graph, PW).unwrap();
+        let mut buf = [0u8; 200];
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let key = c"user.xdg.comment".as_ptr();
+        let n = unsafe { libc::getxattr(name.as_ptr(), key, buf.as_mut_ptr().cast(), buf.len()) };
+        // (a file system without them: nothing to see)
+        if let Ok(n) = usize::try_from(n) {
+            let text = std::str::from_utf8(&buf[..n]).unwrap();
+            assert!(text.contains(" 2 · ") && !text.contains("h.example"), "{text}");
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

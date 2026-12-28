@@ -94,9 +94,10 @@ impl Manage {
         self.is("web_app") && !self.slots.iter().any(left)
     }
 
-    /// When the two-step code is asked ("" never, "unlock", "change").
-    pub fn otp(&self) -> &str {
-        self.core["policy"]["otp"].as_str().unwrap_or("")
+    /// When the two-step code is asked of the users or the admin ("" never, "unlock", "change"). Without the admin
+    /// lock both are everyone.
+    pub fn code(&self, admin: bool) -> &str {
+        self.core["codes"][if admin { "admin" } else { "user" }].as_str().unwrap_or("")
     }
 
     /// The automatic locks are paused: until when, in words.
@@ -262,15 +263,15 @@ impl Manage {
         self.core["policy"][key].as_u64().and_then(|n| u32::try_from(n).ok())
     }
 
-    /// When the two-step code is asked for.
-    pub fn otp_choice(&self) -> Choice {
+    /// When the two-step code is asked for: the admin's, or everyone's. (the users' alone is always to unlock)
+    pub fn code_choice(&self) -> Choice {
         Choice {
-            key: "otp",
+            key: if self.admin_separate() { "otp_admin" } else { "otp" },
             label: tr("Ask for it"),
-            desc: String::new(),
+            desc: if self.admin_separate() { tr("Admin code") } else { String::new() },
             items: otp_times(),
             values: vec![json!("unlock"), json!("change")],
-            now: usize::from(self.otp() == "change"),
+            now: usize::from(self.code(true) == "change"),
             own: false,
         }
     }
@@ -404,6 +405,7 @@ mod tests {
     fn manage() -> Manage {
         let mut m = Manage::default();
         m.read(&json!({"enabled": true, "policy": {"idle_minutes": 15, "tray_slot": "b", "otp": "change", "new": 7},
+            "codes": {"user": "change", "admin": "change"},
             "slots": [{"id": "r", "kind": "recovery"}, {"id": "a", "kind": "password", "label": "Home"},
             {"id": "b", "kind": "pin"}, {"id": "n", "kind": "network", "net": "192.168.0.0/24"}]}));
         m
@@ -444,7 +446,7 @@ mod tests {
         assert_eq!((&v["policy"]["tray_slot"], &v["policy"]["idle_minutes"]), (&json!(""), &json!(15)));
         assert_eq!((&v["policy"]["new"], &v["policy"]["otp"]), (&json!(7), &json!("change")));
         assert_eq!(all[0].now, 3);
-        assert_eq!(m.otp_choice().now, 1);
+        assert_eq!(m.code_choice().now, 1);
     }
 
     #[test]

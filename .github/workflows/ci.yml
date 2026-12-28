@@ -38,12 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # the window (fontconfig, xkbcommon, wayland); the tray needs none (ksni: D-Bus in Rust)
-      - name: System packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev
+      - uses: ./.github/actions/window-tools
 
       # (rustup installs the toolchain and components native/rust-toolchain.toml names)
       # (the window, native/ui, is a workspace of its own)
@@ -66,16 +61,12 @@ jobs:
         working-directory: native/ui
         run: cargo clippy --locked --all-targets -- -D warnings
 
-  # The window for a browser, the same for every system. Next to the lints, not after them: release-build waits for both.
+  # the window for a browser, the same for every system; it needs none of the other jobs, nor they it
   web:
     if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'RouteDock ')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -83,22 +74,13 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # (wasm-bindgen: built once for each version)
-      - uses: actions/cache@v6
-        with:
-          path: native/ui/target/tools
-          key: web-tools-${{ runner.os }}-${{ hashFiles('native/ui/Cargo.lock') }}
-
-      - name: The window for a browser
-        run: |
-          pip install fonttools==4.69.1 brotli==1.2.0
-          python native/ui/web/build.py
+      - uses: ./.github/actions/web
 
       - uses: actions/upload-artifact@v7
         with:
           name: web
           path: native/ui/target/web
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   # the app's tests on every system it builds for, next to its release build (below), once the lints pass
@@ -168,17 +150,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: System packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev
-
-      # (GPUI compiles its shaders; Xcode 26 and later bring that compiler only when asked)
-      - name: Metal compiler
-        if: runner.os == 'macOS'
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - uses: ./.github/actions/window-tools
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -196,7 +168,7 @@ jobs:
   # the release build on its own runner, at the same time as the tests (on macOS the two together took over
   # an hour and a half one after the other); it shares no build output with the tests anyway
   release-build:
-    needs: [lint, web]
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
@@ -213,18 +185,9 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: System packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev \
-            xvfb imagemagick mesa-vulkan-drivers fonts-noto-cjk
-
-      # (GPUI compiles its shaders; Xcode 26 and later bring that compiler only when asked)
-      - name: Metal compiler
-        if: runner.os == 'macOS'
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - uses: ./.github/actions/window-tools
+        with:
+          packages: xvfb imagemagick mesa-vulkan-drivers fonts-noto-cjk
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -237,6 +200,11 @@ jobs:
       - name: Release build
         working-directory: native
         run: cargo build --release -p routedock --bin routedock --bin routedock-ctl --bin routedock-update
+
+      - name: Release build (the files' details in Explorer)
+        if: runner.os == 'Windows'
+        working-directory: native
+        run: cargo build --profile release-dll -p routedock-props --lib
 
       # (with the made-up core of examples/fake_core.rs, to open it below)
       - name: Release build (window)
@@ -270,12 +238,8 @@ jobs:
           path: |
             native/ui/window.png
             native/ui/window.log
+          retention-days: 7
           if-no-files-found: warn
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: web
-          path: native/ui/target/web
 
       - uses: actions/upload-artifact@v7
         with:
@@ -284,5 +248,5 @@ jobs:
             native/target/release/routedock${{ runner.os == 'Windows' && '.exe' || '' }}
             native/ui/target/release/routedock-ui${{ runner.os == 'Windows' && '.exe' || '' }}
             native/target/release/routedock-ctl${{ runner.os == 'Windows' && '.exe' || '' }}
-            native/ui/target/web
+          retention-days: 7
           if-no-files-found: error

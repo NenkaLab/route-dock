@@ -1,0 +1,25 @@
+name: Window build tools
+description: What a system needs before it can build the window (native/ui)
+inputs:
+  packages:
+    description: More Linux packages, separated by spaces
+    default: ""
+runs:
+  using: composite
+  steps:
+    # the window (fontconfig, xkbcommon, wayland); the tray needs none (ksni: D-Bus in Rust)
+    - name: System packages
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        MORE: ${{ inputs.packages }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libfreetype-dev \
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev $MORE
+
+    # (GPUI compiles its shaders; Xcode 26 and later bring that compiler only when asked)
+    - name: Metal compiler
+      if: runner.os == 'macOS'
+      shell: bash
+      run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain

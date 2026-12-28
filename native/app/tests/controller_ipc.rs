@@ -2435,7 +2435,7 @@ fn web_dashboard_lists_and_closes_connections() {
             "web_ui_port": wport, "web_ui_secret": "s3cr3t-s3cr3t", "web_ui_host": "127.0.0.1", "welcome_done": true,
             "web_ui_login": true, "web_ui_pass_hash": routedock_core::webui::hash_password("correct horse")},
         "graph": {
-        "inbounds": [{"id": "a1", "name": "web", "target": "o", "autostart": true, "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
+        "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
         "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
     std::fs::write(&path, settings.to_string()).unwrap();
     routedock_core::singbox::guard::set_run_dir(home.join("run"));
@@ -2897,7 +2897,9 @@ fn settings_files_are_shown_then_used() {
     say(json!({"cmd": "file_save", "kind": "settings", "path": out, "password": "short"}));
     told(false);
     assert!(!std::path::Path::new(&out).exists());
-    say(json!({"cmd": "file_save", "kind": "settings", "path": out, "password": "correct horse"}));
+    let save = json!({"cmd": "file_save", "kind": "settings", "path": out, "password": "correct horse",
+        "note": "before\nthe move"});
+    say(save);
     told(true);
     let text = std::fs::read(&out).unwrap();
     let seen = String::from_utf8_lossy(&text);
@@ -2916,6 +2918,9 @@ fn settings_files_are_shown_then_used() {
     assert_eq!(routedock::ctl::send(&path, &args).0, 0);
     let v = file("locked");
     assert_eq!((v["path"].as_str(), v["meta"]["app"].as_str()), (Some(out.as_str()), Some("RouteDock")));
+    // (how much is in it can be told already, what the user wrote cannot)
+    assert_eq!((&v["cards"], &v["exits"], &v["meta"]["encrypted"]), (&json!(1), &json!(1), &json!("all")));
+    assert!(!v.to_string().contains("the move"));
     say(json!({"cmd": "file_open", "path": out, "password": "wrong horse"}));
     file("refused");
     // (nothing was opened: nothing is used)
@@ -2927,6 +2932,10 @@ fn settings_files_are_shown_then_used() {
         (Some(1), Some(1), Some("exit.example"))
     );
     assert_eq!(v["cautions"], json!(["Other devices can connect to: First"]));
+    assert_eq!(
+        (v["note"].as_str(), v["pc"].as_str()),
+        (Some("before the move"), Some(&*routedock_core::util::pc_name()))
+    );
 
     // added: the blocks come beside the ones there are, on a free port, with their passwords
     say(json!({"cmd": "file_apply", "how": "add"}));
@@ -3117,6 +3126,81 @@ fn app_lock_second_step() {
     assert!(expect(&rx, 5, |v| v["ev"] == "lock_confirm").is_some());
     ipc::send(&mut w, &json!({"cmd": "lock_unlock", "kind": "recovery", "text": phrase})).unwrap();
     assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["policy"].get("otp").is_none()).is_some());
+    h.quit(Duration::from_secs(10));
+    routedock_core::lock::set_open(None);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn app_lock_codes_of_the_users_and_the_admin() {
+    let _serial = serial();
+    let home = std::env::temp_dir().join(format!("routedock-codes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let settings = json!({
+        "version": 3,
+        "global": {"language": "en", "singbox_path": home.join("missing.exe").display().to_string()},
+        "graph": {"inbounds": [], "outbounds": [{"id": "d", "name": "Direct", "outbound": {"type": "direct"}}]},
+    });
+    let path = home.join("config.json");
+    std::fs::write(&path, settings.to_string()).unwrap();
+    routedock_core::singbox::guard::set_run_dir(home.join("run"));
+    let h = controller::spawn(path.clone()).unwrap();
+    let (mut w, rx) = connect(&h, &h.token);
+    assert!(expect(&rx, 5, |v| v["ev"] == "hello").is_some());
+    // (one confirmation lasts for the changes here)
+    let policy = json!({"lock_on_open": false, "idle_minutes": 0, "lock_on_os_lock": false, "grace_minutes": 5,
+        "wipe_after": 0, "autostart": "prompt"});
+    let (user, admin) = (routedock_core::util::random_hex(8), routedock_core::util::random_hex(8));
+    let mut send = |v: Value| ipc::send(&mut w, &v).unwrap();
+    send(json!({"cmd": "lock_setup", "kind": "password", "text": user, "words": 12, "policy": policy}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock_phrase").is_some());
+    let code = |secret: &str, ahead: i64| {
+        let step = routedock_core::totp::step_of(routedock_core::lock::now()) + ahead;
+        format!("{:06}", routedock_core::totp::code_at(&routedock_core::totp::unbase32(secret).unwrap(), step))
+    };
+    let opened = |v: &Value| v["ev"] == "lock" && v["lock"]["locked"] == false;
+
+    // everyone's becomes the admin's
+    send(json!({"cmd": "lock_otp_new"}));
+    let new = expect(&rx, 5, |v| v["ev"] == "lock_otp_new").unwrap();
+    let ours = new["secret"].as_str().unwrap().to_string();
+    send(json!({"cmd": "lock_otp_on", "code": code(&ours, 0), "when": "unlock"}));
+    let both = json!({"user": "unlock", "admin": "unlock"});
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == both).is_some());
+    send(json!({"cmd": "lock_admin", "on": true, "kind": "password", "text": admin}));
+    let one = json!({"user": "", "admin": "unlock"});
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == one).is_some());
+    // the users' own
+    send(json!({"cmd": "lock_otp_new", "admin": false}));
+    let new = expect(&rx, 5, |v| v["ev"] == "lock_otp_new").unwrap();
+    assert_eq!(new["admin"], false);
+    let theirs = new["secret"].as_str().unwrap().to_string();
+    send(json!({"cmd": "lock_otp_on", "code": code(&theirs, 0), "when": "unlock"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == both).is_some());
+
+    // each with their own
+    for (password, right, wrong) in [(&user, &theirs, &ours), (&admin, &ours, &theirs)] {
+        send(json!({"cmd": "lock_now"}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+        send(json!({"cmd": "lock_unlock", "kind": "password", "text": password}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock_otp").is_some());
+        send(json!({"cmd": "lock_otp", "text": code(wrong, 1)}));
+        assert!(expect(&rx, 5, |v| v["ev"] == "lock_error" && v["code"] == "wrong").is_some());
+        send(json!({"cmd": "lock_otp", "text": code(right, 1)}));
+        assert!(expect(&rx, 5, opened).is_some());
+    }
+    // the users' off: they open at once, the admin does not
+    send(json!({"cmd": "lock_otp_off", "admin": false}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["codes"] == one).is_some());
+    send(json!({"cmd": "lock_now"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+    send(json!({"cmd": "lock_unlock", "kind": "password", "text": user}));
+    assert!(expect(&rx, 5, opened).is_some());
+    send(json!({"cmd": "lock_now"}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock" && v["lock"]["locked"] == true).is_some());
+    send(json!({"cmd": "lock_unlock", "kind": "password", "text": admin}));
+    assert!(expect(&rx, 5, |v| v["ev"] == "lock_otp").is_some());
     h.quit(Duration::from_secs(10));
     routedock_core::lock::set_open(None);
     let _ = std::fs::remove_dir_all(&home);
@@ -3842,6 +3926,7 @@ fn prefabs_and_files_to_share() {
     say(save("prefab", &id, &title, &open, ""));
     told(true);
     let what = routedock_core::setfile::read(&std::fs::read(&open).unwrap(), None).unwrap();
+    assert!(routedock_core::setfile::head(&std::fs::read(&open).unwrap()).unwrap().meta.secrets_left_out);
     let text = serde_json::to_string(&what).unwrap();
     assert!(text.contains("two.example") && !text.contains("made up pw") && !text.contains("dpapi"), "{text}");
     say(save("prefab", &id, &title, &sealed, "correct horse"));
@@ -3852,6 +3937,7 @@ fn prefabs_and_files_to_share() {
     say(json!({"cmd": "file_look", "path": open}));
     let v = file("ready");
     assert_eq!((v["kind"].as_str(), v["there"].as_bool()), (Some("prefab"), Some(true)));
+    assert_eq!((v["meta"]["encrypted"].as_str(), v["pc"].as_str()), (Some("none"), Some("")));
     say(json!({"cmd": "file_apply", "how": "replace"}));
     told(true);
     assert_eq!(hosts(), ["two.example", "two.example"]);
@@ -4167,6 +4253,41 @@ fn a_backup_has_what_is_kept() {
     for file in all.chain([path.clone(), path.with_file_name("snippets.json"), path.with_file_name("prefabs.json")]) {
         assert!(!std::fs::read_to_string(&file).unwrap().contains("made up pw"), "{file:?}");
     }
+    h.quit(Duration::from_secs(10));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// the backups made without a password dialog say who made them, and the window tells it
+#[test]
+fn automatic_backups_say_what_they_are() {
+    let _serial = serial();
+    let home = std::env::temp_dir().join(format!("pd-backup-meta-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let path = home.join("config.json");
+    let dir = home.join("kept");
+    let settings = json!({"version": 3, "global": {"language": "en", "settings_backup_dir": dir.display().to_string()},
+        "graph": {"outbounds": [{"id": "o", "name": "Out",
+            "outbound": {"type": "trojan", "host": "exit.example", "port": 443, "password": "made up"}}]}});
+    std::fs::write(&path, settings.to_string()).unwrap();
+    routedock_core::singbox::guard::set_run_dir(home.join("run"));
+    let h = controller::spawn(path.clone()).unwrap();
+    let (mut w, rx) = connect(&h, &h.token);
+    assert!(expect(&rx, 5, |v| v["ev"] == "hello").is_some());
+    ipc::send(&mut w, &json!({"cmd": "backup_now", "what": "settings"})).unwrap();
+    let file = (0..100).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "json"))
+    });
+    let file = file.expect("a backup");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let meta = routedock_core::config::meta_of(&text).unwrap();
+    assert!(!text.contains("made up"));
+    assert_eq!((meta.app.as_str(), meta.encrypted.as_str(), meta.auto), ("RouteDock", "secrets", false));
+    assert_eq!(meta.holds.map(|n| (n.cards, n.exits)), Some((0, 1)));
+    ipc::send(&mut w, &json!({"cmd": "file_look", "path": file.display().to_string()})).unwrap();
+    let v = expect(&rx, 20, |v| v["ev"] == "file" && v["stage"] == "ready").expect("the file");
+    assert_eq!((&v["meta"]["encrypted"], &v["exits"]), (&json!("secrets"), &json!(1)));
     h.quit(Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&home);
 }

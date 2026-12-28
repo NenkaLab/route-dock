@@ -45,7 +45,7 @@ impl LockSettings {
             Open::Rename(_) => (tr("Rename"), tr("Rename")),
             Open::Remove(..) => (tr("Remove"), tr("Remove")),
             Open::Renew(_) => (tr("Recovery phrase"), tr("Make a new phrase")),
-            Open::Otp { .. } => (tr("Two-step code"), tr("Turn on")),
+            Open::Otp { admin, .. } => (self.code_name(*admin), tr("Turn on")),
             Open::Admin => (tr("Admin lock"), tr("Turn on")),
             Open::Minutes(_, label) => (label.clone(), tr("Apply")),
             Open::Pause { .. } => (tr("Pause the lock"), tr("Pause")),
@@ -261,7 +261,7 @@ impl LockSettings {
                         *n = i;
                     }
                 })),
-            Open::Otp { uri, secret, when } => {
+            Open::Otp { uri, secret, when, admin } => {
                 // (in groups of four, easier to type)
                 let groups: Vec<String> =
                     secret.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
@@ -281,11 +281,14 @@ impl LockSettings {
                 .child(note(tr("Or type this key into the app by hand"), &c))
                 .child(div().type_style(typescale::BODY_LARGE).text_color(c.on_surface).child(groups.join(" ")))
                 .children(fields)
-                .child(note(tr("Ask for it"), &c))
-                .child(times)
+                // (the users confirm no changes)
+                .when(*admin || !self.lock.admin_separate(), |d| d.child(note(tr("Ask for it"), &c)).child(times))
             }
             Open::Admin => out
                 .child(note(tr("A new password only the admin knows. The ways there are now only open RouteDock"), &c))
+                .when(!self.lock.code(true).is_empty(), |d| {
+                    d.child(note(tr("The two-step code there is becomes the admin's. The users open without one until you set up theirs"), &c))
+                })
                 .children(fields),
             Open::Pause { timed, on } => {
                 let modes = ButtonGroup::new("pause-mode", tr("Pause the lock"), usize::from(!*timed))

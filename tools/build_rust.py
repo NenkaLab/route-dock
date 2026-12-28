@@ -5,7 +5,7 @@
 
 Steps: cargo build --release (the version is built in through ROUTEDOCK_VERSION), then the program with the
 tray + core (routedock), the window (routedock-ui), the command line (routedock-ctl), the updater
-(routedock-update, Windows), web (the window for a browser, native/ui/web/build.py; needs fonttools, brotli),
+(routedock-update, Windows), routedock-props.dll (Windows: the files' details in Explorer), web (the window for a browser, native/ui/web/build.py; needs fonttools, brotli),
 bin/<os>-<arch> (sing-box, Hysteria; from bin/ - fetch them
 with tools/fetch_singbox.py first) and licenses/, then into dist/release-rust, each with a .sha256:
 
@@ -75,8 +75,21 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <!-- a menu bar (tray) app: no Dock icon for the tray process -->
     <key>LSUIElement</key><true/>
+    <!-- what Finder calls RouteDock's files -->
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+{types}    </array>
 </dict>
 </plist>
+"""
+FILE_TYPES = [("rdconf", "settings"), ("rdprofile", "profile"), ("rdsnippet", "snippet"), ("rdprefab", "prefab")]
+PLIST_TYPE = """        <dict>
+            <key>UTTypeIdentifier</key><string>com.routedock.{kind}</string>
+            <key>UTTypeDescription</key><string>RouteDock {kind}</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>{ext}</string></array></dict>
+        </dict>
 """
 
 # the Direct line on macOS runs a small Linux VM with Virtualization.framework, which needs this entitlement on the
@@ -127,6 +140,9 @@ def cargo(version):
     env = dict(os.environ, ROUTEDOCK_VERSION=version)
     bins = [a for b in ("routedock", "routedock-ctl", "routedock-update") for a in ("--bin", b)]
     run(["cargo", "build", "--release", "-p", "routedock"] + bins, cwd=NATIVE, env=env)
+    if SYSTEM == "windows":
+        # (what Explorer shows of RouteDock's files; its profile: it runs inside Explorer)
+        run(["cargo", "build", "--profile", "release-dll", "-p", "routedock-props", "--lib"], cwd=NATIVE, env=env)
     # (the window is a workspace of its own, with its own release profile)
     run(["cargo", "build", "--release", "--bin", "routedock-ui"], cwd=os.path.join(NATIVE, "ui"), env=env)
 
@@ -174,6 +190,8 @@ def fill(app_dir, licenses_dir, web_dir):
     if SYSTEM == "windows":
         # (the in-place update: puts the changed files in place and restarts the app with the cards running)
         shutil.copy2(os.path.join(target, "routedock-update.exe"), os.path.join(app_dir, "routedock-update.exe"))
+        shutil.copy2(os.path.join(NATIVE, "target", "release-dll", "routedock_props.dll"),
+                     os.path.join(app_dir, "routedock-props.dll"))
     for exe in ("sing-box", "hysteria"):
         shutil.copy2(os.path.join(engines, exe + EXE), os.path.join(app_dir, "bin", engines_dir(), exe + EXE))
     for name in LICENSES:
@@ -195,7 +213,9 @@ def folder(version):
         resources = os.path.join(contents, "Resources")
         fill(os.path.join(contents, "MacOS"), os.path.join(resources, "licenses"), os.path.join(resources, "web"))
         with open(os.path.join(contents, "Info.plist"), "w", encoding="utf-8") as f:
-            f.write(INFO_PLIST.format(version=version.split("-")[0]))     # (macOS: numbers only)
+            f.write(INFO_PLIST.format(
+                version=version.split("-")[0],
+                types="".join(PLIST_TYPE.format(ext=e, kind=k) for e, k in FILE_TYPES)))     # (macOS: numbers only)
         iconset = os.path.join(ROOT, "build", "rust", "RouteDock.iconset")
         shutil.rmtree(iconset, ignore_errors=True)
         icon_pngs(iconset, [16, 32, 64, 128, 256, 512, 1024])

@@ -1,0 +1,20 @@
+name: The window for a browser
+description: Builds native/ui/target/web, the same for every system
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+
+    # (wasm-bindgen: built once for each version)
+    - uses: actions/cache@v6
+      with:
+        path: native/ui/target/tools
+        key: web-tools-${{ runner.os }}-${{ hashFiles('native/ui/Cargo.lock') }}
+
+    - name: The window for a browser
+      shell: bash
+      run: |
+        pip install fonttools==4.69.1 brotli==1.2.0
+        python native/ui/web/build.py

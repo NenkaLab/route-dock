@@ -22,8 +22,8 @@ enum Stage {
     /// saving one: a password, twice (`sealed`: it needs one); the folder the file dialog starts in and the file's
     /// name; what the core is to save, and whether there are passwords in it
     New { kind: Content, what: Value, dir: PathBuf, name: String, sealed: bool, secrets: bool, holds: Holds },
-    /// opening one: its password (`asked`: sent, not answered yet)
-    Locked { path: String, made: String, asked: bool },
+    /// opening one: its password (`asked`: sent, not answered yet; `holds`: a file of an older version does not say)
+    Locked { path: String, made: String, holds: Option<Holds>, asked: bool },
     /// what is in it (`there`: there is this prefab already)
     Ready { kind: Content, path: String, made: String, holds: Holds, cautions: Vec<String>, there: bool },
 }
@@ -34,7 +34,8 @@ struct Holds {
     title: String,
     blocks: String,
     servers: String,
-    /// a whole backup's: how many profiles, snippets and prefabs ("": it says nothing of them)
+    /// a whole backup's: how many profiles, snippets and prefabs ("": it says nothing of them), and before it is
+    /// opened routines (then what to know before it is used tells them)
     kept: String,
 }
 
@@ -44,9 +45,16 @@ impl Holds {
         let blocks = [(tr("Cards"), "cards"), (tr("Exits"), "exits"), (tr("Other blocks"), "others")]
             .map(|(label, k)| format!("{label} {}", n(k)))
             .join("  ·  ");
-        let kept = [(tr("Profiles"), "profiles"), (tr("Snippets"), "snippets"), (tr("Prefabs"), "prefabs")]
+        let locked = v["stage"] == "locked";
+        let kept = [
+            (tr("Routines"), "routines"),
+            (tr("Profiles"), "profiles"),
+            (tr("Snippets"), "snippets"),
+            (tr("Prefabs"), "prefabs"),
+        ];
+        let kept = kept
             .into_iter()
-            .filter(|(_, k)| v[*k].is_u64())
+            .filter(|(_, k)| if *k == "routines" { locked && v[*k].as_u64() > Some(0) } else { v[*k].is_u64() })
             .map(|(label, k)| format!("{label} {}", n(k)))
             .collect::<Vec<_>>()
             .join("  ·  ");
@@ -95,22 +103,46 @@ pub struct FileView {
     stage: Option<Stage>,
     /// the password, and again
     fields: Option<([Entity<TextField>; 2], [Subscription; 2])>,
+    /// saving one: what the user writes about it
+    note: Option<Entity<TextField>>,
     /// shown, or on its way out
     shown: bool,
     /// where the keyboard was before it
     back: Option<FocusHandle>,
 }
 
-/// "RouteDock 4.6.0, 2026-12-26 14:03"
-fn made_by(meta: &Value) -> String {
+/// "RouteDock 4.6.0, 2026-12-26 14:03", and under it the system, the PC, how it was made and the user's note
+fn made_by(v: &Value) -> String {
+    let meta = &v["meta"];
+    let s = |v: &Value| v.as_str().unwrap_or("").trim().to_string();
     let when = meta["created"].as_i64().map(routedock_core::log::local_minute).unwrap_or_default();
     let who = format!("{} {}", meta["app"].as_str().unwrap_or(""), meta["app_version"].as_str().unwrap_or(""));
-    [who.trim(), when.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+    let joined = |all: &[&str], with: &str| {
+        all.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(with)
+    };
+    let os = match meta["os"].as_str() {
+        Some("windows") => "Windows",
+        Some("macos") => "macOS",
+        Some("linux") => "Linux",
+        _ => "",
+    };
+    let auto = if meta["auto"] == json!(true) { tr("Automatic backup") } else { String::new() };
+    let encrypted = match meta["encrypted"].as_str() {
+        Some("all") => tr("Encrypted"),
+        Some("secrets") => tr("Only passwords encrypted"),
+        Some("none") => tr("Not encrypted"),
+        _ => String::new(),
+    };
+    let left_out = meta["secrets_left_out"] == json!(true);
+    let left_out = if left_out { tr("Without its passwords and keys") } else { String::new() };
+    let more = joined(&[os, &s(&v["pc"]), &auto, &encrypted, &left_out], "  ·  ");
+    let note = Some(s(&v["note"])).filter(|n| !n.is_empty()).map(|n| tr("Note: {text}").replace("{text}", &n));
+    joined(&[&joined(&[&who, &when], ", "), &more, &note.unwrap_or_default()], "\n")
 }
 
 impl FileView {
     pub fn new(core: Option<Sender>) -> Self {
-        Self { core, stage: None, fields: None, shown: false, back: None }
+        Self { core, stage: None, fields: None, note: None, shown: false, back: None }
     }
 
     fn send(&self, v: Value) {
@@ -138,7 +170,8 @@ impl FileView {
                 self.start(new, cx);
             }
             "locked" => {
-                self.start(Stage::Locked { path: s("path"), made: made_by(&v["meta"]), asked: false }, cx);
+                let holds = v["meta"]["holds"].is_object().then(|| Holds::read(v));
+                self.start(Stage::Locked { path: s("path"), made: made_by(v), holds, asked: false }, cx);
             }
             "refused" => {
                 if let (Some(Stage::Locked { path, asked, .. }), Some((f, _))) = (&mut self.stage, &self.fields)
@@ -158,7 +191,7 @@ impl FileView {
                 self.stage = Some(Stage::Ready {
                     kind,
                     path: s("path"),
-                    made: made_by(&v["meta"]),
+                    made: made_by(v),
                     holds: Holds::read(v),
                     cautions: list("cautions").collect(),
                     there: v["there"] == json!(true),
@@ -190,6 +223,8 @@ impl FileView {
             })
         });
         self.fields = Some((fields, changes));
+        let new = matches!(stage, Stage::New { .. });
+        self.note = new.then(|| cx.new(|cx| TextField::new(tr("Note (optional)"), cx)));
         self.stage = Some(stage);
         self.shown = true;
     }
@@ -232,6 +267,7 @@ impl FileView {
             return;
         }
         let [password, _] = self.typed(cx);
+        let note = self.note.as_ref().map(|n| n.read(cx).text().to_string()).unwrap_or_default();
         match self.stage.clone() {
             Some(Stage::New { kind, what, dir, name, holds, .. }) => {
                 let path = cx.prompt_for_new_path(&dir, Some(&name));
@@ -239,7 +275,7 @@ impl FileView {
                     let Some(path) = path.await.ok().and_then(Result::ok).flatten() else { return };
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.send(json!({"cmd": "file_save", "kind": kind.key(), "what": what, "title": holds.title,
-                            "path": path.to_string_lossy(), "password": password}));
+                            "path": path.to_string_lossy(), "password": password, "note": note}));
                         this.close(window, cx);
                     });
                 })
@@ -295,7 +331,7 @@ impl FileView {
 
     /// Gone at once, with what was typed (the lock screen comes).
     pub fn put_away(&mut self) {
-        (self.stage, self.fields, self.shown, self.back) = (None, None, false, None);
+        (self.stage, self.fields, self.note, self.shown, self.back) = (None, None, None, false, None);
     }
 
     pub fn dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -330,12 +366,17 @@ impl FileView {
                     .when(*secrets, |d| {
                         d.child(tr("The passwords and keys of its blocks go into the file only with a password."))
                     })
-                    .children(fields.into_iter().flatten()),
+                    .children(fields.into_iter().flatten())
+                    .children(self.note.clone()),
             ),
-            Stage::Locked { path, made, .. } => (
+            Stage::Locked { path, made, holds, .. } => (
                 tr("Open a file"),
                 1,
-                content.child(file(path)).child(made.clone()).children(fields.map(|[one, _]| one)),
+                content
+                    .child(file(path))
+                    .child(made.clone())
+                    .children(holds.as_ref().map(|h| list(c.surface_container_highest, [h.row()])))
+                    .children(fields.map(|[one, _]| one)),
             ),
             Stage::Ready { kind, path, made, holds, cautions, there } => {
                 let trust = "Use only files from people you trust: your traffic goes where the file says.";
@@ -428,7 +469,7 @@ impl FileView {
 
     fn in_field(&self, window: &Window, cx: &gpui::App) -> bool {
         let focused = |e: &Entity<TextField>| e.read(cx).focus_handle(cx).is_focused(window);
-        self.fields.as_ref().is_some_and(|(f, _)| f.iter().any(focused))
+        self.fields.iter().flat_map(|(f, _)| f).chain(&self.note).any(focused)
     }
 
     /// which step is shown (0 saving, 1 its password, 2 what is in it)
@@ -439,5 +480,26 @@ impl FileView {
             Stage::Locked { .. } => 1,
             Stage::Ready { .. } => 2,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_told_of_a_file() {
+        let mut v = json!({"stage": "locked", "cards": 2, "exits": 1, "others": 0, "routines": 3, "profiles": 1,
+            "meta": {"app": "RouteDock", "app_version": "4.11.0", "os": "windows", "encrypted": "secrets", "auto": true}});
+        let (auto, encrypted) = (tr("Automatic backup"), tr("Only passwords encrypted"));
+        assert_eq!(made_by(&v), format!("RouteDock 4.11.0\nWindows  ·  {auto}  ·  {encrypted}"));
+        let (routines, profiles) = (format!("{} 3", tr("Routines")), format!("{} 1", tr("Profiles")));
+        assert_eq!(Holds::read(&v).kept, format!("{routines}  ·  {profiles}"));
+        (v["stage"], v["pc"], v["note"]) = (json!("ready"), json!("DESK"), json!("before the move"));
+        assert!(made_by(&v).contains("Windows  ·  DESK  ·") && made_by(&v).ends_with("before the move"));
+        assert_eq!(Holds::read(&v).kept, profiles);
+        // up to 4.10
+        let old = json!({"stage": "locked", "meta": {"app": "RouteDock", "app_version": "4.6.0"}});
+        assert_eq!(made_by(&old), "RouteDock 4.6.0");
     }
 }

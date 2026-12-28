@@ -1653,11 +1653,22 @@ impl Controller {
             let mut glob = self.glob.clone();
             glob.insert("settings_backup_last".into(), json!(0));
             // (never plain while the app lock is on: sealed with its data key, like the settings file)
-            let text = if g["settings_backup_plain"] == json!(true) && !self.lock.enabled {
+            let plain = g["settings_backup_plain"] == json!(true) && !self.lock.enabled;
+            let text = if plain {
                 Ok(config::backup_text(&glob, &graph))
             } else {
                 config::save_text(&glob, &graph).map_err(|e| format!("{e:?}"))
             };
+            let text = text.map(|text| {
+                use routedock_core::setfile::{Counts, Meta};
+                let encrypted = match plain {
+                    true => "none",
+                    false if routedock_core::lock::is_sealed(&text) => "all",
+                    false => "secrets",
+                };
+                let meta = Meta::now(Counts::of(&glob, &graph));
+                config::with_meta(&text, &Meta { auto: !force, encrypted: encrypted.into(), ..meta })
+            });
             Some((
                 text,
                 self.settings_backup_dir(),
@@ -1719,13 +1730,16 @@ impl Controller {
                         // (the same as the newest backup: nothing new to keep, unless asked)
                         let same = newest_file(&out, "RouteDock-settings-", ".json")
                             .and_then(|p| std::fs::read_to_string(p).ok())
-                            .is_some_and(|t| t == text);
+                            .is_some_and(|t| config::same_settings(&t, &text));
                         if same && !force {
                             settings_done = true;
                         } else {
                             let r = std::fs::create_dir_all(&out).map_err(|e| e.to_string()).and_then(|()| {
                                 routedock_core::singbox::process::write_private(&path, &text).map_err(|e| e.to_string())
                             });
+                            if let (Ok(()), Some(m)) = (&r, config::meta_of(&text)) {
+                                routedock_core::setfile::label(&path, &m, &m.encrypted);
+                            }
                             match r {
                                 Ok(()) => {
                                     settings_done = true;

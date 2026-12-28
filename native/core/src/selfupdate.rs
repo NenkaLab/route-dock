@@ -166,8 +166,10 @@ pub fn swap(
             if target.exists() {
                 let old = old_of(&target);
                 // (one left by an update whose program still ran then)
-                if old.exists() {
-                    std::fs::remove_file(&old)?;
+                if old.exists() && std::fs::remove_file(&old).is_err() {
+                    // (still in use, as Explorer may have routedock-props.dll for days: out of the way instead)
+                    let aside = format!("{}-{}", target.display(), crate::util::random_hex(4));
+                    std::fs::rename(&old, old_of(Path::new(&aside)))?;
                 }
                 std::fs::rename(&target, &old)?;
                 delete_at_reboot(&old);
@@ -264,6 +266,28 @@ mod tests {
         clean_old(&app);
         assert!(!old_of(&app.join(exe)).exists());
         assert_eq!(engine_files(&[PathBuf::from("bin/windows-amd64/sing-box.exe")]).len(), 1);
+    }
+
+    /// Explorer keeps the DLL of the version before loaded: the next update is not stopped by it
+    #[cfg(windows)]
+    #[test]
+    fn an_old_file_still_in_use_is_moved_aside() {
+        use windows_sys::Win32::{Foundation::FreeLibrary, System::LibraryLoader::LoadLibraryW};
+        let (stage, app) = (dir("loaded-stage"), dir("loaded-app"));
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\version.dll");
+        std::fs::copy(system, app.join("a.dll.old")).unwrap();
+        let path: Vec<u16> = app.join("a.dll.old").to_str().unwrap().encode_utf16().chain(Some(0)).collect();
+        let loaded = unsafe { LoadLibraryW(path.as_ptr()) };
+        assert!(!loaded.is_null() && std::fs::remove_file(app.join("a.dll.old")).is_err());
+        put(&app, "a.dll", "v2");
+        put(&stage, "a.dll", "v3");
+        swap(&stage, &app, &[PathBuf::from("a.dll")], &mut |_| true).unwrap();
+        assert_eq!(std::fs::read_to_string(app.join("a.dll")).unwrap(), "v3");
+        assert_eq!(std::fs::read_to_string(app.join("a.dll.old")).unwrap(), "v2");
+        unsafe { FreeLibrary(loaded) };
+        clean_old(&app);
+        assert_eq!(files_in(&app), [PathBuf::from("a.dll")]);
+        let _ = (std::fs::remove_dir_all(&stage), std::fs::remove_dir_all(&app));
     }
 
     #[test]

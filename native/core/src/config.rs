@@ -887,6 +887,27 @@ mod tests {
     }
 
     #[test]
+    fn a_backup_says_who_made_it() {
+        use crate::setfile::{Counts, Meta};
+        let glob = validate_global(&json!({"language": "ko"}));
+        let graph = obj(json!({"outbounds": [{"id": "o1", "outbound": {"type": "http", "host": "a.example"}}]}));
+        let bare = backup_text(&glob, &graph);
+        let meta = Meta { auto: true, encrypted: "none".into(), ..Meta::now(Counts::of(&glob, &graph)) };
+        let text = with_meta(&bare, &meta);
+        assert_eq!((meta_of(&text), meta_of(&bare)), (Some(meta.clone()), None));
+        assert!(text.find("\"meta\"") < text.find("\"version\"") && same_settings(&text, &bare));
+        assert!(!same_settings(&text, &backup_text(&glob, &Map::new())));
+        let (a, b) = (parse(&text).unwrap(), parse(&bare).unwrap());
+        assert_eq!((a.global, a.graph), (b.global, b.graph));
+        // encrypted by the app lock: it is still that, and the rest opens
+        let keys = crate::lock::Keys { data: zeroize::Zeroizing::new([7; 32]), admin: None, slot: String::new() };
+        let text = with_meta(&crate::lock::seal_text(&keys, LOCK_WHAT, &bare), &meta);
+        assert!(crate::lock::is_sealed(&text) && !text.contains("a.example"));
+        assert_eq!(meta_of(&text), Some(meta));
+        assert_eq!(crate::lock::open_text(&keys, LOCK_WHAT, &text).unwrap().as_str(), bare);
+    }
+
+    #[test]
     fn a_backup_reads_back_with_its_passwords() {
         let glob = validate_global(&json!({"language": "ko"}));
         let mut graph = Map::new();
@@ -1085,6 +1106,32 @@ pub fn save_text(glob: &Map<String, Value>, graph: &Map<String, Value>) -> Resul
 /// file with plain passwords.
 pub fn backup_text(glob: &Map<String, Value>, graph: &Map<String, Value>) -> String {
     format!("{:#}", json!({"version": 3, "global": glob, "graph": graph}))
+}
+
+/// A backup's text with who made it, when and what is in it, readable also where the rest is encrypted. [`parse`]
+/// passes over it.
+pub fn with_meta(text: &str, meta: &crate::setfile::Meta) -> String {
+    let mut all = Map::new();
+    all.insert("meta".into(), json!(meta));
+    all.extend(without_meta(text));
+    format!("{:#}", Value::Object(all))
+}
+
+fn without_meta(text: &str) -> Map<String, Value> {
+    let mut all = serde_json::from_str::<Map<String, Value>>(text).unwrap_or_default();
+    all.shift_remove("meta");
+    all
+}
+
+/// None: one of an older version
+pub fn meta_of(text: &str) -> Option<crate::setfile::Meta> {
+    let mut all = serde_json::from_str::<Map<String, Value>>(text).ok()?;
+    serde_json::from_value(all.remove("meta")?).ok()
+}
+
+/// Two backups with the same settings, whenever they were made.
+pub fn same_settings(a: &str, b: &str) -> bool {
+    without_meta(a) == without_meta(b)
 }
 
 /// Write the settings file through `<file>.tmp` (replaced in one step, so a crash never leaves half a file).
