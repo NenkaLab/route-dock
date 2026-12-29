@@ -5,16 +5,15 @@
 //! {"cmd": "hello", "token": ...}; the core answers {"ev": "hello", ...} with everything to draw, then sends
 //! events ("card", "stats", "log") as they happen. Commands: start / stop (id), stop_all.
 
+use routedock_core::wipe::{self, Lines, Message};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::net::TcpStream;
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
 
 pub fn send(stream: &mut TcpStream, v: &Value) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(v)?;
-    line.push(b'\n');
-    stream.write_all(&line)
+    stream.write_all(&wipe::line(v)?)
 }
 
 /// a whole canvas or the first message with its logs fits many times over; a longer line ends the connection rather
@@ -25,11 +24,11 @@ pub const HELLO_MAX_LINE: u64 = 64 * 1024;
 
 /// Until the stream closes or a line is longer than its limit; lines that are not JSON are skipped.
 pub fn messages(stream: TcpStream) -> Messages {
-    Messages { reader: BufReader::new(stream), max: MAX_LINE }
+    Messages { lines: Lines::new(stream), max: MAX_LINE }
 }
 
 pub struct Messages {
-    reader: BufReader<TcpStream>,
+    lines: Lines<TcpStream>,
     /// the longest line accepted now
     pub max: u64,
 }
@@ -37,22 +36,17 @@ pub struct Messages {
 impl Messages {
     /// the stream being read (to change its read timeout: on Windows a clone's setting may not reach this handle)
     pub fn stream(&self) -> &TcpStream {
-        self.reader.get_ref()
+        self.lines.get_ref()
     }
 }
 
 impl Iterator for Messages {
-    type Item = Value;
+    type Item = Message;
 
-    fn next(&mut self) -> Option<Value> {
+    fn next(&mut self) -> Option<Message> {
         loop {
-            let mut line = Vec::new();
-            let n = (&mut self.reader).take(self.max + 1).read_until(b'\n', &mut line).ok()?;
-            if n == 0 || (n as u64 > self.max && line.last() != Some(&b'\n')) {
-                return None;
-            }
-            if let Ok(v) = serde_json::from_slice(&line) {
-                return Some(v);
+            if let Ok(v) = serde_json::from_slice::<Value>(&self.lines.next(self.max)?) {
+                return Some(v.into());
             }
         }
     }

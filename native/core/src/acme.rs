@@ -4,6 +4,7 @@
 
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
+use crate::wipe::{Message, Wiped};
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt, NewAccount, NewOrder,
     OrderStatus, RetryPolicy,
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 pub enum Challenge {
     Http,
     /// a Cloudflare API token that may edit the zone's DNS
-    Cloudflare(String),
+    Cloudflare(Wiped),
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +93,7 @@ async fn account(order: &Order, dir: &Path) -> Result<Account, String> {
         .await
         .map_err(err)?;
     std::fs::create_dir_all(dir).map_err(err)?;
-    crate::tls::write_key(&path, &serde_json::to_string(&creds).map_err(err)?).map_err(err)?;
+    crate::tls::write_key(&path, &Wiped::of(format_args!("{}", *Message::from(json!(creds))))).map_err(err)?;
     Ok(a)
 }
 
@@ -169,7 +170,7 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
             rcgen::CertificateParams::new(order.domains.clone()).map_err(err)?.serialize_request(&key).map_err(err)?;
         o.finalize_csr(csr.der()).await.map_err(err)?;
         let chain = o.poll_certificate(&RetryPolicy::default()).await.map_err(err)?;
-        Ok(Pem { cert: chain, key: key.serialize_pem() })
+        Ok(Pem { cert: chain, key: key.serialize_pem().into() })
     }
     .await;
     if let Some(h) = http80 {

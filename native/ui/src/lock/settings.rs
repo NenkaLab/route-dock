@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::{i18n::tr, tang};
+use routedock_core::{i18n::tr, tang, wipe::Wiped};
 use serde_json::{Value, json};
 
 use super::{
@@ -68,8 +68,8 @@ enum Open {
     Remove(String, String),
     Renew(usize),
     Otp {
-        uri: String,
-        secret: String,
+        uri: Wiped,
+        secret: Wiped,
         when: usize,
         admin: bool,
     },
@@ -225,7 +225,7 @@ impl LockSettings {
                 }
             }
             "lock_otp_new" => {
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let text = |k: &str| Wiped::from(v[k].as_str().unwrap_or(""));
                 let admin = v["admin"] == json!(true);
                 self.show(Open::Otp { uri: text("uri"), secret: text("secret"), when: 0, admin }, cx);
             }
@@ -356,8 +356,8 @@ impl LockSettings {
         .detach();
     }
 
-    fn text(&self, i: usize, cx: &Context<Self>) -> String {
-        self.fields[i].read(cx).text().to_string()
+    fn text(&self, i: usize, cx: &Context<Self>) -> Wiped {
+        self.fields[i].read(cx).typed()
     }
 
     fn choose_kind(&mut self, kind: &'static str, cx: &mut Context<Self>) {

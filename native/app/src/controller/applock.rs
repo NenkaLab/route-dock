@@ -117,7 +117,7 @@ pub(super) struct LockState {
     /// the last time a window or the panel was used (idle time where the OS does not tell)
     last_use: Option<Instant>,
     /// each window's commands that wait for a confirmation; one confirmed just now passes once
-    pending: HashMap<u64, Vec<Value>>,
+    pending: HashMap<u64, Vec<Message>>,
     /// windows that locked over a change that was not made: they get everything as it is once unlocked
     owed: std::collections::HashSet<u64>,
     pass_once: bool,
@@ -529,7 +529,7 @@ impl Controller {
         if !change || lock::dev_skip_screens() || (self.lock.may_change && self.lock.grace()) {
             return true;
         }
-        self.lock.pending.entry(n).or_default().push(v.clone());
+        self.lock.pending.entry(n).or_default().push(v.clone().into());
         let admin = self.lock.admin_separate && !self.lock.may_change;
         self.send_to(n, &json!({"ev": "lock_confirm", "admin": admin, "lock": self.lock_json()}));
         false
@@ -836,7 +836,7 @@ impl Controller {
                 }
                 let waiting = self.lock.pending.entry(n).or_default();
                 if !waiting.iter().any(|w| w["cmd"] == cmd) {
-                    waiting.push(v.clone());
+                    waiting.push(v.clone().into());
                 }
                 let msg = json!({"ev": "lock_confirm", "admin": true, "page": true, "lock": self.lock_json()});
                 self.send_to(n, &msg);
@@ -895,7 +895,10 @@ impl Controller {
                 let uri = routedock_core::totp::uri(&secret, &account);
                 let text = routedock_core::totp::base32(&secret);
                 self.lock.otp_draft = Some((admin, secret));
-                self.send_to(n, &json!({"ev": "lock_otp_new", "uri": uri, "secret": text, "admin": admin}));
+                self.send_to(
+                    n,
+                    &Message::from(json!({"ev": "lock_otp_new", "uri": uri, "secret": text, "admin": admin})),
+                );
             }
             // a way given on the lock screen or to confirm a change
             "lock_unlock" => {
@@ -987,7 +990,7 @@ impl Controller {
                 self.lock.ui_saved = vault.ui.clone();
                 self.lock_opened(keys, &vault, true);
                 self.app_log(Level::Setting, &tr("App lock turned on"));
-                self.send_to(n, &json!({"ev": "lock_phrase", "phrase": phrase.as_str(), "first": true}));
+                self.send_to(n, &Message::from(json!({"ev": "lock_phrase", "phrase": phrase.as_str(), "first": true})));
                 self.lock_broadcast();
             }
             // turn it off: an admin's way given again right now
@@ -1089,7 +1092,7 @@ impl Controller {
         if self.lock.data_open && (free || self.lock.may_change && self.lock.grace()) {
             return self.do_command(n, v);
         }
-        self.lock.pending.insert(n, vec![v.clone()]);
+        self.lock.pending.insert(n, vec![v.clone().into()]);
         let msg = json!({"ev": "lock_confirm", "admin": self.lock.admin_separate, "lock": self.lock_json()});
         self.send_to(n, &msg);
     }
@@ -1172,7 +1175,7 @@ impl Controller {
         }
         let confirmed = std::mem::take(&mut self.lock.pass_once) && self.lock.may_change;
         if !confirmed && !(self.lock.may_change && self.lock.grace()) {
-            self.lock.pending.entry(n).or_default().push(v.clone());
+            self.lock.pending.entry(n).or_default().push(v.clone().into());
             let admin = self.lock.admin_separate && !self.lock.may_change;
             self.send_to(n, &json!({"ev": "lock_confirm", "admin": admin, "lock": self.lock_json()}));
             return;
@@ -1192,7 +1195,7 @@ impl Controller {
             (None, Some(k)) => k,
             (None, None) => return,
         };
-        let r: Result<Option<String>, String> = match cmd {
+        let r: Result<Option<zeroize::Zeroizing<String>>, String> = match cmd {
             "lock_add" => {
                 let kind = v["kind"].as_str().unwrap_or("");
                 let text = v["text"].as_str().unwrap_or("");
@@ -1229,9 +1232,7 @@ impl Controller {
                 vault.reorder(&keys, &ids);
                 Ok(None)
             }
-            "lock_renew" => {
-                vault.renew_recovery(&keys, v["words"].as_u64().unwrap_or(12) as u32).map(|p| Some(p.to_string()))
-            }
+            "lock_renew" => vault.renew_recovery(&keys, v["words"].as_u64().unwrap_or(12) as u32).map(Some),
             "lock_policy" => match serde_json::from_value::<Policy>(v["policy"].clone()) {
                 Ok(p) if p.autostart == "os" && !vault.has(Kind::Os) => Err("os_slot_needed".into()),
                 Ok(p) => vault.set_policy(&keys, p).map(|_| None),
@@ -1309,7 +1310,7 @@ impl Controller {
                 };
                 self.app_log(Level::Setting, &what);
                 if let Some(p) = phrase {
-                    self.send_to(n, &json!({"ev": "lock_phrase", "phrase": p, "first": false}));
+                    self.send_to(n, &Message::from(json!({"ev": "lock_phrase", "phrase": p.as_str(), "first": false})));
                 }
                 self.lock_broadcast();
             }

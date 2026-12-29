@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::{i18n::tr, pake};
+use routedock_core::{i18n::tr, pake, wipe::Wiped};
 use serde_json::{Value, json};
 
 use crate::{
@@ -25,8 +25,8 @@ enum Page {
     Password,
     /// the secret for the authenticator app, until a code of it comes back
     Code {
-        uri: String,
-        secret: String,
+        uri: Wiped,
+        secret: Wiped,
     },
     Key,
 }
@@ -137,7 +137,7 @@ impl MyAccount {
             "web_me_done" if self.asks() => self.show(Page::Main, cx),
             "web_code_new" if self.asks() => {
                 let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
-                self.show(Page::Code { uri: text("uri"), secret: text("secret") }, cx);
+                self.show(Page::Code { uri: text("uri").into(), secret: text("secret").into() }, cx);
             }
             "web_me_error" | "lock_error" => {
                 self.refuse(v["code"].as_str().unwrap_or(""), v["wait"].as_i64().unwrap_or(0), cx);
@@ -187,7 +187,7 @@ impl MyAccount {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.page.clone().filter(|_| !self.closing) else { return };
-        let text = |i: usize| self.fields[i].read(cx).text().to_string();
+        let text = |i: usize| self.fields[i].read(cx).typed();
         match page {
             Page::Main => self.close(cx),
             Page::Password => {

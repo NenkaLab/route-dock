@@ -8,6 +8,9 @@ pub mod random {
     }
 }
 
+#[path = "../../core/src/wipe.rs"]
+pub mod wipe;
+
 #[path = "../../core/src/i18n.rs"]
 pub mod i18n;
 

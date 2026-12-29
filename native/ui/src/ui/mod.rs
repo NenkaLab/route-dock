@@ -100,19 +100,19 @@ pub fn pasted_in<T: 'static>(
     field: &mut T,
     window: &mut gpui::Window,
     cx: &mut gpui::Context<T>,
-    then: impl FnOnce(&mut T, String, &mut gpui::Window, &mut gpui::Context<T>) + 'static,
+    then: impl FnOnce(&mut T, routedock_core::wipe::Wiped, &mut gpui::Window, &mut gpui::Context<T>) + 'static,
 ) {
     let some = |text: Option<gpui::ClipboardItem>| text.and_then(|i| i.text()).filter(|t| !t.is_empty());
     if !crate::WEB {
         if let Some(text) = some(cx.read_from_clipboard()) {
-            then(field, text, window, cx);
+            then(field, text.into(), window, cx);
         }
         return;
     }
     let read = cx.read_from_clipboard_async();
     cx.spawn_in(window, async move |this, cx| {
         let Some(text) = some(read.await.ok().flatten()) else { return };
-        let _ = this.update_in(cx, |field, window, cx| then(field, text, window, cx));
+        let _ = this.update_in(cx, |field, window, cx| then(field, text.into(), window, cx));
     })
     .detach();
 }

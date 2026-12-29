@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, KeyDownEvent,
     ParentElement, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::{i18n::tr, wizard::TYPED};
+use routedock_core::{i18n::tr, wipe::Message, wizard::TYPED};
 use serde_json::{Value, json};
 
 use crate::{
@@ -84,9 +84,19 @@ impl Fields {
     }
 
     fn typed(&self, cx: &gpui::App) -> Typed {
-        let [link, url, host, host_port, user, pass, name, port, lan_user, lan_pass] =
-            self.all().map(|f| f.read(cx).text().to_string());
-        Typed { link, url, host, host_port, user, pass, name, port, lan_user, lan_pass }
+        let text = |f: &Entity<TextField>| f.read(cx).text().to_string();
+        Typed {
+            link: text(&self.link),
+            url: text(&self.url),
+            host: text(&self.host),
+            host_port: text(&self.host_port),
+            user: text(&self.user),
+            pass: self.pass.read(cx).typed(),
+            name: text(&self.name),
+            port: text(&self.port),
+            lan_user: text(&self.lan_user),
+            lan_pass: self.lan_pass.read(cx).typed(),
+        }
     }
 }
 
@@ -191,7 +201,7 @@ impl WizardView {
         }
         let t = self.typed(cx);
         if let Some(ask) = self.wizard.next(&t) {
-            self.send(&ask);
+            self.send(&Message::from(ask));
         }
         // (a name to start from; one typed stays)
         if self.wizard.step == Step::Name && Wizard::unnamed(&t.name) {
@@ -403,7 +413,7 @@ impl WizardView {
         };
         let mut rows = vec![(tr("Server address"), a.host.clone()), (tr("Port"), a.port.to_string())];
         if !a.username.is_empty() {
-            rows.extend([(tr("Username"), a.username.clone()), (tr("Password"), a.password.clone())]);
+            rows.extend([(tr("Username"), a.username.clone()), (tr("Password"), a.password.to_string())]);
         }
         let rows = rows.into_iter().enumerate().map(|(i, (label, value))| {
             let copied = value.clone();

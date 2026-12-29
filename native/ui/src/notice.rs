@@ -9,13 +9,13 @@ use gpui::{
     Styled, Task, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, actions, div, point, prelude::*,
     px, size,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Message};
 use serde_json::Value;
 
 use crate::{
     asks::Asks,
     lock::{
-        form::{Cancelled, LockForm, Send},
+        form::{Cancelled, LockForm, Send, sends},
         state::{LockState, Place, error_text},
     },
     panel::link::{Link, Role as As},
@@ -54,7 +54,7 @@ pub struct NoticeView {
 impl NoticeView {
     fn new(link: Option<Link>, cx: &mut Context<Self>) -> Self {
         let sender = link.as_ref().map(Link::sender);
-        Self::with(link, std::rc::Rc::new(move |v| sender.iter().for_each(|s| s.send(&v))), cx)
+        Self::with(link, sends(sender), cx)
     }
 
     fn with(link: Option<Link>, send: Send, cx: &mut Context<Self>) -> Self {
@@ -67,7 +67,7 @@ impl NoticeView {
             loop {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
                 let drained = this.update(cx, |this, cx| {
-                    let events: Vec<Value> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
+                    let events: Vec<Message> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
                     events.iter().for_each(|v| this.apply(v, cx));
                 });
                 if drained.is_err() {

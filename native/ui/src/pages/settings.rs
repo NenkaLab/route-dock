@@ -23,7 +23,10 @@ use web_time::Instant;
 
 use super::{MAX_CONTENT, content_width};
 use crate::{
-    lock::{form::Send, settings::LockSettings},
+    lock::{
+        form::{Send, sends},
+        settings::LockSettings,
+    },
     theme::{self, BRAND_SEED, Theme, look::Look, space, system, typescale},
     ui::{
         Button, ButtonStyle, Dropdown, FilterChip, Icon, IconButton, KeyField, ListItem, StyledExt, TextField,
@@ -114,7 +117,7 @@ impl SettingsPage {
     }
 
     pub fn attach_core(&mut self, core: crate::panel::link::Sender, cx: &mut Context<Self>) {
-        let send: Send = std::rc::Rc::new(move |v| core.send(&v));
+        let send = sends(Some(core));
         self.lock.update(cx, |l, cx| l.attach(send.clone(), cx));
         self.accounts.update(cx, |a, _| a.attach(send.clone()));
         self.core = Some(send);

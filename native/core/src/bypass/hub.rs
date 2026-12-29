@@ -12,6 +12,7 @@ use crate::i18n::tr;
 use crate::log::Level;
 use crate::singbox::helper::Launch;
 use crate::sync::Locked;
+use crate::wipe::Wiped;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 pub struct Endpoint {
     pub port: u16,
     pub user: String,
-    pub pass: String,
+    pub pass: Wiped,
 }
 
 struct Conn {

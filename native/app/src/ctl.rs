@@ -3,6 +3,7 @@
 //! client and sends one {"cmd": "ctl", "args": [...]}, printing the answer.
 
 use crate::ipc;
+use routedock_core::wipe::{Message, Wiped};
 use serde_json::{Value, json};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -23,8 +24,9 @@ fn file(config_path: &Path) -> PathBuf {
 /// the port and token for `routedock-ctl` (failing quietly: the window works without it)
 pub fn publish(config_path: &Path, port: u16, token: &str) {
     let path = file(config_path);
-    let text = json!({"port": port, "token": token, "pid": std::process::id()}).to_string();
-    let _ = std::fs::write(&path, text);
+    let text =
+        Wiped::of(format_args!("{}", *Message::from(json!({"port": port, "token": token, "pid": std::process::id()}))));
+    let _ = std::fs::write(&path, text.as_bytes());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -32,13 +34,15 @@ pub fn publish(config_path: &Path, port: u16, token: &str) {
     }
 }
 
+fn kept(path: &Path) -> Option<Message> {
+    let text = Wiped::from(std::fs::read_to_string(path).ok()?);
+    serde_json::from_str::<Value>(&text).ok().map(Message::from)
+}
+
 /// gone when quitting (only if it is still this run's)
 pub fn unpublish(config_path: &Path, token: &str) {
     let path = file(config_path);
-    let ours = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v["token"] == json!(token));
+    let ours = kept(&path).is_some_and(|v| v["token"] == token);
     if ours {
         let _ = std::fs::remove_file(path);
     }
@@ -62,17 +66,14 @@ pub fn send(config_path: &Path, args: &[String]) -> (i32, String) {
         _ => args,
     };
     let not_running = || (3, "RouteDock is not running".to_string());
-    let Some(v) = std::fs::read_to_string(file(config_path)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return not_running();
-    };
+    let Some(v) = kept(&file(config_path)) else { return not_running() };
     let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return not_running() };
     let Ok(mut s) = TcpStream::connect_timeout(&([127, 0, 0, 1], port as u16).into(), Duration::from_secs(3)) else {
         return not_running();
     };
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     let Ok(reader) = routedock_core::net::clone_stream(&s) else { return not_running() };
-    if ipc::send(&mut s, &json!({"cmd": "hello", "token": token, "ctl": true})).is_err()
+    if ipc::send(&mut s, &Message::from(json!({"cmd": "hello", "token": token, "ctl": true}))).is_err()
         || ipc::send(&mut s, &json!({"cmd": "ctl", "args": args})).is_err()
     {
         return not_running();

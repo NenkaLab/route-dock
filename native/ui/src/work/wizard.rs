@@ -1,7 +1,7 @@
 //! A proxy made step by step: where it is used, where it goes, its name and port; then the core makes and runs it and
 //! says whether a site answered. Pure: `pages::wizard` draws it, the core's `routedock_core::wizard` does the making.
 
-use routedock_core::{i18n::tr, wizard};
+use routedock_core::{i18n::tr, wipe::Wiped, wizard};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,11 +55,11 @@ pub struct Typed {
     pub host: String,
     pub host_port: String,
     pub user: String,
-    pub pass: String,
+    pub pass: Wiped,
     pub name: String,
     pub port: String,
     pub lan_user: String,
-    pub lan_pass: String,
+    pub lan_pass: Wiped,
 }
 
 /// What a client is told: the core's {name, host, port, username, password, url}.
@@ -69,7 +69,7 @@ pub struct Address {
     pub host: String,
     pub port: i64,
     pub username: String,
-    pub password: String,
+    pub password: Wiped,
     pub url: String,
 }
 
@@ -133,7 +133,7 @@ impl Wizard {
                     host: s(&a["host"]),
                     port: a["port"].as_i64().unwrap_or(0),
                     username: s(&a["username"]),
-                    password: s(&a["password"]),
+                    password: s(&a["password"]).into(),
                     url: s(&a["url"]),
                 };
             }
@@ -301,7 +301,7 @@ mod tests {
         t.port = "99999".into();
         assert!(!w.ready(&t) && w.port_error(&t).is_some());
         t.port = "80".into();
-        (w.to, t.lan_pass) = (Use::Lan, String::new());
+        (w.to, t.lan_pass) = (Use::Lan, Wiped::default());
         assert!(!w.ready(&t));
         w.auth = false;
         assert!(w.ready(&t));

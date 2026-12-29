@@ -1,6 +1,7 @@
 //! The web app's certificate: where it comes from (`web_ui_tls`: off, self-signed, files the user picked, or
 //! Let's Encrypt), what it says (for the settings' "Read certificate"), and the TLS settings the server uses with it.
 
+use crate::wipe::Wiped;
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -121,7 +122,7 @@ fn same_names(a: &[String], b: &[String]) -> bool {
 }
 
 /// A self-signed certificate for `names` (IP addresses become IP names), valid from yesterday for `days`
-pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String), String> {
+pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, Wiped), String> {
     use rcgen::{CertificateParams, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
     let mut params = CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
@@ -133,7 +134,7 @@ pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String),
     params.not_after = now + time::Duration::days(days.max(1) as i64);
     params.is_ca = IsCa::ExplicitNoCa;
     let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
-    Ok((cert.pem(), key.serialize_pem()))
+    Ok((cert.pem(), key.serialize_pem().into()))
 }
 
 /// where a certificate of our own is kept (`self` or `acme`). (The names are from the web dashboard's time.)
@@ -145,7 +146,7 @@ pub fn own_paths(dir: &Path, kind: &str) -> (PathBuf, PathBuf) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pem {
     pub cert: String,
-    pub key: String,
+    pub key: Wiped,
 }
 
 fn read_pair(cert: &Path, key: &Path) -> Result<Pem, String> {
@@ -262,7 +263,7 @@ mod tests {
     #[test]
     fn only_a_public_authority_is_trusted() {
         let (cert, key) = make_self_signed(&["rd.example".to_string()], 30).unwrap();
-        assert!(!trusted(&Pem { cert, key }) && !trusted(&Pem { cert: String::new(), key: String::new() }));
+        assert!(!trusted(&Pem { cert, key }) && !trusted(&Pem { cert: String::new(), key: Wiped::default() }));
     }
 
     #[test]

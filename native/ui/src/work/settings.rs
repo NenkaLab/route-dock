@@ -7,8 +7,10 @@ pub mod bypass;
 pub mod find;
 pub mod remote;
 
-use routedock_core::i18n::tr;
-use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+
+use routedock_core::{i18n::tr, wipe::Message};
+use serde_json::{Value, json};
 
 use super::updates::Updates;
 use crate::{
@@ -211,7 +213,7 @@ pub struct Section {
 #[derive(Default)]
 pub struct Settings {
     core: Value,
-    edits: Map<String, Value>,
+    edits: HashMap<String, Message>,
     /// the PC's fonts, once they are known
     pub fonts: Fonts,
     pub updates: Updates,
@@ -271,7 +273,7 @@ impl Settings {
     }
 
     pub fn value(&self, key: &str) -> &Value {
-        self.edits.get(key).unwrap_or(&self.core["values"][key])
+        self.edits.get(key).map_or(&self.core["values"][key], |e| e)
     }
 
     pub fn on(&self, row: &Row) -> bool {
@@ -297,7 +299,7 @@ impl Settings {
         if as_it_was {
             self.edits.remove(key);
         } else {
-            self.edits.insert(key.into(), value);
+            self.edits.insert(key.into(), value.into());
         }
     }
 
@@ -336,7 +338,7 @@ impl Settings {
 
     /// The first change that cannot be applied (a number that is not one), and its tab.
     pub fn invalid(&self) -> Option<(Tab, &'static str)> {
-        let wrong = |r: &Row| self.edits.get(r.key).is_some_and(Value::is_null);
+        let wrong = |r: &Row| self.edits.get(r.key).is_some_and(|e| e.is_null());
         Tab::ALL.into_iter().find_map(|tab| {
             let row = self.sections(tab).into_iter().flat_map(|s| s.rows).find(wrong)?;
             Some((tab, row.key))
@@ -354,7 +356,7 @@ impl Settings {
     /// All values, with what is changed.
     pub fn values(&self) -> Value {
         let mut values = self.core["values"].as_object().cloned().unwrap_or_default();
-        values.extend(self.edits.clone());
+        values.extend(self.edits.iter().map(|(k, e)| (k.clone(), Value::clone(e))));
         values.into()
     }
 

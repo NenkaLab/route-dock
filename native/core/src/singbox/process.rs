@@ -12,6 +12,7 @@ use crate::log::{Level, fmt_size};
 use crate::net::host_port;
 use crate::sync::Locked;
 use crate::util::{free_port, random_hex};
+use crate::wipe::Wiped;
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -339,7 +340,7 @@ pub struct Engine {
     config_path: PathBuf,
     /// the settings sing-box was started with (it read them from stdin: there is no file to look at)
     config: zeroize::Zeroizing<String>,
-    api: (u16, String),
+    api: (u16, Wiped),
     threads: Vec<std::thread::JoinHandle<()>>,
     /// the threads reading sing-box's pipes (stopped when the engine is handed over)
     readers: Vec<std::thread::JoinHandle<()>>,
@@ -350,7 +351,7 @@ pub struct Engine {
     /// where it runs from: a changed card's config is built the same way, to see whether it is another one
     env: EngineEnv,
     /// the IP version probe's port and secret (a card with automatic Direct exits)
-    probe: Option<(u16, String)>,
+    probe: Option<(u16, Wiped)>,
 }
 
 /// A thread per output pipe of `child` (stdout, stderr) sending its lines, then None when the pipe closes
@@ -565,13 +566,13 @@ impl Engine {
         }
         let (port, secret) = match &adopted {
             Some(a) => (a.api_port, a.api_secret.clone()),
-            None => (free_port().map_err(|e| StartError::Other(e.to_string()))?, random_hex(16)),
+            None => (free_port().map_err(|e| StartError::Other(e.to_string()))?, random_hex(16).into()),
         };
         // Direct exits with the automatic IP version: a probe inbound, and their rule-sets (written before sing-box
         // reads them)
         let auto_exits = sbc::auto_ip_exits(proxy);
         let adopted_probe = adopted.as_ref().and_then(|a| a.probe.clone());
-        let probe_secret = adopted_probe.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| random_hex(12));
+        let probe_secret = adopted_probe.as_ref().map(|p| p.1.clone()).unwrap_or_else(|| random_hex(12).into());
         let run_dir = env.run_dir.display().to_string();
         let mut ip_guard = IpGuard(None);
         let ip_auto = if auto_exits.is_empty() {
@@ -586,7 +587,7 @@ impl Engine {
             ip_guard.0 = Some(start(&id, auto_exits, probe_port, &probe_secret, &env.run_dir));
             Some(sbc::IpAutoEnv { probe_port, secret: &probe_secret, dir: &run_dir })
         };
-        let probe = ip_auto.map(|a| (a.probe_port, a.secret.to_string()));
+        let probe = ip_auto.map(|a| (a.probe_port, Wiped::from(a.secret)));
         // (before sing-box reads them)
         if let Err(e) = write_switches(&env.bans_path, proxy) {
             release_tun();
@@ -1091,7 +1092,7 @@ fn build(
     cfg: &Value,
     env: &EngineEnv,
     api: (u16, &str),
-    probe: Option<&(u16, String)>,
+    probe: Option<&(u16, Wiped)>,
 ) -> Result<(Value, Vec<Option<Reason>>), sbc::BuildError> {
     let (bans, dir) = (env.bans_path.display().to_string(), env.run_dir.display().to_string());
     let ip_auto = probe.map(|(port, secret)| sbc::IpAutoEnv { probe_port: *port, secret, dir: &dir });

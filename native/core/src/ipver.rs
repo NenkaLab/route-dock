@@ -17,6 +17,7 @@
 use crate::bypass::hub::Endpoint;
 use crate::singbox::compile::AutoExit;
 use crate::sync::Locked;
+use crate::wipe::Wiped;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -180,7 +181,7 @@ struct Job {
 pub struct Card {
     exits: Vec<Exit>,
     probe_port: u16,
-    secret: String,
+    secret: Wiped,
     queue: Mutex<VecDeque<Job>>,
     queued: Mutex<HashSet<(usize, String)>>,
     /// (exit, name) -> when connections failing last asked for a measurement
@@ -235,7 +236,7 @@ impl Card {
         let card = Arc::new(Card {
             exits,
             probe_port,
-            secret: secret.to_string(),
+            secret: secret.into(),
             queue: Mutex::new(VecDeque::new()),
             queued: Mutex::new(HashSet::new()),
             retried: Mutex::new(HashMap::new()),
@@ -385,7 +386,7 @@ impl Card {
     }
 
     /// the probe inbound's port and secret
-    pub fn probe(&self) -> (u16, String) {
+    pub fn probe(&self) -> (u16, Wiped) {
         (self.probe_port, self.secret.clone())
     }
 

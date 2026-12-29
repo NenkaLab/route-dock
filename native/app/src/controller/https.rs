@@ -3,6 +3,7 @@
 
 use super::*;
 use routedock_core::dashcert::{self, CertInfo};
+use routedock_core::wipe::Wiped;
 
 /// how often the Let's Encrypt certificate's date is looked at; after a failed renewal, when to try again
 const ACME_LOOK: Duration = Duration::from_secs(3600);
@@ -123,7 +124,7 @@ impl Controller {
         }
         g.insert("web_ui_acme_challenge".into(), json!(challenge));
         // (a token typed in replaces the saved one, sealed to this user; an empty field keeps it)
-        let token = text("web_ui_acme_cf_token");
+        let token = Wiped::from(text("web_ui_acme_cf_token"));
         if !token.is_empty() {
             let sealed = routedock_core::secret::protect(&token).map_err(|e| format!("{e:?}"))?;
             g.insert("web_ui_acme_cf_token".into(), json!(sealed));
@@ -143,7 +144,7 @@ impl Controller {
             if token.is_empty() {
                 return Err(tr("Enter the Cloudflare API token"));
             }
-            Challenge::Cloudflare(token)
+            Challenge::Cloudflare(token.into())
         } else {
             Challenge::Http
         };

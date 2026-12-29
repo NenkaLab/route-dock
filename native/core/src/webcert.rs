@@ -5,6 +5,7 @@
 //! request: one taken off the list stops at once, on connections that are open too, and the device is told why instead
 //! of meeting a broken connection.
 
+use crate::wipe::Wiped;
 use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use yasna::Tag;
 use yasna::models::ObjectIdentifier;
+use zeroize::Zeroizing;
 
 /// how long one lasts, and from when on its end is told
 pub const DAYS: i64 = 365;
@@ -23,7 +25,7 @@ pub const SOON: i64 = 30 * 86400;
 #[serde(default)]
 pub struct Authority {
     name: String,
-    key: String,
+    key: Wiped,
 }
 
 /// One issued. (The device alone has its key.)
@@ -40,7 +42,7 @@ pub struct Issued {
 /// What goes to the device.
 pub struct File {
     pub p12: Vec<u8>,
-    pub password: String,
+    pub password: Wiped,
 }
 
 fn params(name: &str, now: i64) -> Result<rcgen::CertificateParams, String> {
@@ -60,7 +62,7 @@ impl Authority {
         }
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
         self.name = format!("RouteDock devices {}", crate::util::random_hex(4));
-        self.key = key.serialize_pem();
+        self.key = key.serialize_pem().into();
         Ok(key)
     }
 
@@ -90,7 +92,7 @@ impl Authority {
         let cert = p.signed_by(&key, &issuer).map_err(|e| e.to_string())?;
         // (typed on a phone: no letters that look alike)
         let password = password()?;
-        let p12 = p12(cert.der(), &key.serialize_der(), name, &password)?;
+        let p12 = p12(cert.der(), &Zeroizing::new(key.serialize_der()), name, &password)?;
         let sha256 = crate::util::sha256_hex(cert.der());
         let issued =
             Issued { id: crate::util::random_hex(6), name: name.into(), sha256, made: now, until: now + DAYS * 86400 };
@@ -105,10 +107,14 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
 }
 
 /// 16 letters in fours: 80 bits
-fn password() -> Result<String, String> {
+fn password() -> Result<Wiped, String> {
     const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-    let picked = random::<16>()?.map(|b| LETTERS[usize::from(b % 32)] as char);
-    Ok(picked.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
+    let mut out = Wiped::default();
+    for (i, b) in Zeroizing::new(random::<16>()?).iter().enumerate() {
+        out.push_str(if i > 0 && i % 4 == 0 { "-" } else { "" });
+        out.push_str((LETTERS[usize::from(b % 32)] as char).encode_utf8(&mut [0; 4]));
+    }
+    Ok(out)
 }
 
 fn oid(parts: &[u64]) -> ObjectIdentifier {
@@ -130,10 +136,10 @@ fn bag(kind: u64) -> ObjectIdentifier {
 /// PBES2 with PBKDF2-HMAC-SHA256 and AES-256-CBC: its parameters, and `data` under the password.
 fn sealed(data: &[u8], password: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (salt, iv) = (random::<16>()?, random::<16>()?);
-    let mut key = [0; 32];
+    let mut key = Zeroizing::new([0; 32]);
     let rounds = std::num::NonZeroU32::new(ROUNDS).unwrap();
-    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, rounds, &salt, password.as_bytes(), &mut key);
-    let out = cbc::Encryptor::<aes::Aes256>::new(&key.into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(data);
+    ring::pbkdf2::derive(ring::pbkdf2::PBKDF2_HMAC_SHA256, rounds, &salt, password.as_bytes(), &mut key[..]);
+    let out = cbc::Encryptor::<aes::Aes256>::new((&*key).into(), &iv.into()).encrypt_padded_vec::<Pkcs7>(data);
     let how = yasna::construct_der(|w| {
         w.write_sequence(|w| {
             w.next().write_oid(&oid(&[1, 2, 840, 113549, 1, 5, 13]));
@@ -162,10 +168,13 @@ fn sealed(data: &[u8], password: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
 /// The key of the file's checksum (RFC 7292, appendix B, for SHA-256 and one block of output).
 fn mac_key(password: &str, salt: &[u8], rounds: u32) -> [u8; 32] {
     const BLOCK: usize = 64;
-    let fill =
-        |part: &[u8]| -> Vec<u8> { part.iter().copied().cycle().take(part.len().div_ceil(BLOCK) * BLOCK).collect() };
-    let wide: Vec<u8> = password.encode_utf16().chain([0]).flat_map(u16::to_be_bytes).collect();
-    let first = [vec![3; BLOCK], fill(salt), fill(&wide)].concat();
+    let whole = |n: usize| n.div_ceil(BLOCK) * BLOCK;
+    let wide = || password.encode_utf16().chain([0]).flat_map(u16::to_be_bytes);
+    let n = whole(wide().count());
+    let mut first = Zeroizing::new(Vec::with_capacity(BLOCK + whole(salt.len()) + n));
+    first.extend([3; BLOCK]);
+    first.extend(salt.iter().cycle().take(whole(salt.len())));
+    first.extend(wide().cycle().take(n));
     let digest = |b: &[u8]| ring::digest::digest(&ring::digest::SHA256, b);
     let last = (1..rounds).fold(digest(&first), |d, _| digest(d.as_ref()));
     last.as_ref().try_into().expect("32 bytes")
@@ -340,6 +349,8 @@ mod tests {
         let (two, other) = a.issue("Tablet", now).unwrap();
         assert!(a == first && one.sha256 != two.sha256 && file.password != other.password);
         assert!(file.password.len() == 19 && one.until - now == DAYS * 86400);
+        let shown = format!("{a:?}");
+        assert!(shown.contains(&a.name) && !shown.contains("PRIVATE KEY"));
         // the name the server asks for is the one in the certificates
         let key = rcgen::KeyPair::from_pem(&a.key).unwrap();
         let cert = params(&a.name, now).unwrap().self_signed(&key).unwrap();

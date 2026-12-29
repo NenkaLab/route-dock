@@ -10,12 +10,12 @@ use gpui::{
     Styled, Task, TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
     actions, div, prelude::*, px,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Message};
 use serde_json::Value;
 
 use crate::{
     lock::{
-        form::{Cancelled, LockForm, Send, Step},
+        form::{Cancelled, LockForm, Send, Step, sends},
         state::{LockState, Place},
     },
     panel::link::{Link, Role as As},
@@ -55,7 +55,7 @@ pub struct AskView {
 impl AskView {
     fn new(link: Option<Link>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sender = link.as_ref().map(Link::sender);
-        Self::with(link, std::rc::Rc::new(move |v| sender.iter().for_each(|s| s.send(&v))), window, cx)
+        Self::with(link, sends(sender), window, cx)
     }
 
     /// `send`: where the form sends to
@@ -81,7 +81,7 @@ impl AskView {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
                 let drained = this.update(cx, |this, cx| {
-                    let events: Vec<Value> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
+                    let events: Vec<Message> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
                     events.iter().for_each(|v| this.apply(v, cx));
                 });
                 if drained.is_err() {

@@ -8,7 +8,7 @@ use gpui::{
     AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Message};
 use serde_json::{Value, json};
 
 use super::{
@@ -16,6 +16,7 @@ use super::{
     state::{LockState, Way, error_text, with_hello},
 };
 use crate::{
+    panel::link::Sender,
     theme::{Theme, typescale},
     ui::{
         Button, ButtonSize, ButtonStyle, StyledExt,
@@ -36,6 +37,14 @@ pub enum Step {
 pub struct Cancelled;
 
 pub type Send = Rc<dyn Fn(Value)>;
+
+/// To the core; what was sent does not stay in memory.
+pub fn sends(core: Option<Sender>) -> Send {
+    Rc::new(move |v| {
+        let v = Message::from(v);
+        core.iter().for_each(|c| c.send(&v));
+    })
+}
 
 pub struct LockForm {
     send: Send,
@@ -317,7 +326,7 @@ impl LockForm {
             self.ask_device(window, cx);
             return;
         }
-        let text = self.field().read(cx).text().to_string();
+        let text = self.field().read(cx).typed();
         let user = if self.asks_user() { self.user_typed(cx) } else { self.state.user.clone() };
         (self.send)(match self.step {
             Step::Way if self.state.sign_in => {

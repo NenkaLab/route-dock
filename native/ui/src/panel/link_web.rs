@@ -14,6 +14,8 @@ use wasm_bindgen::{JsCast as _, prelude::Closure};
 use web_sys::{Event, MessageEvent, StorageEvent, WebSocket};
 use web_time::Instant;
 
+use routedock_core::wipe::{Message, Wiped};
+
 use crate::{webown::Own, websign::Sign};
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
@@ -43,11 +45,11 @@ pub enum Online {
 impl Global for Online {}
 
 #[derive(Clone)]
-pub struct Sender(async_channel::Sender<Value>);
+pub struct Sender(async_channel::Sender<Message>);
 
 impl Sender {
     pub fn send(&self, v: &Value) {
-        let _ = self.0.try_send(v.clone());
+        let _ = self.0.try_send(v.clone().into());
     }
 }
 
@@ -67,7 +69,7 @@ pub fn touch(cx: &mut App) {
     }
 }
 
-pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Value>) {
+pub fn connect(cx: &mut App) -> (Sender, async_channel::Receiver<Message>) {
     let (to_core, commands) = async_channel::unbounded();
     let (to_app, events) = async_channel::unbounded();
     let core = Sender(to_core);
@@ -131,7 +133,7 @@ fn watch_page() -> async_channel::Receiver<()> {
 }
 
 /// What another tab of this browser chose is taken here too (the browser tells every tab but the one that wrote it).
-fn follow_tabs(own: Rc<RefCell<Own>>, core: Sender, to_app: async_channel::Sender<Value>) {
+fn follow_tabs(own: Rc<RefCell<Own>>, core: Sender, to_app: async_channel::Sender<Message>) {
     let Some(w) = web_sys::window() else { return };
     listen(&w, "storage", move |e: StorageEvent| {
         if e.key().is_some_and(|k| k != OWN) {
@@ -140,7 +142,7 @@ fn follow_tabs(own: Rc<RefCell<Own>>, core: Sender, to_app: async_channel::Sende
         let done = own.borrow_mut().again(&owned());
         done.send.iter().for_each(|v| core.send(v));
         for v in done.show {
-            let _ = to_app.try_send(v);
+            let _ = to_app.try_send(v.into());
         }
     });
 }
@@ -189,10 +191,14 @@ async fn elsewhere(cx: &mut AsyncApp) -> bool {
     matches!(status.recv().await, Ok(Some(404 | 503)))
 }
 
+fn say(to: &WebSocket, v: Value) {
+    let _ = to.send_with_str(&Wiped::of(format_args!("{}", *Message::from(v))));
+}
+
 /// One connection, until it closes. Whether it opened at all. `build`: the page's, as the core told it first.
 async fn talk(
-    commands: &async_channel::Receiver<Value>,
-    to_app: &async_channel::Sender<Value>,
+    commands: &async_channel::Receiver<Message>,
+    to_app: &async_channel::Sender<Message>,
     own: &Rc<RefCell<Own>>,
     back: &async_channel::Receiver<()>,
     build: &mut Option<String>,
@@ -239,7 +245,7 @@ async fn talk(
             // (the core speaks first: what to sign)
             News::Open => {}
             News::Text(text) => {
-                let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(mut v) = serde_json::from_str::<Value>(&Wiped::from(text)) else { continue };
                 match v["ev"].as_str().unwrap_or("") {
                     "web_session" => keep(v["session"].as_str().unwrap_or("")),
                     "web_ping" => {}
@@ -263,7 +269,7 @@ async fn talk(
                         let device = crate::webkey::device().await;
                         let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));
                         let hello = crate::webkey::sign(hello, v["nonce"].as_str().unwrap_or("")).await;
-                        let _ = out.send_with_str(&hello.to_string());
+                        say(&out, hello);
                         let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
                         let sign = sign.clone();
                         sending = Some(cx.spawn(async move |_| {
@@ -273,10 +279,10 @@ async fn talk(
                                     keep_own(&own.borrow().kept());
                                 }
                                 for v in done.show {
-                                    let _ = to_app.try_send(v);
+                                    let _ = to_app.try_send(v.into());
                                 }
                                 for v in done.send.into_iter().filter_map(|v| sign.borrow_mut().out(v)) {
-                                    let _ = out.send_with_str(&v.to_string());
+                                    say(&out, v);
                                 }
                             }
                         }));
@@ -302,7 +308,7 @@ async fn talk(
                         if let Some(code) = v["language"].as_str() {
                             crate::weblang::ready(code).await;
                         }
-                        let _ = to_app.try_send(v);
+                        let _ = to_app.try_send(v.into());
                     }
                 }
             }

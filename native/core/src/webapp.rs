@@ -7,6 +7,7 @@
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
 use crate::webcert::Known;
+use crate::wipe::Wiped;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -68,7 +69,7 @@ const FIRST: u64 = 1 << 40;
 
 pub enum Event {
     Open(u64, Peer),
-    Text(u64, Value),
+    Text(u64, crate::wipe::Message),
     Closed(u64),
     /// a device that did not come through a card, while only those are taken (one address, once in a while)
     Refused(IpAddr),
@@ -92,13 +93,13 @@ pub struct Peer {
     pub tls: &'static str,
     /// the SHA-256 of the device's certificate, where one is needed
     pub cert: Option<String>,
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<Wiped>,
     known: Arc<AtomicBool>,
 }
 
 impl Peer {
     pub fn send(&self, v: &Value) -> std::io::Result<()> {
-        self.tx.try_send(v.to_string()).map_err(|e| std::io::Error::other(e.to_string()))
+        self.tx.try_send(Wiped::of(format_args!("{v}"))).map_err(|e| std::io::Error::other(e.to_string()))
     }
 
     /// It signed in (or no longer is): longer messages are taken from it.
@@ -234,7 +235,7 @@ struct Ctx {
     /// other devices need one of these certificates (None: they do not)
     certs: Option<RwLock<Known>>,
     refused: Mutex<HashMap<IpAddr, std::time::Instant>>,
-    secret: String,
+    secret: Wiped,
     files: Files,
     /// why nobody can sign in (a title, what to do): the only thing shown while there is one
     notice: RwLock<Option<(String, String)>>,
@@ -348,7 +349,7 @@ impl Server {
     }
 
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/{}/", self.port, self.ctx.secret)
+        format!("http://127.0.0.1:{}/{}/", self.port, self.secret())
     }
 
     /// Which build of the page is served: a page of another one is out of date.
@@ -971,7 +972,7 @@ fn browser_name(agent: &str) -> String {
 
 async fn talk(
     io: hyper::upgrade::Upgraded,
-    peer: impl FnOnce(mpsc::Sender<String>, Arc<AtomicBool>) -> Peer,
+    peer: impl FnOnce(mpsc::Sender<Wiped>, Arc<AtomicBool>) -> Peer,
     ctx: &Ctx,
 ) {
     let limits = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
@@ -989,7 +990,8 @@ async fn talk(
             msg = rx.recv() => {
                 let Some(text) = msg else { break };
                 // (a browser that takes nothing in holds up only itself)
-                let sent = tokio::time::timeout(PING, out.send(Message::text(text))).await;
+                let Ok(text) = Bytes::from_owner(text).try_into() else { break };
+                let sent = tokio::time::timeout(PING, out.send(Message::Text(text))).await;
                 if !matches!(sent, Ok(Ok(()))) {
                     break;
                 }
@@ -1005,7 +1007,7 @@ async fn talk(
                             break;
                         }
                         if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                            (ctx.on)(Event::Text(n, v));
+                            (ctx.on)(Event::Text(n, v.into()));
                         }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -1439,7 +1441,7 @@ mod tests {
         let ca = rcgen::Issuer::new(ca, rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap());
         let mut own = rcgen::CertificateParams::new(vec!["pc.example".into()]).unwrap();
         own.distinguished_name.push(rcgen::DnType::CommonName, "pc.example");
-        let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem() };
+        let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem().into() };
         let s = Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap();
         assert!(s.h3_on(), "{:?}", s.h3_error);
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));

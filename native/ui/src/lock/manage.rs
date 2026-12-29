@@ -1,7 +1,7 @@
 //! What managing the lock needs, without a window: the ways as the settings list them, the policy's choices, the
 //! recovery phrase to check back, how long a pause is.
 
-use routedock_core::{i18n::tr, lock, log::local_minute};
+use routedock_core::{i18n::tr, lock, log::local_minute, wipe::Wiped};
 use serde_json::{Value, json};
 
 use super::state::{kind_icon, kind_title};
@@ -319,14 +319,14 @@ pub fn add_kinds(hello: bool, fido: bool) -> Vec<&'static str> {
 /// The recovery phrase, shown once, and the two words asked back.
 #[derive(Clone, PartialEq)]
 pub struct Phrase {
-    pub words: Vec<String>,
+    pub words: Vec<Wiped>,
     pub ask: (usize, usize),
 }
 
 impl Phrase {
     /// `random` picks the words asked.
     pub fn new(phrase: &str, random: usize) -> Option<Self> {
-        let words: Vec<String> = phrase.split_whitespace().map(String::from).collect();
+        let words: Vec<Wiped> = phrase.split_whitespace().map(Wiped::from).collect();
         let n = words.len();
         if n < 2 {
             return None;
