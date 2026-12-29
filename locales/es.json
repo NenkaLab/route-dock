@@ -2256,6 +2256,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "Escanéalo con una app de autenticación (Google Authenticator...) y escribe el código que muestra",
  "Set up": "Configurar",
  "That code is not right: check the phone's clock and try the next one": "Ese código no es correcto: revisa la hora del teléfono y prueba el siguiente",
+ "That code was used already: wait for the next one": "Ese código ya se ha usado: espera al siguiente",
  "The two-step code cannot be checked: open with the recovery phrase": "No se puede comprobar el código en dos pasos: abre con la frase de recuperación",
  "Turn on": "Activar",
  "Two-step code": "Código en dos pasos",

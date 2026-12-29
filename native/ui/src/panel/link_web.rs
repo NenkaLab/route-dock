@@ -21,6 +21,7 @@ use crate::{webown::Own, websign::Sign};
 pub const ENV: &str = "ROUTEDOCK_IPC";
 /// (a tab's own, gone with it)
 const SESSION: &str = "routedock-session";
+const STEP: &str = "routedock-step";
 /// (the browser's, for all its tabs)
 const OWN: &str = "routedock-own";
 /// the core is told at most this often that somebody is here
@@ -247,7 +248,9 @@ async fn talk(
             News::Text(text) => {
                 let Ok(mut v) = serde_json::from_str::<Value>(&Wiped::from(text)) else { continue };
                 match v["ev"].as_str().unwrap_or("") {
-                    "web_session" => keep(v["session"].as_str().unwrap_or("")),
+                    "web_session" => keep(SESSION, v["session"].as_str().unwrap_or("")),
+                    // (what it is in the middle of, to go on with after the line broke)
+                    "web_step" => keep(STEP, v["step"].as_str().unwrap_or("")),
                     "web_ping" => {}
                     ev if Sign::mine(ev) => {
                         // (it takes a phone a second: what the screen shows meanwhile is drawn first)
@@ -267,7 +270,9 @@ async fn talk(
                     }
                     "web_nonce" => {
                         let device = crate::webkey::device().await;
-                        let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));
+                        let hello =
+                            json!({"cmd": "hello", "session": kept(SESSION), "step": kept(STEP), "device": device});
+                        let hello = own.borrow().ask(hello);
                         let hello = crate::webkey::sign(hello, v["nonce"].as_str().unwrap_or("")).await;
                         say(&out, hello);
                         let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
@@ -349,12 +354,12 @@ fn store() -> Option<web_sys::Storage> {
     web_sys::window()?.session_storage().ok()?
 }
 
-fn kept() -> String {
-    store().and_then(|s| s.get_item(SESSION).ok()?).unwrap_or_default()
+fn kept(name: &str) -> String {
+    store().and_then(|s| s.get_item(name).ok()?).unwrap_or_default()
 }
 
-fn keep(session: &str) {
+fn keep(name: &str, token: &str) {
     if let Some(s) = store() {
-        let _ = if session.is_empty() { s.remove_item(SESSION) } else { s.set_item(SESSION, session) };
+        let _ = if token.is_empty() { s.remove_item(name) } else { s.set_item(name, token) };
     }
 }

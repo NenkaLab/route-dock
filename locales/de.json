@@ -2412,6 +2412,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "Mit einer Authenticator-App scannen (Google Authenticator...) und dann den angezeigten Code eingeben",
  "Set up": "Einrichten",
  "That code is not right: check the phone's clock and try the next one": "Der Code stimmt nicht: Uhr des Handys prüfen und den nächsten versuchen",
+ "That code was used already: wait for the next one": "Dieser Code wurde schon verwendet: auf den nächsten warten",
  "The two-step code cannot be checked: open with the recovery phrase": "Der Zwei-Schritt-Code kann nicht geprüft werden: mit der Wiederherstellungsphrase öffnen",
  "Turn on": "Einschalten",
  "Two-step code": "Zwei-Schritt-Code",

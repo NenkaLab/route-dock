@@ -126,6 +126,8 @@ pub struct Door {
     code: String,
     /// the two-step code's secret: as a link, and in letters
     secret: (Wiped, Wiped),
+    /// who chooses a password, as the core says: a page that was loaded anew has no name typed
+    renews: Option<String>,
     sent: bool,
     refused: usize,
     /// the keys go to the page's first field when next drawn
@@ -155,6 +157,7 @@ impl Door {
             device: String::new(),
             code: String::new(),
             secret: Default::default(),
+            renews: None,
             sent: false,
             refused: 0,
             to_field: None,
@@ -180,7 +183,10 @@ impl Door {
         }
         cx.notify();
         match v["ev"].as_str().unwrap_or("") {
-            "lock_new" => self.show(Page::Renew, cx),
+            "lock_new" => {
+                self.renews = v["user"].as_str().map(Into::into);
+                self.show(Page::Renew, cx);
+            }
             "web_code_new" => {
                 let text = |k: &str| Wiped::from(v[k].as_str().unwrap_or(""));
                 self.secret = (text("uri"), text("secret"));
@@ -286,7 +292,10 @@ impl Door {
         }
         let user = self.text(USER, cx);
         let command = match page {
-            Page::Renew => json!({"cmd": "web_renew", "user": self.form.read(cx).user_typed(cx), "text": new}),
+            Page::Renew => {
+                let user = self.renews.clone().unwrap_or_else(|| self.form.read(cx).user_typed(cx));
+                json!({"cmd": "web_renew", "user": user, "text": new})
+            }
             Page::Join => json!({"cmd": "web_join", "user": user, "text": new, "name": self.text(NAME, cx),
                 "note": self.text(NOTE, cx)}),
             Page::Forgot => json!({"cmd": "web_forgot", "user": user}),

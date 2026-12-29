@@ -16,7 +16,8 @@ pub fn check(key: &str, signature: &str, words: &str) -> Option<String> {
 }
 
 /// Tests: a browser's key made here.
-pub struct TestKey(ring::signature::EcdsaKeyPair);
+#[derive(Clone)]
+pub struct TestKey(std::sync::Arc<ring::signature::EcdsaKeyPair>);
 
 impl TestKey {
     #[allow(clippy::new_without_default)]
@@ -24,7 +25,7 @@ impl TestKey {
         use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING as KIND, EcdsaKeyPair};
         let random = ring::rand::SystemRandom::new();
         let made = EcdsaKeyPair::generate_pkcs8(&KIND, &random).expect("a key");
-        Self(EcdsaKeyPair::from_pkcs8(&KIND, made.as_ref(), &random).expect("a key"))
+        Self(EcdsaKeyPair::from_pkcs8(&KIND, made.as_ref(), &random).expect("a key").into())
     }
 
     pub fn public(&self) -> String {

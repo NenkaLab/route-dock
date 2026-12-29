@@ -2307,6 +2307,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "인증 앱(Google Authenticator 등)으로 스캔한 뒤 앱에 나오는 코드를 입력하세요",
  "Set up": "설정",
  "That code is not right: check the phone's clock and try the next one": "코드가 맞지 않아요: 휴대폰 시계를 확인하고 다음 코드로 해 보세요",
+ "That code was used already: wait for the next one": "이미 쓴 코드예요: 다음 코드를 기다려 주세요",
  "The two-step code cannot be checked: open with the recovery phrase": "2단계 코드를 확인할 수 없어요: 복구 문구로 여세요",
  "Turn on": "켜기",
  "Two-step code": "2단계 코드",

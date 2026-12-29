@@ -2100,6 +2100,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "用验证器应用（Google Authenticator 等）扫描，然后输入它显示的代码",
  "Set up": "设置",
  "That code is not right: check the phone's clock and try the next one": "代码不正确：请检查手机时钟并尝试下一个代码",
+ "That code was used already: wait for the next one": "此代码已使用过：请等待下一个代码",
  "The two-step code cannot be checked: open with the recovery phrase": "无法验证两步代码：请用恢复短语打开",
  "Turn on": "开启",
  "Two-step code": "两步代码",

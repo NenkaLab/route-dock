@@ -2226,6 +2226,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "認証アプリ (Google Authenticator など) でスキャンし、表示されたコードを入力してください",
  "Set up": "設定",
  "That code is not right: check the phone's clock and try the next one": "コードが正しくありません: スマートフォンの時計を確認し、次のコードでお試しください",
+ "That code was used already: wait for the next one": "このコードは使用済みです: 次のコードをお待ちください",
  "The two-step code cannot be checked: open with the recovery phrase": "2 段階コードを確認できません: 回復フレーズで開いてください",
  "Turn on": "オンにする",
  "Two-step code": "2 段階コード",
