@@ -222,7 +222,7 @@ impl Settings {
         let mut need = row(
             "web_app_certs",
             "Certificate for other devices",
-            "Other devices get in only with a certificate made here; this PC needs none at http://127.0.0.1. It does not work where HTTPS is inspected, and may not work in Safari on iPhone. HTTP/3 is off meanwhile",
+            "Other devices get in only with a certificate made here. It does not work where HTTPS is inspected, and may not work in Safari on iPhone",
             Kind::Now(on),
         );
         need.enabled = on || self.certs().iter().any(|c| c["over"] != json!(true));

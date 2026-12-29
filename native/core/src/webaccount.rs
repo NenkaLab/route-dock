@@ -169,7 +169,9 @@ pub fn path_of(config_path: &Path) -> PathBuf {
 
 /// a text of the user's, for one line
 pub fn clean_line(text: &str, most: usize) -> String {
-    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(most).collect();
+    // (nor what breaks a line or turns its direction)
+    let odd = |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let text: String = text.chars().map(|c| if odd(c) { ' ' } else { c }).take(most).collect();
     text.trim().to_string()
 }
 
@@ -312,6 +314,11 @@ mod tests {
         lock::Vault::create(&lock::Secret::of("password", &crate::util::random_hex(8)).unwrap(), 12, Default::default())
             .unwrap()
             .1
+    }
+
+    #[test]
+    fn one_line_stays_one() {
+        assert_eq!(clean_line(" a\nb\u{2028}c\u{202e}d ", 60), "a b c d");
     }
 
     #[test]

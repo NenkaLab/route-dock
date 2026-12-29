@@ -115,6 +115,7 @@ impl Controller {
                 tr("Web app: account '{user}' was removed").replace("{user}", &user)
             }
         };
+        self.webapp.codes.remove(&id);
         self.web_accounts_save();
         self.web_note(Level::Setting, &said);
         self.web_account_changed(&id, cmd == "web_app_account_password");
@@ -261,6 +262,9 @@ impl Controller {
         let (account, user) = account.unwrap_or_default();
         let grace = temp.is_none().then(|| now + self.web_app_grace());
         let (until, called) = temp.map_or((None, String::new()), |(t, c)| (Some(t), c));
+        if let Some(w) = self.web_mut(n) {
+            w.step = Step::None;
+        }
         let token = routedock_core::util::random_hex(32);
         let key = hash(&token);
         let session = Session {
@@ -295,6 +299,9 @@ impl Controller {
         let grace = Some(now + self.web_app_grace());
         let Some(w) = self.web(n) else { return };
         let (from, stranger) = (w.peer.from, w.session.is_none());
+        if !stranger && self.web_account(n).is_none_or(|a| a.id != account) {
+            return self.web_refused(n);
+        }
         self.webapp.fails.remove(&from);
         if stranger {
             let Some(a) = self.webapp.accounts.get_mut(account) else { return };

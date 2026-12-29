@@ -81,6 +81,8 @@ pub struct Accounts {
     on: bool,
     renew: bool,
     keep: bool,
+    /// a code or passkeys are being taken away: the dialog stays, with what was changed in it
+    taking: Option<&'static str>,
     error: Option<SharedString>,
     refused: usize,
     /// the first account was asked for already
@@ -112,6 +114,7 @@ impl Accounts {
             on: true,
             renew: true,
             keep: true,
+            taking: None,
             error: None,
             refused: 0,
             asked: false,
@@ -148,6 +151,7 @@ impl Accounts {
         self.on = of["on"] != json!(false);
         self.renew = open != Open::New { first: true };
         self.keep = true;
+        self.taking = None;
         for (i, f) in self.fields.iter().enumerate() {
             let (label, key) = match i {
                 USER => (tr("ID"), ""),
@@ -183,8 +187,15 @@ impl Accounts {
             let before = self.before.take();
             return self.show(Open::Made(v.clone()), before, cx);
         }
+        let taken = self.taking.take();
         if v["ev"] == "web_account_done" {
-            return self.close(cx);
+            let (Some(what), Some(Open::Edit(a))) = (taken, &mut self.open) else { return self.close(cx) };
+            if what == "web_app_account_code_off" {
+                a["code"] = json!(false);
+            } else {
+                a["keys"] = json!(0);
+            }
+            return cx.notify();
         }
         let code = v["code"].as_str().unwrap_or("");
         self.refuse(code, cx);
@@ -237,6 +248,7 @@ impl Accounts {
             Open::Made(_) => return self.close(cx),
             _ => {}
         }
+        self.taking = None;
         let (name, note) = (self.text(NAME, cx), self.text(NOTE, cx));
         let id = &open.of()["id"];
         let v = match &open {
@@ -409,6 +421,7 @@ impl Accounts {
                 let off = |what: &'static str, label: &str| {
                     let v = json!({"cmd": what, "id": a["id"]});
                     Button::new(what, tr(label)).style(ButtonStyle::Text).on_click(cx.listener(move |this, _, _, _| {
+                        this.taking = Some(what);
                         this.send.iter().for_each(|send| send(v.clone()));
                     }))
                 };
@@ -673,6 +686,31 @@ mod tests {
         assert!(of.read_with(cx, |a, _| a.asks() && a.error.is_some()));
         cx.simulate_keystrokes("escape");
         of.update(cx, |a, cx| a.first(true, cx));
+        assert!(!of.read_with(cx, |a, _| a.asks()));
+    }
+
+    #[gpui::test]
+    fn taking_a_code_away_keeps_what_was_typed(cx: &mut TestAppContext) {
+        let (of, sent, cx) = open(cx);
+        let account =
+            json!({"id": "a", "user": "mina", "name": "", "rights": ["see"], "on": true, "code": true, "keys": 2});
+        of.update(cx, |a, cx| a.show(Open::Edit(account), None, cx));
+        cx.run_until_parked();
+        cx.simulate_input("Mina");
+        let done = json!({"ev": "web_account_done"});
+        for (what, key, left) in
+            [("web_app_account_code_off", "code", json!(false)), ("web_app_account_keys_off", "keys", json!(0))]
+        {
+            of.update(cx, |a, cx| {
+                a.taking = Some(what);
+                a.core_event(&done, cx);
+            });
+            cx.run_until_parked();
+            assert!(of.read_with(cx, |a, _| a.asks() && a.open.as_ref().unwrap().of()[key] == left));
+        }
+        of.update(cx, |a, cx| a.submit(cx));
+        assert_eq!(sent.borrow_mut().pop().unwrap()["name"], "Mina");
+        of.update(cx, |a, cx| a.core_event(&done, cx));
         assert!(!of.read_with(cx, |a, _| a.asks()));
     }
 

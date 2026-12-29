@@ -1325,6 +1325,24 @@ fn a_new_device_waits_until_it_is_let_in() {
     c.expect(|v| v["ev"] == "lock" && v["lock"]["device"] == "off");
     c.send(json!({"cmd": "web_ask", "name": "Tablet"}));
     assert_eq!(c.expect(is("lock"))["lock"]["device"], "off");
+    // one that comes with a new key each time is heard only so often
+    let heard = (0..6).take_while(|i| {
+        let mut b = Browser::open(&url);
+        b.send(json!({"cmd": "hello"}));
+        b.expect(is("hello"));
+        b.send(json!({"cmd": "web_ask", "name": format!("again {i}")}));
+        let said = b.expect(|v| v["ev"] == "lock_error" || v["lock"]["device"] == "waiting");
+        if said["ev"] == "lock_error" {
+            assert_eq!(said["code"], "forgot_full");
+            return false;
+        }
+        let ask = hears(&rx, |v| v["ev"] == "asks" && v["list"].to_string().contains(&format!("again {i}")));
+        let id = &ask["list"][0]["id"];
+        ipc::send(&mut s, &json!({"cmd": "web_ask_answer", "id": id, "answer": "no"})).unwrap();
+        b.expect(|v| v["lock"]["device"] == "refused");
+        true
+    });
+    assert_eq!(heard.count(), 2);
     app.end();
 }
 
@@ -1429,6 +1447,10 @@ fn one_let_in_for_a_while_changes_nothing_by_itself() {
     b.expect(is("form_saved"));
     let up = app.graph()["outbounds"][0]["outbound"].clone();
     assert_eq!(up["host"], "b.example");
+    // a name cannot pass for a line of the question
+    b.send(json!({"cmd": "rename", "key": "s", "name": "x\nStop every card"}));
+    let named = boss.expect(|v| v["ev"] == "web_asks" && v["list"].to_string().contains("Rename"));
+    assert!(!named["list"].to_string().contains("\\n"), "{named}");
     // it approves nothing itself, nor does it get the settings, the log or who is connected
     for v in [
         json!({"cmd": "web_ask_answer", "id": ask["id"], "answer": "once"}),
@@ -1555,6 +1577,41 @@ fn a_two_step_code_follows_the_password() {
     c.refused_code(&first);
     c.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 0)}));
     c.expect(is("web_session"));
+    // wrong codes hold up the account, though a right password has just cleared the address
+    let mut p = Browser::open(&url);
+    p.send(json!({"cmd": "hello"}));
+    p.own_password();
+    p.expect(is("lock_otp"));
+    let mut q = Browser::open(&url);
+    q.send(json!({"cmd": "hello"}));
+    let (state, start) = pake::enter("mina", &pass("mina")).unwrap();
+    q.send(json!({"cmd": "web_enter", "user": "mina", "start": start}));
+    let proof = state.prove(q.expect(is("web_answer"))["answer"].as_str().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    p.send(json!({"cmd": "lock_otp", "text": "000000"}));
+    assert_eq!(p.expect(is("lock_error"))["code"], "otp_wrong");
+    q.send(json!({"cmd": "web_prove", "proof": proof}));
+    q.expect(is("lock_otp"));
+    q.send(json!({"cmd": "lock_otp", "text": "000000"}));
+    assert_eq!(q.expect(is("lock_error"))["code"], "wait");
+    std::thread::sleep(Duration::from_millis(1100));
+    // begun as mina, it confirms nothing once the browser is boss again
+    let mut o = Browser::open(&url);
+    let (token, _) = o.sign_in("boss");
+    let mut x = Browser::with(&url, o.key);
+    x.send(json!({"cmd": "hello", "session": ""}));
+    x.expect(is("hello"));
+    x.user = "mina".into();
+    x.own_password();
+    x.expect(is("lock_otp"));
+    x.send(json!({"cmd": "hello", "session": token}));
+    x.expect(|v| v["ev"] == "hello" && v["lock"]["user"] == "boss");
+    x.send(json!({"cmd": "web_me_password", "start": pake::choose("boss", "taken over").unwrap().1}));
+    x.expect(is("lock_confirm"));
+    x.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 1)}));
+    x.send(json!({"cmd": "lock_cancel"}));
+    x.expect(is("lock_refused"));
+    assert!(!x.all.lock().unwrap().contains("web_offer"));
     // a change takes both too
     c.send(json!({"cmd": "web_me_code_off"}));
     c.expect(is("lock_confirm"));
@@ -1717,6 +1774,12 @@ fn a_passkey_signs_in_where_the_certificate_is_trusted() {
     e.user = "boss".into();
     e.own_password();
     assert_eq!(e.expect(is("lock_error"))["code"], "passkey_only");
+    // the last one stays: without it nobody would get in as boss
+    c.send(json!({"cmd": "web_me_key_remove", "id": b64(&device.id)}));
+    c.expect(is("lock_confirm"));
+    let v = sign(&mut c, &device, &device.id);
+    c.send(v);
+    assert_eq!(c.expect(is("web_me_error"))["code"], "passkey_last");
     // a change is confirmed with it too
     c.send(json!({"cmd": "lock_settings_open"}));
     assert_eq!(kinds(&c.expect(is("lock_confirm"))["lock"]["slots"]), ["webkey"]);

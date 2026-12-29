@@ -24,7 +24,7 @@ use crate::{
         look::{self, Look},
         typescale,
     },
-    ui::{Icon, IconButton, StyledExt},
+    ui::{Icon, IconButton, StyledExt, focus, scrollbar},
 };
 
 actions!(notice, [Back]);
@@ -191,6 +191,7 @@ impl Render for NoticeView {
             let cards = self.asks.update(cx, |a, cx| a.cards(cx));
             div().flex().flex_col().gap(px(8.)).children(cards)
         };
+        let scroll = focus::scroll("notice-body", window, cx);
         let error = self.error.clone().filter(|_| !self.confirming);
         div()
             .id("notice-window")
@@ -221,12 +222,14 @@ impl Render for NoticeView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .p(px(12.))
                     .child(body)
                     .when_some(error, |d, t| {
                         d.child(div().p(px(8.)).type_style(typescale::BODY_MEDIUM).text_color(c.error).child(t))
                     }),
             )
+            .child(scrollbar::over("notice-body", &scroll).behind(c.surface_container_low))
     }
 }
 

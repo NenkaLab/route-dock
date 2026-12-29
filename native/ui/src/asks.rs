@@ -12,13 +12,11 @@ use web_time::Instant;
 use crate::{
     lock::form::Send,
     theme::{Theme, shape, typescale},
-    ui::{Button, ButtonStyle, StyledExt, elevation},
+    ui::{Button, ButtonStyle, StyledExt, elevation, focus, scrollbar},
 };
 
 /// A card that has just come takes no press: it may have been meant for what was there before.
 const CALM: Duration = Duration::from_millis(800);
-/// lines of a change shown (the rest is counted)
-const LINES: usize = 12;
 
 pub struct Asks {
     send: Send,
@@ -120,7 +118,6 @@ impl Asks {
             .filter(|l| !l.is_empty())
             .map(String::from)
             .collect();
-        let more = lines.len().saturating_sub(LINES);
         let text = |t: String| div().type_style(typescale::BODY_MEDIUM).text_color(c.on_surface_variant).child(t);
         let code = ask["code"].as_str().filter(|t| !t.is_empty()).map(|t| {
             div()
@@ -152,13 +149,12 @@ impl Asks {
             .children(ask["from"].as_str().filter(|t| !t.is_empty()).map(|t| text(t.into())))
             .children(code)
             .children(why.map(text))
+            // (all of them, however many: what is allowed is what was seen)
             .children(
                 lines
                     .into_iter()
-                    .take(LINES)
                     .map(|l| div().min_w(px(0.)).type_style(typescale::BODY_MEDIUM).text_color(c.on_surface).child(l)),
             )
-            .when(more > 0, |d| d.child(text(tr("and {n} more").replace("{n}", &more.to_string()))))
             .child(div().flex().flex_wrap().justify_end().gap(px(8.)).children(buttons))
     }
 
@@ -169,21 +165,27 @@ impl Asks {
 
 impl Render for Asks {
     /// Over a page, in its corner.
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = *Theme::colors(cx);
         let cards = self.cards(cx).into_iter().map(|d| d.shadow(elevation(&c, 3)).occlude());
-        div()
-            .id("asks")
-            .absolute()
-            .top(px(16.))
-            .right(px(16.))
-            .left(px(16.))
-            .max_h(gpui::relative(0.9))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(8.))
-            .children(cards.map(|d| d.max_w(px(400.))))
+        let scroll = focus::scroll("asks", window, cx);
+        div().absolute().inset_0().p(px(16.)).flex().items_start().justify_end().child(
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(400.))
+                .max_h_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("asks")
+                        .min_h(px(0.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .child(div().flex().flex_col().gap(px(8.)).children(cards)),
+                )
+                .child(scrollbar::over("asks", &scroll)),
+        )
     }
 }

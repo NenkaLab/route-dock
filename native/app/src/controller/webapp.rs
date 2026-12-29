@@ -364,6 +364,8 @@ pub(super) struct WebApp {
     news: std::collections::HashSet<String>,
     /// wrong tries by address: how many in a row, and when the next may be
     fails: HashMap<IpAddr, (u32, Instant)>,
+    /// wrong two-step codes by account: whoever tries them has the password, and may have any number of addresses
+    codes: HashMap<String, (u32, Instant)>,
     /// why the port could not be opened
     failed: String,
     /// another program had it: when to look again
@@ -1090,7 +1092,13 @@ impl Controller {
     }
 
     fn web_wait(&self, n: u64) -> u64 {
-        let until = self.web(n).and_then(|w| self.webapp.fails.get(&w.peer.from)).map(|(_, t)| *t);
+        let w = self.web(n);
+        let of_code = w.and_then(|w| match &w.step {
+            Step::Code { account, .. } => self.webapp.codes.get(account),
+            _ => None,
+        });
+        let until =
+            w.and_then(|w| self.webapp.fails.get(&w.peer.from)).into_iter().chain(of_code).map(|(_, t)| *t).max();
         let left = until.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or_default();
         left.as_secs() + u64::from(left.subsec_nanos() > 0)
     }
@@ -1449,6 +1457,10 @@ impl Controller {
             && s.used.elapsed() < self.web_app_idle()
             && s.since.elapsed() < SESSION
         {
+            // (what it began was as somebody else)
+            if let Some(w) = self.web_mut(n) {
+                w.step = Step::None;
+            }
             return self.web_app_enter(n, key);
         }
         let looks = pick(&self.settings_json()["values"], &["theme", "theme_color"]);
@@ -1590,11 +1602,11 @@ impl Controller {
 }
 
 /// A wrong try: the next from there waits 1, 2, 4... seconds.
-fn failed(all: &mut HashMap<IpAddr, (u32, Instant)>, from: IpAddr, now: Instant) {
+fn failed<K: Clone + Eq + std::hash::Hash>(all: &mut HashMap<K, (u32, Instant)>, from: K, now: Instant) {
     all.retain(|_, (_, next)| now.saturating_duration_since(*next) < TRIER_TIME);
     if all.len() >= TRIERS
         && !all.contains_key(&from)
-        && let Some(oldest) = all.iter().min_by_key(|(_, (_, next))| *next).map(|(k, _)| *k)
+        && let Some(oldest) = all.iter().min_by_key(|(_, (_, next))| *next).map(|(k, _)| k.clone())
     {
         all.remove(&oldest);
     }

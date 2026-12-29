@@ -143,6 +143,7 @@ pub fn error_text(code: &str, wait: i64, left: Option<u64>) -> String {
         "passkey_none" => tr("The passkey was not used"),
         "passkey_unknown" => tr("That passkey is not known here"),
         "passkey_many" => tr("There are too many passkeys: remove one first"),
+        "passkey_last" => tr("Only passkeys are taken here: add another one first"),
         "code_must" => tr("The admin requires a two-step code"),
         "ask_full" => tr("Another request is waiting already. Try again in a moment"),
         "ask_gone" => tr("That request is no longer there"),

@@ -107,6 +107,9 @@ impl Controller {
     }
 
     fn web_code_wrong(&mut self, n: u64, step: Step) {
+        if let Step::Code { account, .. } = &step {
+            failed(&mut self.webapp.codes, account.clone(), Instant::now());
+        }
         self.web_step(n, step);
         let Some(from) = self.web(n).map(|w| w.peer.from) else { return };
         failed(&mut self.webapp.fails, from, Instant::now());
@@ -133,6 +136,7 @@ impl Controller {
             Some(step) => {
                 // (each is taken once)
                 a.otp_last = step;
+                self.webapp.codes.remove(&account);
                 self.web_accounts_save();
                 self.web_proven(n, account, true);
             }
@@ -166,8 +170,6 @@ impl Controller {
         self.web_note(Level::Info, &msg);
         if then { self.web_allowed(n, &account) } else { self.web_me_done(n, "code", false) }
     }
-
-    // ---- passkeys
 
     fn web_challenge(&mut self, n: u64, make: Option<String>) -> String {
         let challenge = routedock_core::util::random_bytes(32);
@@ -252,8 +254,6 @@ impl Controller {
         self.web_note(Level::Info, &msg);
         self.web_me_done(n, "key", false);
     }
-
-    // ---- "my account"
 
     /// `out`: its other browsers sign in again.
     pub(super) fn web_me_done(&mut self, n: u64, what: &str, out: bool) {
@@ -342,8 +342,15 @@ impl Controller {
                 );
             }
             "web_me_key_remove" => {
-                if let Some(a) = self.webapp.accounts.get_mut(&account) {
-                    a.keys.retain(|k| k.id != text(&v["id"]));
+                let only = self.glob["web_app_passkeys"] == json!("only");
+                if let Some(a) = self.webapp.accounts.get_mut(&account)
+                    && let Some(i) = a.keys.iter().position(|k| k.id == text(&v["id"]))
+                {
+                    let last = !a.keys.iter().enumerate().any(|(j, k)| j != i && k.site == a.keys[i].site);
+                    if only && last {
+                        return self.web_me_error(n, "passkey_last");
+                    }
+                    a.keys.remove(i);
                 }
                 self.web_accounts_save();
                 let msg = tr("Web app: '{user}' removed a passkey").replace("{user}", &user);

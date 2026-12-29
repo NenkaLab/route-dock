@@ -25,6 +25,9 @@ const ASKS: usize = 5;
 const REFUSED_TIME: Duration = Duration::from_secs(10 * 60);
 /// one that was let in for a while and has no page open is gone after this (a reload takes a moment)
 const TAB_TIME: Duration = Duration::from_secs(60);
+/// new devices at one address in `REFUSED_TIME`: a browser that forgets its key is a new one each time. One that was
+/// refused counts twice
+const ASKED: usize = 6;
 const JOINS: usize = 10;
 const JOINS_OF_ONE: usize = 2;
 const JOIN_TIME: i64 = 7 * 24 * 3600;
@@ -59,6 +62,7 @@ pub(super) struct Ask {
 pub(super) struct Asks {
     pub list: Vec<Ask>,
     refused: HashMap<(String, IpAddr), Instant>,
+    asked: HashMap<IpAddr, Vec<Instant>>,
     forgot: HashMap<IpAddr, Vec<Instant>>,
     /// what the asking window was last told
     told: Vec<String>,
@@ -118,8 +122,6 @@ impl Controller {
         key.and_then(|k| self.webapp.sessions.get(k)).is_some_and(|s| s.temp.is_some())
     }
 
-    // ---- a new device
-
     /// "Let me in", from a device that is not known.
     pub(super) fn web_ask(&mut self, n: u64, called: &str) {
         if self.web_door(n) != "new" {
@@ -134,6 +136,12 @@ impl Controller {
         if asked || devices >= ASKS {
             return self.web_error(n, "ask_full");
         }
+        let lately = self.webapp.asks.asked.entry(from).or_default();
+        lately.retain(|t| t.elapsed() < REFUSED_TIME);
+        if lately.len() >= ASKED {
+            return self.web_error(n, "forgot_full");
+        }
+        lately.push(Instant::now());
         let called = webaccount::clean_line(called, 40);
         let mut lines = vec![];
         if !called.is_empty() {
@@ -158,6 +166,8 @@ impl Controller {
         routedock_core::random::fill(&mut code);
         let code = format!("{:06}", u32::from_le_bytes(code) % 1_000_000);
         let id = routedock_core::util::random_hex(8);
+        // (names are the asker's: none may look like a line of its own)
+        let lines = lines.iter().map(|l| webaccount::clean_line(l, usize::MAX)).collect();
         let ask = Ask { id, n, key, code, from, lines, at: lock::now(), since: Instant::now(), what };
         self.webapp.asks.list.push(ask);
         self.web_asks_told();
@@ -260,6 +270,7 @@ impl Controller {
             (What::Device { .. }, _) => {
                 if let Some(from) = self.web(ask.n).map(|w| w.peer.from) {
                     self.webapp.asks.refused.insert((ask.key, from), Instant::now());
+                    self.webapp.asks.asked.entry(from).or_default().push(Instant::now());
                 }
                 self.web_locked(ask.n);
             }
@@ -363,8 +374,6 @@ impl Controller {
             self.clients.keys().copied().filter(|n| self.web(*n).is_some_and(|w| w.session.is_none())).collect();
         waiting.into_iter().for_each(|n| self.web_locked(n));
     }
-
-    // ---- let in for a while
 
     fn web_let_in(&mut self, n: u64, key: &str, called: String) {
         if self.web(n).is_none_or(|w| w.key.as_deref() != Some(key)) {
@@ -505,7 +514,7 @@ impl Controller {
         for f in &new {
             let was = old.iter().find(|o| o["key"] == f["key"]);
             if was.is_some_and(|o| o["value"] == f["value"])
-                || f["value"].is_null()
+                || f["value"].is_null() && was.is_none_or(|o| o["value"].is_null())
                 || matches!(text(&f["kind"]), "button" | "info")
             {
                 continue;
@@ -523,8 +532,6 @@ impl Controller {
         }
         Some((lines, json!({"cmd": "edit_save", "values": {}}), Some(draft)))
     }
-
-    // ---- accounts asked for, passwords forgotten
 
     fn web_joins_open(&self) -> bool {
         self.glob["web_app_join"] == json!(true)
@@ -672,8 +679,6 @@ impl Controller {
         waiting.into_iter().for_each(|n| self.web_locked(n));
     }
 
-    // ---- this PC's settings page, and the asking window
-
     pub(super) fn web_asks_set(&mut self, cmd: &str, v: &Value) -> Result<(), &'static str> {
         let id = text(&v["id"]);
         if self.webapp.accounts.error.is_some() {
@@ -766,6 +771,7 @@ impl Controller {
             std::mem::take(&mut self.webapp.asks.list).into_iter().partition(|a| a.since.elapsed() >= ASK_TIME);
         self.webapp.asks.list = left;
         self.webapp.asks.refused.retain(|_, t| t.elapsed() < REFUSED_TIME);
+        self.webapp.asks.asked.retain(|_, t| t.iter().any(|t| t.elapsed() < REFUSED_TIME));
         let any = !over.is_empty();
         for a in over {
             match a.what {
