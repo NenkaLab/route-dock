@@ -289,15 +289,28 @@ def find_iscc():
     return None
 
 
+# the pixels of setup's two pictures at 100 % to 250 % (Inno Setup's help: WizardSmallImageFile, WizardImageFile)
+SETUP_SMALL = [f"{n}x{n}" for n in (58, 77, 97, 116, 124, 143, 159)]
+SETUP_SIDE = ["202x386", "269x515", "336x643", "403x772", "430x824", "498x953", "534x1022"]
+
+
 def windows_installer(version, app):
     say("4/4", "installer (Inno Setup)")
     iscc = find_iscc()
     if not iscc:
         raise SystemExit("Inno Setup 6 is not installed (winget install JRSoftware.InnoSetup)")
+    images = os.path.join(ROOT, "build", "rust", "setup")
+    shutil.rmtree(images, ignore_errors=True)
+    icon_pngs(os.path.join(images, "small"), SETUP_SMALL)
+    icon_pngs(os.path.join(images, "side"), SETUP_SIDE)
     name = release_name(version) + "-setup"
-    run([iscc, "/Q", f"/DAppVersion={version}", f"/DSourceDir={app}", f"/DOutputDir={RELEASE}",
-         f"/DOutputName={name}", os.path.join("tools", "RouteDock.iss")], cwd=ROOT)
+    run([iscc, "/Q", f"/DAppVersion={version}", f"/DSourceDir={app}", f"/DImagesDir={images}",
+         f"/DOutputDir={RELEASE}", f"/DOutputName={name}", os.path.join("tools", "RouteDock.iss")], cwd=ROOT)
     return checksum(os.path.join(RELEASE, name + ".exe"))
+
+
+# FinderInfo of a folder that has an icon of its own (kHasCustomIcon, 0x0400)
+CUSTOM_ICON = "00" * 8 + "0400" + "00" * 22
 
 
 def dmg(version, app):
@@ -308,9 +321,25 @@ def dmg(version, app):
     os.makedirs(staging)
     shutil.copytree(app, os.path.join(staging, "RouteDock.app"), symlinks=True)
     os.symlink("/Applications", os.path.join(staging, "Applications"))
-    path = os.path.join(RELEASE, release_name(version) + ".dmg")
+    shutil.copy2(os.path.join(app, "Contents", "Resources", "RouteDock.icns"),
+                 os.path.join(staging, ".VolumeIcon.icns"))
+    # (the volume's icon needs a mark on its root folder, which can only be set while it is mounted)
+    draft, mount = os.path.join(ROOT, "build", "rust", "draft.dmg"), os.path.join(ROOT, "build", "rust", "volume")
     run(["hdiutil", "create", "-volname", "RouteDock", "-srcfolder", staging, "-fs", "HFS+",
-         "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", path])
+         "-format", "UDRW", "-ov", draft])
+    os.makedirs(mount, exist_ok=True)
+    run(["hdiutil", "attach", draft, "-readwrite", "-nobrowse", "-noautoopen", "-mountpoint", mount])
+    try:
+        # (without it the image only has the plain icon: no reason to stop a release)
+        if subprocess.run(["xattr", "-wx", "com.apple.FinderInfo", CUSTOM_ICON, mount]).returncode != 0:
+            print("          the disk image keeps the plain icon", flush=True)
+    finally:
+        # (forced only when something, as Spotlight, still looks at it)
+        if subprocess.run(["hdiutil", "detach", mount]).returncode != 0:
+            run(["hdiutil", "detach", mount, "-force"])
+    path = os.path.join(RELEASE, release_name(version) + ".dmg")
+    run(["hdiutil", "convert", draft, "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", "-o", path])
+    os.remove(draft)
     return checksum(path)
 
 

@@ -1,5 +1,5 @@
 ﻿; RouteDock Windows installer (Inno Setup 6). Built by: python tools/build_rust.py
-; which passes AppVersion, SourceDir (dist\rust\RouteDock), OutputDir and OutputName.
+; which passes AppVersion, SourceDir (dist\rust\RouteDock), ImagesDir, OutputDir and OutputName.
 ; Per-user install (no administrator): %LOCALAPPDATA%\Programs\RouteDock. Settings stay in %APPDATA%\RouteDock
 ; and are kept on uninstall.
 
@@ -8,6 +8,9 @@
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\rust\RouteDock"
+#endif
+#ifndef ImagesDir
+  #define ImagesDir "..\build\rust\setup"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist\release"
@@ -38,6 +41,11 @@ PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+SetupIconFile=..\native\app\icons\routedock.ico
+; (one picture per screen scale: setup takes the one that fits best)
+WizardSmallImageFile={#ImagesDir}\small\*.png
+WizardImageFile={#ImagesDir}\side\*.png
+WizardImageBackColor=#e8f3f9
 LicenseFile=..\LICENSE
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputName}
