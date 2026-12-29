@@ -1,4 +1,4 @@
-//! A Let's Encrypt certificate for the web dashboard (`instant-acme`): the domain must point at this PC.
+//! A Let's Encrypt certificate for the web app (`instant-acme`): the domain must point at this PC.
 //! HTTP-01 answers Let's Encrypt on port 80 for the moment it checks (the router must forward port 80 here);
 //! DNS-01 puts a TXT record in the domain's Cloudflare zone with an API token, so no port has to be open.
 

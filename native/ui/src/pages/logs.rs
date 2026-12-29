@@ -206,7 +206,7 @@ impl LogsPage {
     }
 
     fn filters(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let web = (WEB.to_string(), tr("Web app and dashboard"));
+        let web = (WEB.to_string(), tr("Web app"));
         let sources: Vec<(String, String)> = [web].into_iter().chain(self.logs.cards.iter().cloned()).collect();
         let mut cards = vec![tr("All (app + all cards)")];
         cards.extend(sources.iter().map(|c| c.1.clone()));

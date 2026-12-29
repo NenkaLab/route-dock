@@ -39,7 +39,7 @@ impl Level {
     }
 }
 
-/// An [`Entry`]'s card id when it is about the web app or the web dashboard: they have a view of their own.
+/// An [`Entry`]'s card id when it is about the web app: it has a view of their own.
 pub const WEB: &str = "web";
 /// so many of their lines are kept however much the cards write
 pub const WEB_KEEP: usize = 500;

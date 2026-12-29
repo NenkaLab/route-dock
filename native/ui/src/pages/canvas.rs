@@ -1002,6 +1002,9 @@ fn core_menu(
             out.push(groups::leave_entry(&page));
         }
         if e.action == "toggle" {
+            if running {
+                out.push(MenuEntry::item(tr("Restart"), core("restart".into())).icon("sync"));
+            }
             out.extend(lines::card_entries(n, &page));
         }
         if e.action == "fill" {

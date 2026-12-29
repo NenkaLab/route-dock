@@ -215,6 +215,30 @@ impl HomePage {
         list(c.surface_container, [if more.is_empty() { row } else { row.supporting(more) }])
     }
 
+    /// In a browser: each with a button that runs it (they are made and edited on the PC).
+    fn runs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = *Theme::colors(cx);
+        list(
+            c.surface_container,
+            self.home.routines.iter().map(|r| {
+                let id = r.id.clone();
+                let run = Button::new(SharedString::from(format!("run-{id}")), tr("Run now"))
+                    .icon("play_arrow")
+                    .style(ButtonStyle::Text)
+                    .disabled(r.running)
+                    .on_click(cx.listener(move |this, _, _, _| this.send(json!({"cmd": "routine_run", "id": id}))));
+                let row =
+                    ListItem::new(SharedString::from(format!("routine-{}", r.id)), r.name.clone()).leading("bolt");
+                let row = match (r.running, r.active) {
+                    (true, _) => row.supporting(tr("Running")),
+                    (_, true) => row.supporting(tr("Active")),
+                    _ => row,
+                };
+                row.actions([run])
+            }),
+        )
+    }
+
     fn send(&self, v: Value) {
         if let Some(c) = &self.core {
             c.send(&v);
@@ -427,6 +451,7 @@ impl Render for HomePage {
             .children(self.vms(cx))
             .child(self.profiles.clone())
             .when(!crate::WEB, |d| d.child(section(tr("Routines"), cx).child(self.routines(cx))))
+            .when(!self.home.routines.is_empty(), |d| d.child(section(tr("Routines"), cx).child(self.runs(cx))))
     }
 }
 
@@ -449,14 +474,21 @@ mod tests {
         cx.run_until_parked();
         page.update(cx, |p, cx| {
             p.core_event(
-                &json!({"ev": "hello", "settings": {"app_on": true},
+                &json!({"ev": "hello", "settings": {"app_on": true,
+                    "routine_names": [{"id": "r", "name": "Night", "active": true, "running": false}]},
                     "cards": [{"id": "a", "name": "Mixed", "summary": "SOCKS5 :1", "state": "error", "error": "taken"}],
                     "canvas": {"nodes": [{"key": "s", "title": "Work", "switch": true, "switch_to": "Tokyo"}]}}),
                 cx,
             )
         });
         cx.run_until_parked();
-        page.read_with(cx, |p, _| assert!(p.home.app_on && p.home.switches.len() == 1));
+        page.read_with(cx, |p, _| assert!(p.home.app_on && p.home.switches.len() == 1 && p.home.routines[0].active));
+        page.update(cx, |p, cx| {
+            let v = json!({"ev": "settings", "settings": {"routine_names": [{"id": "r", "name": "Night", "running": true}]}});
+            p.core_event(&v, cx);
+            assert!(p.home.routines[0].running && !p.home.routines[0].active);
+        });
+        cx.run_until_parked();
         page.update(cx, |p, cx| {
             assert!(p.stop_all(cx).is_none(), "none runs");
             p.core_event(&json!({"ev": "card", "card": {"id": "a", "state": "running"}}), cx);

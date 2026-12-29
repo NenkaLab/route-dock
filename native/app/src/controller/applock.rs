@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 62] = [
+const CHANGE_CMDS: [&str; 79] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -70,16 +70,33 @@ const CHANGE_CMDS: [&str; 62] = [
     "pc_restore",
     "sub_serve_rotate",
     "web_app",
-    "web_app_instead",
     "web_app_rotate",
     "web_app_sign_out",
+    "web_app_account_add",
+    "web_app_account_edit",
+    "web_app_account_password",
+    "web_app_account_remove",
+    "web_app_account_heard",
+    "web_app_account_code_off",
+    "web_app_account_keys_off",
+    "web_ask_answer",
+    "web_app_join_yes",
+    "web_app_join_no",
+    "web_app_devices",
+    "web_app_device_edit",
+    "web_app_device_remove",
+    "web_app_device_keep",
+    "web_app_temp_end",
+    "web_app_certs",
+    "web_app_cert_make",
+    "web_app_cert_remove",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
 // (`ctl` checks its own: reading is allowed)
 const LOCKED_CMDS: [&str; 7] = ["open_window", "restart", "edit_close", "usage_series", "connections", "quit", "ctl"];
 
-/// `routedock-ctl` and dashboard commands that only read
+/// `routedock-ctl` commands that only read
 const CTL_READ: [&str; 3] = ["status", "profile", "profiles"];
 
 #[derive(Default)]
@@ -554,7 +571,7 @@ impl Controller {
         false
     }
 
-    /// `routedock-ctl` and the web dashboard: only reading while locked
+    /// `routedock-ctl`: only reading while locked
     pub(super) fn lock_allows_ctl(&self, args: &[&str]) -> Result<(), String> {
         // (a file opened while locked waits for the window to be unlocked)
         let read = args.first().is_some_and(|a| CTL_READ.contains(a) && args.len() == 1);
@@ -702,7 +719,7 @@ impl Controller {
         self.lock_opened(keys, vault, false);
         self.load();
         self.apply_subserve();
-        self.apply_webui();
+        self.apply_webapp();
         self.resend_hello();
         self.lock_broadcast();
     }
@@ -773,6 +790,7 @@ impl Controller {
             PathBuf::from(format!("{}.broken", c.display())),
             routedock_core::profiles::dir_of(c),
             routedock_core::prefabs::path_of(c),
+            routedock_core::webaccount::path_of(c),
         ]
     }
 
@@ -894,7 +912,8 @@ impl Controller {
                 match r {
                     Ok(keys) => {
                         // (unlocked with the window open: a change being confirmed; the panel only opens)
-                        let change = !panel && !self.ui_locked();
+                        let notice = self.clients.get(&n).is_some_and(|c| c.notice);
+                        let change = notice || !panel && !self.ui_locked();
                         if Vault::load(&dir).is_ok_and(|v| v.otp_needed(&keys, change)) {
                             self.lock.otp_wait = Some(OtpWait { n, keys, disable: false, tray: panel });
                             self.send_to(n, &json!({"ev": "lock_otp", "lock": self.lock_json()}));
@@ -949,6 +968,10 @@ impl Controller {
                     Some(&keys),
                 ) + routedock_core::prefabs::rewrite(
                     &routedock_core::prefabs::path_of(&self.config_path),
+                    None,
+                    Some(&keys),
+                ) + routedock_core::webaccount::rewrite(
+                    &routedock_core::webaccount::path_of(&self.config_path),
                     None,
                     Some(&keys),
                 ) + routedock_core::tls::rewrite_keys(&self.data_dir().join("certs"), None, Some(&keys));
@@ -1008,7 +1031,7 @@ impl Controller {
             // the settings for the first time: read, the cards start, the windows start over
             self.load();
             self.apply_subserve();
-            self.apply_webui();
+            self.apply_webapp();
             self.resend_hello();
         }
         self.lock_broadcast();
@@ -1041,6 +1064,9 @@ impl Controller {
         if self.clients.get(&n).is_some_and(|c| c.ask) {
             return self.shortcut_unlocked(keys);
         }
+        if self.clients.get(&n).is_some_and(|c| c.notice) {
+            return self.notice_unlocked(n, &keys);
+        }
         let Ok(vault) = Vault::load(&self.lock_dir()) else { return };
         let was_open = self.lock.data_open;
         self.lock_opened(keys, &vault, false);
@@ -1050,10 +1076,34 @@ impl Controller {
         if !was_open {
             self.load();
             self.apply_subserve();
-            self.apply_webui();
+            self.apply_webapp();
             self.resend_hello();
         }
         self.lock_broadcast();
+    }
+
+    /// The window that tells of the web app's requests sends an answer. Letting somebody in, or a change through, takes
+    /// what a change of the settings takes; nothing else is unlocked by it.
+    pub(super) fn notice_command(&mut self, n: u64, v: &Value) {
+        let free = !self.lock.enabled || v["answer"] == "no" || v["answer"] == "seen";
+        if self.lock.data_open && (free || self.lock.may_change && self.lock.grace()) {
+            return self.do_command(n, v);
+        }
+        self.lock.pending.insert(n, vec![v.clone()]);
+        let msg = json!({"ev": "lock_confirm", "admin": self.lock.admin_separate, "lock": self.lock_json()});
+        self.send_to(n, &msg);
+    }
+
+    fn notice_unlocked(&mut self, n: u64, keys: &Keys) {
+        let may = Vault::load(&self.lock_dir()).is_ok_and(|v| v.may_change(keys));
+        if !may || !self.lock.data_open {
+            let msg =
+                json!({"ev": "lock_error", "code": "admin_needed", "wait": 0, "left": null, "lock": self.lock_json()});
+            return self.send_to(n, &msg);
+        }
+        for v in self.lock.pending.remove(&n).unwrap_or_default() {
+            self.do_command(n, &v);
+        }
     }
 
     /// too many wrong tries: the settings are gone, RouteDock starts over without a lock
@@ -1082,6 +1132,10 @@ impl Controller {
             None,
         ) + routedock_core::prefabs::rewrite(
             &routedock_core::prefabs::path_of(&self.config_path),
+            Some(&keys),
+            None,
+        ) + routedock_core::webaccount::rewrite(
+            &routedock_core::webaccount::path_of(&self.config_path),
             Some(&keys),
             None,
         ) + routedock_core::tls::rewrite_keys(&self.data_dir().join("certs"), Some(&keys), None);

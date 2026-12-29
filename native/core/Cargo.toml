@@ -48,7 +48,13 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 argon2 = "0.5"
 zeroize = "1"
 bip39 = { version = "2", default-features = false, features = ["std"] }
+# the web app's accounts (pake.rs): OPAQUE, the password never sent
+opaque-ke = { version = "4.0.1", default-features = false, features = ["argon2", "ristretto255"] }
 p521 = { version = "0.14.1", features = ["arithmetic", "ecdsa"] }
+# the files with a device's certificate (webcert.rs)
+aes = "0.9"
+yasna = "0.6"
+cbc = { version = "0.2", features = ["alloc"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

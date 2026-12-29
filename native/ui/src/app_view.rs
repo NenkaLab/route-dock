@@ -64,6 +64,8 @@ pub struct AppView {
     editor_in: Vec<EditorIn>,
     /// another page, or something on the canvas, was asked for with unsaved changes in the editor
     leaving: Option<Leaving>,
+    /// the dashboard was on before it was taken out: said once (false: on its way out)
+    dash_gone: Option<bool>,
     /// where to go once the editor's changes are saved
     after_save: Option<Goal>,
     /// a client's QR code the core asked to show: (title, text)
@@ -73,6 +75,12 @@ pub struct AppView {
     focus_before: Option<Option<FocusHandle>>,
     /// the app lock's layer over the window; while it is locked nothing under it is drawn
     lock: Entity<LockGate>,
+    /// what other browsers ask an account that may approve (the PC has a window for them)
+    asks: Entity<crate::asks::Asks>,
+    /// a browser's own account
+    me: Entity<crate::myaccount::MyAccount>,
+    /// it is signed in with one
+    has_account: bool,
     /// the title bar's opacity popup: shown, or on its way out; and where the keyboard was before it
     opacity: Option<bool>,
     opacity_from: Option<FocusHandle>,
@@ -134,12 +142,26 @@ impl AppView {
             let (core, home) = (core.clone(), focus.clone());
             cx.new(|cx| LockGate::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), home, cx))
         };
+        let asks = {
+            let core = core.clone();
+            cx.new(|_| crate::asks::Asks::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), false))
+        };
+        cx.observe(&asks, |_, _, cx| cx.notify()).detach();
+        let me = {
+            let core = core.clone();
+            cx.new(|cx| {
+                crate::myaccount::MyAccount::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), cx)
+            })
+        };
+        cx.observe(&me, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&lock, |this, _, e: &Refused, cx| this.snack(e.0.clone(), true, 6.0, cx)).detach();
         cx.subscribe(&settings, |this, _, e: &crate::pages::settings::Tell, cx| this.core_event(&e.0, cx)).detach();
         // (the lock settings' dialogs are drawn by this view, and the page's own question)
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         let lock_page = settings.read(cx).lock.clone();
         cx.observe(&lock_page, |_, _, cx| cx.notify()).detach();
+        let accounts = settings.read(cx).accounts.clone();
+        cx.observe(&accounts, |_, _, cx| cx.notify()).detach();
         // (locked or open again: what is under it goes or comes back)
         cx.observe(&lock, |_, _, cx| cx.notify()).detach();
         let stats = cx.new(|_| StatsPage::new(core.clone()));
@@ -235,11 +257,15 @@ impl AppView {
             editor: None,
             editor_in: Vec::new(),
             leaving: None,
+            dash_gone: None,
             after_save: None,
             qr: None,
             dialog_focus: cx.focus_handle(),
             focus_before: None,
             lock,
+            asks,
+            me,
+            has_account: false,
             opacity: None,
             opacity_from: None,
             opacity_focus: cx.focus_handle(),
@@ -272,6 +298,9 @@ impl AppView {
     fn web_state(&mut self, v: &serde_json::Value, cx: &mut Context<Self>) {
         let Some(admin) = v["admin"].as_str() else { return };
         self.web_settings = admin != "off";
+        if let Some(temp) = v["temp"].as_bool() {
+            self.has_account = !temp;
+        }
         if !self.pages().contains(&self.page) {
             self.page = 0;
         }
@@ -293,6 +322,9 @@ impl AppView {
             p.show_routines(n, active, cx);
             p.show_vms(vms, cx);
         });
+        if !WEB && v["values"]["web_ui_gone"] == true && self.dash_gone.is_none() {
+            self.dash_gone = Some(true);
+        }
         if let Some(on) = v["values"]["close_exits"].as_bool() {
             self.close_exits = on;
         }
@@ -331,6 +363,7 @@ impl AppView {
         let only_state = serde_json::json!({"ev": "lock", "lock": v["lock"]});
         self.lock.update(cx, |l, cx| l.core_event(if to_page { &only_state } else { v }, cx));
         if self.lock.read(cx).locked() {
+            self.me.update(cx, |a, cx| a.close(cx));
             self.file.update(cx, |f, _| f.put_away());
             self.qr = None;
             self.focus_before = None;
@@ -510,6 +543,40 @@ impl AppView {
                 let _ = this.update(cx, |this, cx| this.answer_leaving(it, window, cx));
             },
         ))
+    }
+
+    fn dash_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use routedock_core::i18n::tr;
+        let shown = self.dash_gone?;
+        let this = cx.entity().downgrade();
+        Some(ui::dialog::choice(
+            "dash-gone",
+            tr("The web dashboard is gone"),
+            tr(
+                "The web app takes its place, with an account for each person. It is off until you turn it on in Settings > Remote access.",
+            ),
+            [("Close", false), ("Open settings", true)].map(|(label, it)| (tr(label).into(), it)),
+            shown,
+            move |open, window, cx| {
+                let _ = this.update(cx, |this, cx| this.dash_told(open, window, cx));
+            },
+        ))
+    }
+
+    fn dash_told(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dash_gone != Some(true) {
+            return;
+        }
+        self.dash_gone = Some(false);
+        self.after_exit(cx, |this| this.dash_gone = None);
+        if let Some(core) = &self.core {
+            core.send(&serde_json::json!({"cmd": "web_app_told"}));
+        }
+        if open {
+            self.settings.update(cx, |p, cx| p.show(crate::work::settings::Tab::Remote, cx));
+            self.turn_to(SETTINGS_PAGE, window, cx);
+        }
+        cx.notify();
     }
 
     /// Runs `f` once what is leaving has gone (`motion::EXIT` from now).
@@ -698,9 +765,17 @@ impl AppView {
             }
             "log" => self.logs.update(cx, |p, cx| p.core_event(v, cx)),
             "conn_sites" | "conn_start" | "conn_result" | "conn_done" => self.conn_event(v, cx),
-            "lock" | "lock_confirm" | "lock_error" | "lock_otp" => self.lock_event(v, cx),
+            "web_code_new" if v["signing"] == true => self.lock.update(cx, |l, cx| l.core_event(v, cx)),
+            "lock_error" if self.me.read(cx).takes_code() && !self.lock.read(cx).asks() => {
+                self.me.update(cx, |a, cx| a.core_event(v, cx));
+            }
+            "web_me" | "web_me_done" | "web_me_error" | "web_code_new" => {
+                self.me.update(cx, |a, cx| a.core_event(v, cx));
+            }
+            "lock" | "lock_confirm" | "lock_error" | "lock_otp" | "lock_new" | "lock_told" => self.lock_event(v, cx),
             // a change was not confirmed: what waited for it waits no more (the board and settings come anew)
             "lock_refused" => {
+                self.asks.update(cx, |a, cx| a.again(cx));
                 self.after_save = None;
                 self.settings.update(cx, |p, _| p.save_refused());
                 self.wizard.update(cx, |w, cx| w.refused(cx));
@@ -717,6 +792,10 @@ impl AppView {
             }
             "about" => self.settings.update(cx, |p, cx| p.core_about(&v["about"], cx)),
             "bypass_consent" => self.settings.update(cx, |p, cx| p.vm_consent(v, cx)),
+            "web_asks" => self.asks.update(cx, |a, cx| a.set(&v["list"], cx)),
+            "web_account_done" | "web_account_error" | "web_cert_made" => {
+                self.settings.update(cx, |p, cx| p.account_event(v, cx))
+            }
             "web_cert" | "web_acme" => self.settings.update(cx, |p, cx| p.remote_event(v, cx)),
             "flow" => {
                 self.canvas.update(cx, |p, cx| {
@@ -962,6 +1041,12 @@ impl AppView {
         let name = self.bar_title(menu.is_some(), hidden);
         let named = menu.is_some();
         let update = if hidden { None } else { self.settings.read(cx).update_waiting() };
+        let me = (self.has_account && !hidden).then(|| {
+            ui::IconButton::new("title-me", "person", tr("My account")).on_click(cx.listener(|this, _, window, cx| {
+                let before = window.focused(cx);
+                this.me.update(cx, |a, cx| a.open(before, cx));
+            }))
+        });
         div()
             .id("titlebar")
             .flex()
@@ -998,6 +1083,7 @@ impl AppView {
             )
             // (only while there is a newer version, and then the bar's one filled button; with its word where there is
             // room for it)
+            .children(me)
             .when_some(update, |d, name| {
                 let settings = self.settings.clone();
                 let show = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1142,7 +1228,11 @@ impl Render for AppView {
         let wizard = if hidden { None } else { self.wizard.update(cx, |w, cx| w.dialog(cx)) };
         let file = if hidden { None } else { self.file.update(cx, |f, cx| f.dialog(window, cx)) };
         let consent = if hidden { None } else { self.settings.update(cx, |p, cx| p.vm_dialog(cx)) };
+        let accounts = self.settings.read(cx).accounts.clone();
+        let account = if hidden { None } else { accounts.update(cx, |a, cx| a.dialog(window, cx)) };
+        let me = if hidden { None } else { self.me.update(cx, |a, cx| a.dialog(window, cx)) };
         let leave = if hidden { None } else { self.leave_dialog(cx) };
+        let dash = if hidden { None } else { self.dash_dialog(cx) };
         let lock_dialog = if hidden { None } else { lock_page.update(cx, |p, cx| p.dialog(window, cx)) };
 
         // (what is at the page's lower edge, which a message goes over)
@@ -1167,6 +1257,8 @@ impl Render for AppView {
             || consent.is_some()
             || lock_dialog.is_some()
             || leave.is_some()
+            || dash.is_some()
+            || me.is_some()
             || self.qr.is_some()
             || over.is_some();
 
@@ -1240,13 +1332,19 @@ impl Render for AppView {
             .children(file)
             .children(over)
             .children(lock_dialog)
+            .children(account)
+            .children(me)
             .children(question)
             .children(profile)
             .children(routine)
             .children(leave)
+            .children(dash)
             .children(consent)
             .children(update)
             .children(welcome)
+            .when(!hidden && !self.asks.read(cx).is_empty() && !self.lock.read(cx).asks(), |d| {
+                d.child(self.asks.clone())
+            })
             .child(self.lock.clone())
             .children(self.opacity_popup(cx))
             .when_some(self.qr_dialog(cx), |d, dialog| {
@@ -1334,6 +1432,7 @@ fn connect_core(
                         let _ = this.update(cx, |this, cx| {
                             this.awaiting_core = false;
                             this.web_state(&v["web"], cx);
+                            this.asks.update(cx, |a, cx| a.set(&serde_json::Value::Null, cx));
                             this.core_profiles(&v["profiles"], cx);
                             this.settings.update(cx, |p, cx| {
                                 p.update_event(&v, cx);
@@ -1429,7 +1528,7 @@ const CANVAS_PAGE: usize = 3;
 const ROUTINES_PAGE: usize = 4;
 const NETWORK_PAGE: usize = 5;
 const LOGS_PAGE: usize = 6;
-const SETTINGS_PAGE: usize = 7;
+pub const SETTINGS_PAGE: usize = 7;
 
 /// The page the tray means by the number it gives.
 fn page_of(tray: u64) -> usize {

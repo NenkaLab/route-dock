@@ -93,6 +93,98 @@ pub fn running_programs_with_paths() -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// What the network calls the device at `ip` (None: nothing). It can take seconds, and whoever answers can say anything.
+pub fn device_name(ip: std::net::IpAddr) -> Option<String> {
+    let name = named::ask(ip)?;
+    // (the network's own part says nothing of the device; an address is no name)
+    let name = if name.parse::<std::net::IpAddr>().is_ok() { return None } else { name.split('.').next()? };
+    let name: String = name.chars().filter(|c| !c.is_control()).take(63).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(windows)]
+mod named {
+    use std::net::IpAddr;
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, GetNameInfoW, NI_NAMEREQD, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+    };
+
+    pub fn ask(ip: IpAddr) -> Option<String> {
+        // (it starts Winsock)
+        drop(std::net::UdpSocket::bind(("127.0.0.1", 0)));
+        let mut out = [0u16; 256];
+        let call = |at: *const SOCKADDR, size: usize, out: &mut [u16]| {
+            // SAFETY: `at` points to a whole address of `size` bytes, `out` is as long as is said
+            unsafe {
+                GetNameInfoW(
+                    at,
+                    size as i32,
+                    out.as_mut_ptr(),
+                    out.len() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    NI_NAMEREQD as i32,
+                )
+            }
+        };
+        let r = match ip {
+            IpAddr::V4(a) => {
+                let mut at = SOCKADDR_IN { sin_family: AF_INET, ..Default::default() };
+                at.sin_addr.S_un.S_addr = u32::from_ne_bytes(a.octets());
+                call((&raw const at).cast(), size_of_val(&at), &mut out)
+            }
+            IpAddr::V6(a) => {
+                let mut at = SOCKADDR_IN6 { sin6_family: AF_INET6, ..Default::default() };
+                at.sin6_addr.u.Byte = a.octets();
+                call((&raw const at).cast(), size_of_val(&at), &mut out)
+            }
+        };
+        let end = out.iter().position(|c| *c == 0)?;
+        (r == 0).then(|| String::from_utf16_lossy(&out[..end]))
+    }
+}
+
+#[cfg(not(windows))]
+mod named {
+    use std::net::IpAddr;
+
+    pub fn ask(ip: IpAddr) -> Option<String> {
+        let mut out = [0u8; 256];
+        let call = |at: *const libc::sockaddr, size: usize, out: &mut [u8]| {
+            // SAFETY: `at` points to a whole address of `size` bytes, `out` is as long as is said
+            unsafe {
+                libc::getnameinfo(
+                    at,
+                    size as libc::socklen_t,
+                    out.as_mut_ptr().cast(),
+                    out.len() as _,
+                    std::ptr::null_mut(),
+                    0,
+                    libc::NI_NAMEREQD,
+                )
+            }
+        };
+        let r = match ip {
+            IpAddr::V4(a) => {
+                // SAFETY: a plain C structure, for which zeros are fine
+                let mut at: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+                at.sin_family = libc::AF_INET as _;
+                at.sin_addr.s_addr = u32::from_ne_bytes(a.octets());
+                call((&raw const at).cast(), size_of_val(&at), &mut out)
+            }
+            IpAddr::V6(a) => {
+                // SAFETY: as above
+                let mut at: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+                at.sin6_family = libc::AF_INET6 as _;
+                at.sin6_addr.s6_addr = a.octets();
+                call((&raw const at).cast(), size_of_val(&at), &mut out)
+            }
+        };
+        let end = out.iter().position(|c| *c == 0)?;
+        (r == 0).then(|| String::from_utf8_lossy(&out[..end]).into_owned())
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{Adapter, Iface};

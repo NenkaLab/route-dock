@@ -14,7 +14,7 @@ use wasm_bindgen::{JsCast as _, prelude::Closure};
 use web_sys::{Event, MessageEvent, StorageEvent, WebSocket};
 use web_time::Instant;
 
-use crate::webown::Own;
+use crate::{webown::Own, websign::Sign};
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
 /// (a tab's own, gone with it)
@@ -232,33 +232,55 @@ async fn talk(
     let out = socket.clone();
     let commands = commands.clone();
     let mut sending = None;
+    let sign = Rc::new(RefCell::new(Sign::default()));
     while let Ok(n) = news.recv().await {
         heard.set(Instant::now());
         match n {
-            News::Open => {
-                let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept()}));
-                let _ = out.send_with_str(&hello.to_string());
-                let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
-                sending = Some(cx.spawn(async move |_| {
-                    while let Ok(v) = commands.recv().await {
-                        let done = own.borrow_mut().take(&v);
-                        if done.keep {
-                            keep_own(&own.borrow().kept());
-                        }
-                        for v in done.show {
-                            let _ = to_app.try_send(v);
-                        }
-                        for v in done.send {
-                            let _ = out.send_with_str(&v.to_string());
-                        }
-                    }
-                }));
-            }
+            // (the core speaks first: what to sign)
+            News::Open => {}
             News::Text(text) => {
                 let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
                 match v["ev"].as_str().unwrap_or("") {
                     "web_session" => keep(v["session"].as_str().unwrap_or("")),
                     "web_ping" => {}
+                    ev if Sign::mine(ev) => {
+                        // (it takes a phone a second: what the screen shows meanwhile is drawn first)
+                        cx.background_executor().timer(Duration::from_millis(60)).await;
+                        if let Some(answer) = sign.borrow_mut().heard(&v) {
+                            let _ = out.send_with_str(&answer.to_string());
+                        }
+                    }
+                    // (it waits for the user, and the line goes on meanwhile)
+                    "web_key_do" => {
+                        let out = out.clone();
+                        cx.spawn(async move |_| {
+                            let answer = crate::webkey::passkey(&v).await;
+                            let _ = out.send_with_str(&answer.to_string());
+                        })
+                        .detach();
+                    }
+                    "web_nonce" => {
+                        let device = crate::webkey::device().await;
+                        let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));
+                        let hello = crate::webkey::sign(hello, v["nonce"].as_str().unwrap_or("")).await;
+                        let _ = out.send_with_str(&hello.to_string());
+                        let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
+                        let sign = sign.clone();
+                        sending = Some(cx.spawn(async move |_| {
+                            while let Ok(v) = commands.recv().await {
+                                let done = own.borrow_mut().take(&v);
+                                if done.keep {
+                                    keep_own(&own.borrow().kept());
+                                }
+                                for v in done.show {
+                                    let _ = to_app.try_send(v);
+                                }
+                                for v in done.send.into_iter().filter_map(|v| sign.borrow_mut().out(v)) {
+                                    let _ = out.send_with_str(&v.to_string());
+                                }
+                            }
+                        }));
+                    }
                     // (the page says itself why it is closed)
                     "web_closed" => {
                         reload();

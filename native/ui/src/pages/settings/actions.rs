@@ -120,16 +120,16 @@ impl SettingsPage {
             Do::ShowUpdate => self.show_update(cx),
             Do::GetCert => self.send(json!({"cmd": "web_ui_acme_issue"})),
             Do::ReadCert => self.send(json!({"cmd": "web_ui_cert_read", "path": self.settings.cert_to_read()})),
-            Do::SignOutAll => self.ask(
-                tr("Sign out every browser from the dashboard?"),
-                tr("Sign out every device"),
-                json!({"cmd": "web_ui_sign_out_all"}),
-                window.focused(cx),
-                cx,
-            ),
             Do::WebAppOff => self.send(json!({"cmd": "web_app", "on": false})),
-            Do::WebAppInstead => self.send(json!({"cmd": "web_app_instead"})),
             Do::WebAppSignOut => self.send(json!({"cmd": "web_app_sign_out"})),
+            Do::AddAccount => {
+                let (first, before) = (self.settings.accounts().is_empty(), window.focused(cx));
+                self.accounts.update(cx, |a, cx| a.add(first, before, cx));
+            }
+            Do::MakeCert => {
+                let before = window.focused(cx);
+                self.make_cert(before, cx);
+            }
             Do::AllowFirewall => self.send(json!({"cmd": "firewall_allow"})),
             Do::Restart => self.send(json!({"cmd": "restart", "app": true})),
             Do::DeleteLogs => self.ask(

@@ -81,8 +81,19 @@ pub struct SwitchBlock {
     pub to: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutineRow {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    /// its steps are being done now
+    pub running: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Home {
+    /// in a browser: the routines it may run
+    pub routines: Vec<RoutineRow>,
     pub app_on: bool,
     pub cards: Vec<Card>,
     pub switches: Vec<SwitchBlock>,
@@ -104,6 +115,19 @@ impl Home {
         let before = self.clone();
         match v["ev"].as_str().unwrap_or("") {
             ev @ ("hello" | "graph" | "settings") => {
+                if let Some(all) = v["settings"]["routine_names"].as_array() {
+                    let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+                    self.routines = (all.iter())
+                        .map(|r| RoutineRow {
+                            id: text(r, "id"),
+                            name: Some(text(r, "name"))
+                                .filter(|n| !n.trim().is_empty())
+                                .unwrap_or_else(|| tr("New routine")),
+                            active: r["active"] == true,
+                            running: r["running"] == true,
+                        })
+                        .collect();
+                }
                 if let Some(on) = v["settings"]["app_on"].as_bool() {
                     self.app_on = on;
                 }

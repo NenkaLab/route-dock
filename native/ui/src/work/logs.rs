@@ -30,7 +30,7 @@ pub const KINDS: [(&str, &[&str]); 11] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub seq: u64,
-    /// the card it is about ("": the app, `WEB`: the web app or the web dashboard)
+    /// the card it is about ("": the app, `WEB`: the web app)
     pub card: String,
     pub time: String,
     pub level: String,

@@ -2325,101 +2325,76 @@ fn import_a_whole_config() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// the web dashboard: its state lists the card; its "start" starts it (as routedock-ctl would); a wrong secret
-/// gets nothing
+/// Settings of a version that had the web dashboard, with it on: they start without a word of what is not known any
+/// more, nothing listens there, the certificate's settings stay, and the user is told once
 #[test]
-fn web_dashboard_controls_cards() {
-    use std::io::{Read, Write};
+fn settings_with_the_old_dashboard_on_are_read() {
     let _serial = serial();
-    let home = std::env::temp_dir().join(format!("routedock-web-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("routedock-olddash-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let path = home.join("config.json");
-    let wport = free_port();
-    let exe = singbox();
-    let settings = json!({"version": 3, "global": {"singbox_path": exe.as_ref().map(|e| e.display().to_string()).unwrap_or_default(), "web_ui": true, "web_ui_port": wport, "web_ui_secret": "s3cr3t-s3cr3t",
-            "web_ui_host": "127.0.0.1", "welcome_done": true},
-        "graph": {
-        "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": free_port(), "limit_gb": 5}}],
-        "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
+    let port = free_port();
+    let settings = json!({"version": 3, "global": {"language": "en", "web_ui": true, "web_ui_port": port,
+            "web_ui_port_auto": true, "web_ui_secret": "s3cr3t-s3cr3t", "web_ui_host": "127.0.0.1", "web_ui_login": true,
+            "web_ui_pass_hash": "x", "web_ui_key_hash": "y", "web_ui_remember_days": 30, "web_ui_sessions": [{"id": "z"}],
+            "web_ui_tls": "self", "web_ui_cert_names": "rd.example", "welcome_done": true},
+        "graph": {"inbounds": [], "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
     std::fs::write(&path, settings.to_string()).unwrap();
     routedock_core::singbox::guard::set_run_dir(home.join("run"));
     let h = controller::spawn(path.clone()).unwrap();
     let (mut w, rx) = connect(&h, &h.token);
     let hello = expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
-    // listening on 127.0.0.1: the address shown is that one; an address that is not one is refused
-    let vals = hello["settings"]["values"].clone();
-    assert_eq!(vals["web_ui_host"], "127.0.0.1");
-    assert_eq!(vals["web_ui_url"], format!("http://127.0.0.1:{wport}/s3cr3t-s3cr3t/"));
-    let mut bad = vals.clone();
-    bad["web_ui_host"] = json!("my-pc");
-    ipc::send(&mut w, &json!({"cmd": "settings_save", "values": bad})).unwrap();
-    assert!(
-        expect(&rx, 5, |v| v["ev"] == "error" && v["message"].as_str().unwrap().starts_with("Dashboard listens on"))
-            .is_some()
-    );
-    let http = |req: String| {
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", wport)).unwrap();
-        s.write_all(req.as_bytes()).unwrap();
-        let mut out = String::new();
-        let _ = s.read_to_string(&mut out);
-        out
-    };
-    let state = || {
-        let r = http("GET /s3cr3t-s3cr3t/state HTTP/1.1\r\nConnection: close\r\n\r\n".into());
-        serde_json::from_str::<Value>(r.split("\r\n\r\n").nth(1).unwrap()).unwrap()
-    };
-    let s = state();
-    assert_eq!(s["cards"][0]["name"], "web");
-    assert_eq!(s["cards"][0]["state"], "stopped");
-    // the Statistics tab: made from the first question on, with the card's limit
-    let stats = |range: &str| {
-        let until = Instant::now() + Duration::from_secs(5);
-        loop {
-            let r = http(format!("GET /s3cr3t-s3cr3t/stats/{range} HTTP/1.1\r\nConnection: close\r\n\r\n"));
-            let v: Value = serde_json::from_str(r.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-            if v["range"] == range {
-                return v;
-            }
-            assert!(Instant::now() < until, "no statistics: {r}");
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    };
-    for (range, points) in [("hour", 60), ("day", 24), ("month", 30)] {
-        let v = stats(range);
-        assert_eq!(v["all"]["values"].as_array().unwrap().len(), points, "{range}");
-        assert_eq!(v["cards"][0]["values"].as_array().unwrap().len(), points, "{range}");
-        assert_eq!(v["exits"][0]["name"], "Direct");
-    }
-    let v = stats("live");
-    assert_eq!(v["cards"][0]["name"], "web");
-    assert_eq!(v["cards"][0]["running"], false);
-    assert_eq!(v["cards"][0]["month"], json!([0.0, 0.0]));
-    assert_eq!(v["cards"][0]["limit"].as_f64(), Some(5.0 * 1024f64.powi(3)), "{v}");
-    assert!(http("GET /wrong/state HTTP/1.1\r\nConnection: close\r\n\r\n".into()).starts_with("HTTP/1.1 404"));
-    if exe.is_none() {
-        eprintln!("sing-box not found: start not tried");
-        h.quit(Duration::from_secs(10));
-        return;
-    }
-    let body = r#"{"args":["start","a1"]}"#;
-    let r = http(format!(
-        "POST /s3cr3t-s3cr3t/do HTTP/1.1\r\nConnection: close\r\nX-RouteDock: 1\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    ));
-    assert!(r.starts_with("HTTP/1.1 202"), "{r}");
-    let until = Instant::now() + Duration::from_secs(20);
-    while state()["cards"][0]["state"] != "running" && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    assert_eq!(state()["cards"][0]["state"], "running");
+    let vals = &hello["settings"]["values"];
+    assert_eq!((&vals["web_ui_gone"], &vals["web_app"]), (&json!(true), &json!("off")));
+    assert_eq!((&vals["web_ui_tls"], &vals["web_ui_cert_names"]), (&json!(1), &json!("rd.example")));
+    assert_eq!(hello["graph"]["outbounds"][0]["name"].as_str().unwrap_or("Direct"), "Direct");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens there");
+    ipc::send(&mut w, &json!({"cmd": "web_app_told"})).unwrap();
+    expect(&rx, 5, |v| v["settings"]["values"]["web_ui_gone"] == false).expect("told");
     h.quit(Duration::from_secs(10));
+    let global = serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap()).unwrap()["global"].take();
+    assert_eq!((&global["web_ui"], &global["web_ui_tls"]), (&json!(false), &json!("self")));
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The dashboard's connections, with sign-in on: two through a card are listed, one of them is closed
+/// `routedock-ctl`'s words for a card's own settings and the app's
 #[test]
-fn web_dashboard_lists_and_closes_connections() {
+fn ctl_edits_a_card_and_a_setting() {
+    let _serial = serial();
+    let home = std::env::temp_dir().join(format!("routedock-ctlmore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let path = home.join("config.json");
+    let (port, newport) = (free_port(), free_port());
+    let settings = json!({"version": 3, "global": {"language": "en", "welcome_done": true},
+        "graph": {
+        "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": port}}],
+        "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
+    std::fs::write(&path, settings.to_string()).unwrap();
+    routedock_core::singbox::guard::set_run_dir(home.join("run"));
+    let h = controller::spawn(path.clone()).unwrap();
+    let (_w, rx) = connect(&h, &h.token);
+    expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
+    let run = |a: &[&str]| routedock::ctl::send(&path, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(run(&["card", "a1", "port", &newport.to_string()]).0, 0);
+    assert_eq!(run(&["set", "watch-exits", "on"]).0, 0);
+    let (code, said) = run(&["test", "nothing"]);
+    assert!(code == 1 && said.contains("No card 'nothing'"), "{said}");
+    assert_eq!(run(&["card", "web", "name", "renamed"]).0, 0);
+    assert_eq!(run(&["card", "renamed", "port", "0"]).0, 1, "not a port");
+    assert_eq!(run(&["set", "nothing", "on"]).0, 1);
+    h.quit(Duration::from_secs(10));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let card = &saved["graph"]["inbounds"][0];
+    assert_eq!((&card["inbound"]["port"], &card["name"]), (&json!(newport), &json!("renamed")));
+    assert_eq!(saved["global"]["watch_exits"], json!(true));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Two connections through a card are listed, and one of them is closed
+#[test]
+fn one_of_two_connections_is_closed() {
     use std::io::{Read, Write};
     let _serial = serial();
     let Some(exe) = singbox() else {
@@ -2430,32 +2405,18 @@ fn web_dashboard_lists_and_closes_connections() {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let path = home.join("config.json");
-    let (wport, cport) = (free_port(), free_port());
-    let settings = json!({"version": 3, "global": {"singbox_path": exe.display().to_string(), "web_ui": true,
-            "web_ui_port": wport, "web_ui_secret": "s3cr3t-s3cr3t", "web_ui_host": "127.0.0.1", "welcome_done": true,
-            "web_ui_login": true, "web_ui_pass_hash": routedock_core::webui::hash_password("correct horse")},
+    let cport = free_port();
+    let settings = json!({"version": 3, "global": {"singbox_path": exe.display().to_string(), "welcome_done": true},
         "graph": {
         "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
         "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
     std::fs::write(&path, settings.to_string()).unwrap();
     routedock_core::singbox::guard::set_run_dir(home.join("run"));
     let h = controller::spawn(path.clone()).unwrap();
-    let (_w, rx) = connect(&h, &h.token);
+    let (mut w, rx) = connect(&h, &h.token);
     expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
-    let http = |method: &str, p: &str, extra: &str, body: &str| {
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", wport)).unwrap();
-        let len = body.len();
-        write!(s, "{method} /s3cr3t-s3cr3t/{p} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-RouteDock: 1\r\nContent-Length: {len}\r\n{extra}\r\n{body}").unwrap();
-        let mut out = String::new();
-        let _ = s.read_to_string(&mut out);
-        out
-    };
-    let json_of = |r: &str| serde_json::from_str::<Value>(r.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert!(http("GET", "conns", "", "").starts_with("HTTP/1.1 401"));
-    let token = json_of(&http("POST", "login", "", r#"{"password":"correct horse"}"#))["token"].clone();
-    let bearer = format!("Authorization: Bearer {}\r\n", token.as_str().unwrap());
-    let act = |args: Value| http("POST", "do", &bearer, &json!({"args": args}).to_string());
-    assert!(act(json!(["start", "a1"])).starts_with("HTTP/1.1 202"));
+    let ctl = |a: &[&str]| routedock::ctl::send(&path, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(ctl(&["start", "a1"]).0, 0);
 
     // a server that only takes connections, and two of them through the card
     let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -2482,10 +2443,11 @@ fn web_dashboard_lists_and_closes_connections() {
     };
     let (mut one, mut two) = (through(), through());
     let target = format!("127.0.0.1:{to}");
-    let listed = |want: usize| {
+    let mut listed = |want: usize| {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
-            let v = json_of(&http("GET", "conns", &bearer, ""));
+            ipc::send(&mut w, &json!({"cmd": "connections"})).unwrap();
+            let v = expect(&rx, 5, |v| v["ev"] == "connections").expect("the list");
             let list: Vec<Value> = v["list"]
                 .as_array()
                 .into_iter()
@@ -2503,18 +2465,16 @@ fn web_dashboard_lists_and_closes_connections() {
     let list = listed(2);
     for c in &list {
         assert_eq!((&c["card"], &c["card_name"], &c["exit_name"]), (&json!("a1"), &json!("web"), &json!("Direct")));
-        // (a program's folder names the user: only its name is told)
-        assert!(c["process"].is_null() && !c["program"].as_str().unwrap().contains(['/', '\\']), "{c}");
     }
     // ids that are not open close nothing (none at all would mean every one)
-    assert!(act(json!(["close-connections", "a1", "nope,../configs"])).starts_with("HTTP/1.1 202"));
+    ctl(&["close-connections", "a1", "nope,../configs"]);
     std::thread::sleep(Duration::from_millis(1500));
     let list = {
         assert_eq!(listed(2).len(), 2);
         list
     };
     let (gone, stays) = (list[0]["id"].as_str().unwrap(), &list[1]["id"]);
-    assert!(act(json!(["close-connections", "a1", gone])).starts_with("HTTP/1.1 202"));
+    assert_eq!(ctl(&["close-connections", "a1", gone]).0, 0);
     assert_eq!(&listed(1)[0]["id"], stays);
     // one of the two ends is really closed, the other still carries data
     let alive = [&mut one, &mut two]
@@ -2525,209 +2485,6 @@ fn web_dashboard_lists_and_closes_connections() {
         })
         .count();
     assert_eq!(alive, 1);
-    h.quit(Duration::from_secs(10));
-    let _ = std::fs::remove_dir_all(&home);
-}
-
-/// The dashboard with HTTPS (a self-signed certificate made for it) and sign-in: the address is https, plain
-/// HTTP is answered only for clients that cannot do HTTPS, the password signs in, a new address takes the old
-/// one away and signs everyone out; the dashboard's ctl words edit a card and a setting
-#[test]
-fn web_dashboard_https_sign_in_and_new_address() {
-    use std::io::{Read, Write};
-    let _serial = serial();
-    let home = std::env::temp_dir().join(format!("routedock-webtls-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let path = home.join("config.json");
-    let (wport, cport, newport) = (free_port(), free_port(), free_port());
-    let settings = json!({"version": 3, "global": {"web_ui": true, "web_ui_port": wport, "web_ui_secret": "s3cr3t-s3cr3t",
-            "web_ui_host": "127.0.0.1", "welcome_done": true, "web_ui_tls": "self", "web_ui_cert_names": "localhost",
-            "web_ui_login": true, "web_ui_pass_hash": routedock_core::webui::hash_password("correct horse")},
-        "graph": {
-        "inbounds": [{"id": "a1", "name": "web", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": cport}}],
-        "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
-    std::fs::write(&path, settings.to_string()).unwrap();
-    routedock_core::singbox::guard::set_run_dir(home.join("run"));
-    let mut h = controller::spawn(path.clone()).unwrap();
-    let (mut w, mut rx) = connect(&h, &h.token);
-    let hello = expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
-    let vals = hello["settings"]["values"].clone();
-    assert_eq!(vals["web_ui_url"], format!("https://127.0.0.1:{wport}/s3cr3t-s3cr3t/"));
-    assert_eq!(vals["web_ui_tls"], json!(1));
-    assert_eq!(vals["web_ui_pass_set"], json!(true));
-    assert!(vals["web_ui_cert"].as_str().unwrap().contains("localhost"), "{vals}");
-    let http = |req: String| {
-        let mut s = std::net::TcpStream::connect(("127.0.0.1", wport)).unwrap();
-        s.write_all(req.as_bytes()).unwrap();
-        let mut out = String::new();
-        let _ = s.read_to_string(&mut out);
-        out
-    };
-    let get = |p: &str, extra: &str| http(format!("GET {p} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n"));
-    let post = |p: &str, body: &str, extra: &str| {
-        http(format!(
-            "POST {p} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-RouteDock: 1\r\nContent-Length: {}\r\n{extra}\r\n{body}",
-            body.len()
-        ))
-    };
-    // a browser that can do HTTPS goes there; the rest are asked to sign in
-    assert!(get("/s3cr3t-s3cr3t/", "Upgrade-Insecure-Requests: 1\r\n").starts_with("HTTP/1.1 307"));
-    assert!(get("/s3cr3t-s3cr3t/state", "").starts_with("HTTP/1.1 401"));
-    let ok = post("/s3cr3t-s3cr3t/login", r#"{"password":"correct horse"}"#, "");
-    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
-    let token = serde_json::from_str::<Value>(ok.split("\r\n\r\n").nth(1).unwrap()).unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let bearer = format!("Authorization: Bearer {token}\r\n");
-    let st = get("/s3cr3t-s3cr3t/state", &bearer);
-    assert!(st.starts_with("HTTP/1.1 200") && st.contains("\"exits\"") && st.contains("\"log\""), "{st}");
-    // "remember this device": a cookie that still signs in after a restart
-    let rem = post("/s3cr3t-s3cr3t/login", r#"{"password":"correct horse","remember":true}"#, "");
-    let cookie = rem
-        .lines()
-        .find_map(|l| l.to_ascii_lowercase().starts_with("set-cookie:").then(|| l[11..].trim().to_string()))
-        .expect("a cookie");
-    let jar = format!("Cookie: {}\r\n", cookie.split(';').next().unwrap());
-    let until = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < until {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        if v["global"]["web_ui_sessions"].as_array().is_some_and(|a| !a.is_empty()) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    h.quit(Duration::from_secs(10));
-    drop(w);
-    std::net::TcpListener::bind(("127.0.0.1", wport)).expect("the dashboard's port is free after quitting");
-    h = controller::spawn(path.clone()).unwrap();
-    (w, rx) = connect(&h, &h.token);
-    expect(&rx, 5, |v| v["ev"] == "hello").expect("hello again");
-    let st = get("/s3cr3t-s3cr3t/state", &jar);
-    assert!(st.starts_with("HTTP/1.1 200"), "remembered across a restart: {st}");
-    let ok = post("/s3cr3t-s3cr3t/login", r#"{"password":"correct horse"}"#, "");
-    let token = serde_json::from_str::<Value>(ok.split("\r\n\r\n").nth(1).unwrap()).unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let bearer = format!("Authorization: Bearer {token}\r\n");
-    // the dashboard's words: a card's port and name, a setting
-    let body = json!({"args": ["card", "a1", "port", newport.to_string()]}).to_string();
-    assert!(post("/s3cr3t-s3cr3t/do", &body, &bearer).starts_with("HTTP/1.1 202"));
-    let body = json!({"args": ["set", "watch-exits", "on"]}).to_string();
-    assert!(post("/s3cr3t-s3cr3t/do", &body, &bearer).starts_with("HTTP/1.1 202"));
-    // a command that fails comes back as the page's note
-    let body = json!({"args": ["test", "nothing"]}).to_string();
-    assert!(post("/s3cr3t-s3cr3t/do", &body, &bearer).starts_with("HTTP/1.1 202"));
-    let until = Instant::now() + Duration::from_secs(5);
-    // (a page in German: the note comes in English, the app's language, and in German)
-    let de = format!("{bearer}X-RouteDock-Lang: de\r\n");
-    let reply = loop {
-        let st = get("/s3cr3t-s3cr3t/state", &de);
-        let v: Value = serde_json::from_str(st.split("\r\n\r\n").nth(1).unwrap_or("null")).unwrap_or_default();
-        if v["reply"]["text"]["de"].is_string() || Instant::now() > until {
-            break v["reply"].clone();
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(reply["ok"], json!(false), "{reply}");
-    assert_eq!(reply["text"]["en"], json!("No card 'nothing'"), "{reply}");
-    assert_eq!(reply["text"]["de"], json!("Keine Karte 'nothing'"), "{reply}");
-    let run = |a: &[&str]| routedock::ctl::send(&path, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    assert_eq!(run(&["card", "web", "name", "renamed"]).0, 0);
-    assert_eq!(run(&["card", "renamed", "port", "0"]).0, 1, "not a port");
-    assert_eq!(run(&["set", "nothing", "on"]).0, 1);
-    let until = Instant::now() + Duration::from_secs(5);
-    let saved = loop {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        if v["graph"]["inbounds"][0]["inbound"]["port"] == json!(newport) && v["global"]["watch_exits"] == json!(true)
-            || Instant::now() > until
-        {
-            break v;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    assert_eq!(saved["graph"]["inbounds"][0]["inbound"]["port"], json!(newport));
-    assert_eq!(saved["graph"]["inbounds"][0]["name"], "renamed");
-    assert_eq!(saved["global"]["watch_exits"], json!(true));
-    // a new address: the old one is gone at once, and the sign-in with it
-    ipc::send(&mut w, &json!({"cmd": "web_ui_rotate"})).unwrap();
-    let v = expect(&rx, 5, |v| {
-        v["ev"] == "settings" && v["settings"]["values"]["web_ui_url"].as_str().is_some_and(|u| !u.contains("s3cr3t"))
-    })
-    .expect("a new address");
-    let url = v["settings"]["values"]["web_ui_url"].as_str().unwrap().to_string();
-    let secret = url.trim_end_matches('/').rsplit('/').next().unwrap().to_string();
-    assert_eq!(secret.len(), 32);
-    assert!(get("/s3cr3t-s3cr3t/state", &bearer).starts_with("HTTP/1.1 404"));
-    assert!(get(&format!("/{secret}/state"), &bearer).starts_with("HTTP/1.1 401"), "signed out");
-    // the settings: sign-in without a password or key is refused
-    let mut bad = v["settings"]["values"].clone();
-    ipc::send(&mut w, &json!({"cmd": "web_ui_auth_clear", "what": "password"})).unwrap();
-    expect(&rx, 5, |v| v["ev"] == "settings" && v["settings"]["values"]["web_ui_pass_set"] == json!(false))
-        .expect("cleared");
-    bad["web_ui_login"] = json!(true);
-    ipc::send(&mut w, &json!({"cmd": "settings_save", "values": bad})).unwrap();
-    let err = expect(&rx, 5, |v| v["ev"] == "error").expect("refused");
-    assert!(err["message"].as_str().unwrap().contains("password or a key file"), "{err}");
-    // Settings' "Make key file": the file is written, and signs in on the page
-    let key_path = home.join("made.key");
-    ipc::send(&mut w, &json!({"cmd": "web_ui_key_make", "path": key_path.display().to_string()})).unwrap();
-    expect(&rx, 5, |v| v["ev"] == "settings" && v["settings"]["values"]["web_ui_key_set"] == json!(true))
-        .expect("a key");
-    let key = std::fs::read_to_string(&key_path).unwrap();
-    assert!(key.starts_with("RouteDock dashboard key\n"), "{key}");
-    let body = json!({"key": key}).to_string();
-    let ok = post(&format!("/{secret}/login"), &body, "");
-    assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"token\""), "{ok}");
-    let wrong = json!({"key": "RouteDock dashboard key\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"}).to_string();
-    assert!(post(&format!("/{secret}/login"), &wrong, "").starts_with("HTTP/1.1 401"));
-    h.quit(Duration::from_secs(10));
-    let _ = std::fs::remove_dir_all(&home);
-}
-
-/// The dashboard's port: automatic moves off a port a card uses (and keeps the new one); set by hand, a port a
-/// card uses is refused
-#[test]
-fn web_dashboard_port_reserved_or_automatic() {
-    let _serial = serial();
-    let home = std::env::temp_dir().join(format!("routedock-webport-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let path = home.join("config.json");
-    let card_port = free_port();
-    let settings = json!({"version": 3, "global": {"web_ui": true, "web_ui_port": card_port, "web_ui_port_auto": true,
-            "web_ui_secret": "s3cr3t-s3cr3t", "web_ui_host": "127.0.0.1", "welcome_done": true},
-        "graph": {
-        "inbounds": [{"id": "a1", "name": "taken", "target": "o", "inbound": {"type": "socks5", "host": "127.0.0.1", "port": card_port}}],
-        "outbounds": [{"id": "o", "name": "Direct", "outbound": {"type": "direct"}}]}});
-    std::fs::write(&path, settings.to_string()).unwrap();
-    routedock_core::singbox::guard::set_run_dir(home.join("run"));
-    let h = controller::spawn(path.clone()).unwrap();
-    let (mut w, rx) = connect(&h, &h.token);
-    let hello = expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
-    let mut vals = hello["settings"]["values"].clone();
-    if vals["web_ui_port"] == json!(card_port) {
-        vals = expect(&rx, 5, |v| v["ev"] == "settings" && v["settings"]["values"]["web_ui_port"] != json!(card_port))
-            .expect("a new port")["settings"]["values"]
-            .clone();
-    }
-    let port = vals["web_ui_port"].as_u64().unwrap() as u16;
-    assert_ne!(port, card_port);
-    assert_eq!(vals["web_ui_url"], format!("http://127.0.0.1:{port}/s3cr3t-s3cr3t/"));
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(), "the dashboard listens on {port}");
-    // (kept in the file)
-    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved["global"]["web_ui_port"], json!(port));
-    // by hand: the card's port is the card's
-    let mut hand = vals.clone();
-    hand["web_ui_port_auto"] = json!(false);
-    hand["web_ui_port"] = json!(card_port);
-    ipc::send(&mut w, &json!({"cmd": "settings_save", "values": hand})).unwrap();
-    let err = expect(&rx, 5, |v| v["ev"] == "error").expect("refused");
-    let msg = err["message"].as_str().unwrap();
-    assert!(msg.starts_with("Dashboard port") && msg.contains("taken"), "{msg}");
     h.quit(Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2869,7 +2626,7 @@ fn settings_files_are_shown_then_used() {
     std::fs::create_dir_all(&home).unwrap();
     let mine = home.join("missing.exe").display().to_string();
     let settings = |name: &str, exe: &str| {
-        json!({"version": 3, "global": {"language": "en", "singbox_path": exe, "timeout": 77, "web_ui": false},
+        json!({"version": 3, "global": {"language": "en", "singbox_path": exe, "timeout": 77},
             "graph": {"inbounds": [{"id": "i", "name": name, "target": "d", "autostart": false,
                 "inbound": {"type": "socks5", "host": "0.0.0.0", "port": 31080, "auth_enabled": true,
                     "username": "u", "password": "made up pw"}}],
@@ -3847,7 +3604,7 @@ fn prefabs_and_files_to_share() {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let settings = json!({"version": 3,
-        "global": {"language": "en", "singbox_path": home.join("missing.exe").display().to_string(), "web_ui": false},
+        "global": {"language": "en", "singbox_path": home.join("missing.exe").display().to_string()},
         "graph": {"inbounds": [], "outbounds": [
             {"id": "s", "name": "Server", "pos": [0, 0], "outbound": {"type": "trojan", "host": "one.example", "port": 443, "password": "made up pw"}},
             {"id": "d", "name": "Out", "pos": [300, 0], "outbound": {"type": "direct"}}]}});
@@ -4132,7 +3889,7 @@ fn a_backup_has_what_is_kept() {
         let dir = home.join(dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("missing.exe").display().to_string();
-        let settings = json!({"version": 3, "global": {"language": "en", "singbox_path": exe, "web_ui": false},
+        let settings = json!({"version": 3, "global": {"language": "en", "singbox_path": exe},
             "graph": {"inbounds": [], "outbounds": outbounds}});
         let path = dir.join("config.json");
         std::fs::write(&path, settings.to_string()).unwrap();

@@ -512,7 +512,7 @@ fn system_scale() -> f32 {
 }
 
 /// Windows 11: rounded corners and the system border, as its own flyouts have.
-fn round_corners(window: &Window) {
+pub fn round_corners(window: &Window) {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

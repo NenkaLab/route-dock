@@ -1,3 +1,13 @@
+#[path = "../../core/src/pake.rs"]
+pub mod pake;
+
+/// the browser's secure random source
+pub mod random {
+    pub fn fill(to: &mut [u8]) {
+        getrandom::fill(to).expect("a browser has a secure random source");
+    }
+}
+
 #[path = "../../core/src/i18n.rs"]
 pub mod i18n;
 

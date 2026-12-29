@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(own.take(&json!({"cmd": "settings_save", "values": values})), Done::default());
         assert_eq!(own.ask(json!({"cmd": "hello"})), json!({"cmd": "hello"}));
         // (what the browser keeps can be anything)
-        let own = Own::read(r#"{"language": 99, "theme": "x", "flow_fins": false, "web_ui": true}"#);
+        let own = Own::read(r#"{"language": 99, "theme": "x", "flow_fins": false, "web_app": true}"#);
         assert_eq!(own.kept(), r#"{"flow_fins":false}"#);
         assert_eq!(Own::read("{").kept(), "{}");
     }

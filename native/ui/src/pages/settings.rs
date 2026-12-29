@@ -2,6 +2,7 @@
 //! or take it back. What there is and what is changed is `work::settings`; the core keeps and saves it.
 
 mod about;
+mod accounts;
 mod actions;
 mod bypass;
 mod find;
@@ -62,6 +63,8 @@ pub struct SettingsPage {
     /// the text boxes by their value's key, made when first shown
     fields: HashMap<&'static str, (Entity<TextField>, Subscription)>,
     pub lock: Entity<LockSettings>,
+    /// the web app's accounts: their dialogs
+    pub accounts: Entity<accounts::Accounts>,
     /// the apply bar: shown, or on its way out
     bar: Option<bool>,
     /// a theme colour of one's own is being entered
@@ -93,6 +96,7 @@ impl SettingsPage {
             tab: Tab::Proxy,
             fields: HashMap::new(),
             lock: cx.new(LockSettings::new),
+            accounts: cx.new(accounts::Accounts::new),
             bar: None,
             own_colour: false,
             picking: None,
@@ -112,6 +116,7 @@ impl SettingsPage {
     pub fn attach_core(&mut self, core: crate::panel::link::Sender, cx: &mut Context<Self>) {
         let send: Send = std::rc::Rc::new(move |v| core.send(&v));
         self.lock.update(cx, |l, cx| l.attach(send.clone(), cx));
+        self.accounts.update(cx, |a, _| a.attach(send.clone()));
         self.core = Some(send);
     }
 
@@ -124,6 +129,8 @@ impl SettingsPage {
             self.panes.take_keys();
         }
         self.settings.read(v);
+        let first = self.settings.wants_first() && !self.settings.is_web();
+        self.accounts.update(cx, |a, cx| a.first(first, cx));
         self.refill(cx);
         self.vm_news(cx);
         self.found(cx);
@@ -138,6 +145,7 @@ impl SettingsPage {
         self.find.field.update(cx, |f, cx| f.set_text("", cx));
         self.answer(false, None, cx);
         self.lock.update(cx, |l, cx| l.put_away(cx));
+        self.accounts.update(cx, |a, cx| a.close(cx));
     }
 
     /// The page is used: it stays open for that much longer.
@@ -190,7 +198,11 @@ impl SettingsPage {
     /// A dialog of the settings is over the page.
     fn asks(&self, cx: &gpui::App) -> bool {
         let update = self.settings.updates.stage.is_some();
-        self.question.is_some() || update || self.consent_asks() || self.lock.read(cx).open()
+        self.question.is_some()
+            || update
+            || self.consent_asks()
+            || self.lock.read(cx).open()
+            || self.accounts.read(cx).asks()
     }
 
     fn send(&self, v: Value) {
@@ -321,9 +333,10 @@ impl SettingsPage {
             .wrap()
             .waiting(row.waiting);
         let item = if row.desc.is_empty() { item } else { item.supporting(row.desc.clone()) };
-        item.switch(on, row.enabled, move |on, _, cx| {
+        item.switch(on, row.enabled, move |on, window, cx| {
             let on = *on;
             let _ = page.update(cx, |p, cx| match row.kind {
+                Kind::Now(_) if row.key == "web_app_devices" && on => p.devices_on(window.focused(cx), cx),
                 Kind::Now(_) => p.send(json!({"cmd": row.key, "on": on})),
                 _ => {
                     p.settings.set(row.key, json!(on));
@@ -337,7 +350,7 @@ impl SettingsPage {
     fn choice(&self, row: Row, cx: &Context<Self>) -> ListItem {
         let page = cx.entity().downgrade();
         let key = row.key;
-        let item = ListItem::new(format!("set-{key}"), row.label).mark(self.find.mark(key)).wrap();
+        let item = ListItem::new(format!("set-{key}"), row.label).mark(self.find.mark(key)).wrap().enabled(row.enabled);
         let item = if row.desc.is_empty() { item } else { item.supporting(row.desc) };
         let value = self.settings.value(key);
         match row.kind {
@@ -589,8 +602,24 @@ impl SettingsPage {
                 items.push(self.browser(row, id, cx));
                 continue;
             }
-            if let Kind::KeyFile { set } = row.kind {
-                items.push(self.key_file(row, set, cx));
+            if let Kind::Account(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.account(row, id, cx));
+                continue;
+            }
+            if let Kind::Join(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.join(row, id, cx));
+                continue;
+            }
+            if let Kind::Device(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.device(row, id, cx));
+                continue;
+            }
+            if let Kind::Cert(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.cert(row, id, cx));
                 continue;
             }
             if let Kind::Folder(own) = &row.kind {
@@ -605,7 +634,7 @@ impl SettingsPage {
             let el = match &row.kind {
                 Kind::Colour => self.colours(&row, cx),
                 Kind::Pick(picks) => self.picks(&row, picks, cx),
-                Kind::Secret { clear, .. } => self.secret(&row, *clear, cx),
+                Kind::Secret => self.secret(&row, cx),
                 Kind::File => self.file(&row, cx),
                 Kind::Hotkey { which, keys, error } => self.hotkey(&row, which, keys, error, cx),
                 _ => {
@@ -831,6 +860,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn an_account_request_is_refused_only_once_answered(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let to = sent.clone();
+        page.update_in(cx, |p, window, cx| {
+            p.core = Some(std::rc::Rc::new(move |v| to.borrow_mut().push(v)));
+            p.refuse_join("j", "kim", None, cx);
+            assert!(p.dialog(cx).is_some() && sent.borrow().is_empty());
+            p.answer(true, Some(window), cx);
+        });
+        assert_eq!(*sent.borrow(), [json!({"cmd": "web_app_join_no", "id": "j"})]);
+    }
+
+    #[gpui::test]
+    fn the_devices_question_gives_the_keyboard_back(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let field = page.update_in(cx, |p, window, cx| {
+            p.core_settings(
+                &json!({"values": {"timeout": 300, "web_app_browsers": [{"id": "a"}, {"id": "t", "temp": true}]}}),
+                cx,
+            );
+            assert_eq!(p.settings.browsers_to_keep(), 1);
+            let row = p.settings.row(Tab::Proxy, "timeout").unwrap();
+            let field = p.field(&row, cx).focus_handle(cx);
+            window.focus(&field, cx);
+            p.devices_on(window.focused(cx), cx);
+            assert!(p.accounts.read(cx).asks());
+            window.blur(cx);
+            field
+        });
+        page.update_in(cx, |p, window, cx| {
+            p.accounts.update(cx, |a, cx| {
+                a.close(cx);
+                a.dialog(window, cx);
+            });
+            assert!(field.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
     fn a_look_shows_before_it_is_applied_and_goes_back(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
         let core = json!({"values": {"text_size": 1, "theme_color": "", "theme": 0, "ui_font": ""}});
@@ -867,25 +936,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_dashboard_password_leaves_its_box_once_saved(cx: &mut TestAppContext) {
+    fn a_token_leaves_its_box_once_saved(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
-        // (every kind of row is drawn: Let's Encrypt with a token, then files)
-        let mut core = json!({"values": {"web_ui": true, "web_ui_login": true, "web_ui_pass_set": true, "web_ui_tls": 3,
-            "web_ui_acme_challenge": 1, "web_ui_url": "http://x/", "web_ui_key_set": true, "web_ui_host": "0.0.0.0",
-            "web_ui_port": 1, "sub_serve": true, "sub_serve_url": "http://y/", "sub_serve_port": 2}});
+        // (every kind of row is drawn: files, then Let's Encrypt with a token)
+        let mut core = json!({"values": {"web_app_remote": true, "web_ui_tls": 2, "web_ui_acme_challenge": 1,
+            "sub_serve": true, "sub_serve_url": "http://y/", "sub_serve_port": 2}});
         page.update(cx, |p, cx| {
             p.core_settings(&core, cx);
             p.show(Tab::Remote, cx);
         });
         cx.run_until_parked();
-        core["values"]["web_ui_tls"] = json!(2);
+        core["values"]["web_ui_tls"] = json!(3);
+        page.update(cx, |p, cx| p.core_settings(&core, cx));
+        cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
-            p.core_settings(&core, cx);
-            let field = p.fields["web_ui_password"].0.clone();
+            let field = p.fields["web_ui_acme_cf_token"].0.clone();
             window.focus(&field.focus_handle(cx), cx);
         });
         cx.simulate_input("long enough");
-        let text = |p: &SettingsPage, cx: &gpui::App| p.fields["web_ui_password"].0.read(cx).text().to_string();
+        let text = |p: &SettingsPage, cx: &gpui::App| p.fields["web_ui_acme_cf_token"].0.read(cx).text().to_string();
         page.update_in(cx, |p, window, cx| {
             assert!(p.fields.contains_key("web_ui_cert_file") && p.fields.contains_key("web_ui_acme_cf_token"));
             // (refused, then news of something else: it stays)
@@ -905,8 +974,7 @@ mod tests {
     fn a_row_with_buttons_can_be_read(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
         page.update(cx, |p, cx| {
-            let core = json!({"values": {"web_ui": true, "web_ui_login": true, "web_ui_tls": 3, "web_ui_url": "http://x/",
-                "web_ui_key_set": true, "web_ui_host": "0.0.0.0", "web_ui_port": 1, "sub_serve": true,
+            let core = json!({"values": {"web_app_remote": true, "web_app_url_far": "https://x/", "web_ui_tls": 3, "sub_serve": true,
                 "sub_serve_url": "http://192.168.100.200:12345/a-long-secret", "sub_serve_port": 2, "log_to_file": true,
                 "log_backup": true, "log_backup_dir": "C:/Backups/RouteDock", "backup_auto": true}});
             p.core_settings(&core, cx);

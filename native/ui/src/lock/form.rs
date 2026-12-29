@@ -46,6 +46,8 @@ pub struct LockForm {
     pick: Option<String>,
     /// what is typed, a key file's path, the two-step code
     secret: Entity<TextField>,
+    /// who signs in, in a browser
+    user: Entity<TextField>,
     path: Entity<TextField>,
     code: Entity<TextField>,
     /// a change is being confirmed: it can be cancelled (the lock screen cannot)
@@ -64,7 +66,7 @@ pub struct LockForm {
     /// sent, and not answered yet
     pub sent: bool,
     menu: Option<(Entity<ContextMenu>, Bounds<Pixels>, Subscription)>,
-    _typed: [Subscription; 3],
+    _typed: [Subscription; 4],
 }
 
 impl EventEmitter<Cancelled> for LockForm {}
@@ -72,10 +74,11 @@ impl EventEmitter<Cancelled> for LockForm {}
 impl LockForm {
     pub fn new(send: Send, cx: &mut Context<Self>) -> Self {
         let secret = cx.new(|cx| TextField::new("", cx));
+        let user = cx.new(|cx| TextField::new("", cx));
         let path = cx.new(|cx| TextField::new("", cx));
         let code = cx.new(|cx| TextField::new("", cx));
         // (typing again: the refusal has been read, and the button follows)
-        let typed = [&secret, &path, &code].map(|f| {
+        let typed = [&secret, &user, &path, &code].map(|f| {
             cx.subscribe(f, |this, _, _: &TextChanged, cx| {
                 if this.wait == 0 {
                     this.say(None, cx);
@@ -90,6 +93,7 @@ impl LockForm {
             step: Step::Way,
             pick: None,
             secret,
+            user,
             path,
             code,
             confirming: false,
@@ -110,9 +114,24 @@ impl LockForm {
         self.send = send;
     }
 
-    /// The lock as the core last told it.
-    pub fn admin_password(&self) -> bool {
-        self.state.admin_password
+    /// Whether an account signs in here (a browser's lock screen).
+    pub fn signs_in(&self) -> bool {
+        self.state.sign_in
+    }
+
+    /// The account whose password confirms here ("": nobody has signed in).
+    pub fn account(&self) -> &str {
+        &self.state.user
+    }
+
+    /// The name is asked for too.
+    fn asks_user(&self) -> bool {
+        self.state.sign_in && self.state.user.is_empty() && self.step == Step::Way && self.kind() == "password"
+    }
+
+    /// The name typed, for what else can be done with it.
+    pub fn user_typed(&self, cx: &gpui::App) -> String {
+        self.user.read(cx).text().to_string()
     }
 
     pub fn set_state(&mut self, state: LockState, cx: &mut Context<Self>) {
@@ -174,7 +193,9 @@ impl LockForm {
 
     /// The keys to the field shown, or to the form itself when nothing is typed (Enter then asks the device).
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = if self.asks_itself() { self.own.clone() } else { self.field().read(cx).focus_handle(cx) };
+        let user = self.asks_user() && self.user.read(cx).text().is_empty();
+        let field = if user { &self.user } else { self.field() };
+        let handle = if self.asks_itself() { self.own.clone() } else { field.read(cx).focus_handle(cx) };
         window.focus(&handle, cx);
     }
 
@@ -225,6 +246,7 @@ impl LockForm {
             f.set_secret(hidden);
             f.set_digits(digits);
         });
+        self.user.update(cx, |f, _| f.set_label(tr("ID")));
         self.path.update(cx, |f, _| f.set_label(tr("Key file")));
         self.code.update(cx, |f, _| f.set_label(tr("Code")));
     }
@@ -276,6 +298,7 @@ impl LockForm {
         self.wait == 0
             && !self.sent
             && self.asking.is_none()
+            && (!self.asks_user() || !self.user.read(cx).text().trim().is_empty())
             && (self.asks_itself() || !self.field().read(cx).text().is_empty())
     }
 
@@ -283,12 +306,23 @@ impl LockForm {
         if !self.ready(cx) {
             return;
         }
+        // (the browser asks for it)
+        if self.asks_itself() && self.kind() == "webkey" {
+            (self.send)(json!({"cmd": "web_key_ask"}));
+            self.sent = true;
+            self.say(None, cx);
+            return cx.notify();
+        }
         if self.asks_itself() {
             self.ask_device(window, cx);
             return;
         }
         let text = self.field().read(cx).text().to_string();
+        let user = if self.asks_user() { self.user_typed(cx) } else { self.state.user.clone() };
         (self.send)(match self.step {
+            Step::Way if self.state.sign_in => {
+                json!({"cmd": "lock_unlock", "kind": "password", "user": user, "text": text})
+            }
             Step::Way => json!({"cmd": "lock_unlock", "kind": self.kind(), "text": text}),
             Step::Code => json!({"cmd": "lock_otp", "text": text.trim()}),
         });
@@ -411,9 +445,11 @@ impl Render for LockForm {
         let button = match (self.step, self.kind()) {
             (Step::Code, _) => tr("Check"),
             (_, "hello") => with_hello("Use {name}"),
+            (_, "webkey") => tr("Use a passkey"),
             _ if itself => tr("Use the key"),
             _ if self.button.is_some() => self.button.clone().unwrap_or_default().to_string(),
             _ if self.confirming => tr("Confirm the change"),
+            _ if self.asks_user() => tr("Sign in"),
             _ => tr("Unlock"),
         };
         let note = |text: SharedString, color| div().type_style(typescale::BODY_MEDIUM).text_color(color).child(text);
@@ -429,6 +465,11 @@ impl Render for LockForm {
                 )
             },
         );
+        // (only passkeys are taken, and there can be none at this address)
+        if self.state.sign_in && self.state.ways.is_empty() {
+            let why = [error_text("passkey_only", 0, None), error_text("passkey_here", 0, None)].join("\n");
+            return div().w_full().text_center().child(note(why.into(), c.on_surface_variant));
+        }
         let form = div()
             .flex()
             .flex_col()
@@ -448,6 +489,7 @@ impl Render for LockForm {
             .when(self.step == Step::Code, |d| {
                 d.child(note(tr("Type the 6-digit code from your authenticator app").into(), c.on_surface_variant))
             })
+            .when(self.asks_user(), |d| d.child(self.user.clone()))
             .when(!itself, |d| d.child(field))
             .when_some(self.asking.clone(), |d, t| d.child(note(t, c.on_surface_variant)))
             // (a field says it itself)
@@ -461,6 +503,15 @@ impl Render for LockForm {
             .gap(px(24.))
             // (Enter in a field; a focused button takes its own)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                // (from the name to the password)
+                if e.keystroke.key == "enter" && this.user.read(cx).is_focused(window) {
+                    cx.stop_propagation();
+                    if !this.user.read(cx).text().is_empty() {
+                        let field = this.field().read(cx).focus_handle(cx);
+                        window.focus(&field, cx);
+                    }
+                    return;
+                }
                 if e.keystroke.key == "enter"
                     && (this.own.is_focused(window) || this.field().read(cx).is_focused(window))
                 {

@@ -178,6 +178,18 @@ fn open_ask() {
     }
 }
 
+static NOTICE_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+/// Opens the window that tells of the web app's requests. (It must not take the keys from what is being typed.)
+fn open_notice() {
+    let Some(core) = CORE.get() else { return };
+    let mut child = NOTICE_CHILD.lock().unwrap();
+    if child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        return;
+    }
+    *child = ui_command(core).env("ROUTEDOCK_NOTICE", "1").spawn().ok();
+}
+
 /// start (or bring up) the window process; `page`: 0 canvas, 1 proxy cards, 2 log
 fn open_ui(page: u32) {
     let Some(core) = CORE.get() else { return };
@@ -393,7 +405,7 @@ fn restart_args(args: Vec<String>, window: bool) -> Vec<String> {
 static EXEC_AFTER_QUIT: std::sync::OnceLock<(std::path::PathBuf, Vec<String>)> = std::sync::OnceLock::new();
 
 fn quit() {
-    for child in [&UI_CHILD, &ASK_CHILD] {
+    for child in [&UI_CHILD, &ASK_CHILD, &NOTICE_CHILD] {
         if let Some(mut c) = child.lock().unwrap().take() {
             let _ = c.kill();
         }
@@ -777,6 +789,7 @@ fn run_tray(show_at_start: Option<u32>, notice: bool, note: Option<String>) {
             PostThreadMessageW(main_thread, WM_HOTKEYS, 0, 0);
         }),
         ask: std::sync::Arc::new(open_ask),
+        notice: std::sync::Arc::new(open_notice),
         desktop: None,
     };
     let core = match controller::spawn_with(routedock_core::paths::config_path(), hooks) {

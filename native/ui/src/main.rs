@@ -26,6 +26,7 @@ pub fn mac() -> bool {
 mod app_view;
 #[cfg(not(target_family = "wasm"))]
 mod ask;
+mod asks;
 mod assets;
 mod canvas;
 mod colorpick;
@@ -34,6 +35,9 @@ mod form;
 mod gamut;
 mod layout;
 mod lock;
+mod myaccount;
+#[cfg(not(target_family = "wasm"))]
+mod notice;
 mod pages;
 #[cfg(not(target_family = "wasm"))]
 mod panel;
@@ -54,9 +58,13 @@ mod web;
 #[cfg(target_family = "wasm")]
 mod webfonts;
 #[cfg(target_family = "wasm")]
+mod webkey;
+#[cfg(target_family = "wasm")]
 mod weblang;
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod webown;
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod websign;
 #[cfg(target_family = "wasm")]
 mod panel {
     #[path = "link_web.rs"]
@@ -132,6 +140,12 @@ fn main() {
         // started for a desktop shortcut while the app is locked (ROUTEDOCK_ASK)
         if ask::wanted() {
             ask::open(cx);
+            return;
+        }
+
+        // started when a browser of the web app asks for something (ROUTEDOCK_NOTICE)
+        if notice::wanted() {
+            notice::open(cx);
             return;
         }
 

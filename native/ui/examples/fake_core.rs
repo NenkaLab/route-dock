@@ -1162,21 +1162,17 @@ fn fake_settings(lang: &str) -> Value {
         "log_files": {"count": 4, "bytes": 81920, "text": "4 files, 80 KB"},
     });
     let remote = json!({
-        "sub_serve": false, "sub_serve_port": 8891, "sub_serve_url": "", "web_ui": false, "web_ui_port": 8892,
-        "web_ui_host": "0.0.0.0", "web_ui_port_auto": true, "web_ui_url": "", "web_ui_tls": 0,
+        "sub_serve": false, "sub_serve_port": 8891, "sub_serve_url": "", "web_app_remote": false, "web_ui_tls": 0,
         "web_ui_cert_names": "", "web_ui_cert_days": 825, "web_ui_cert_file": "", "web_ui_key_file": "",
         "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": 0,
         "web_ui_acme_cf_set": false, "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true,
-        "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false, "web_ui_acme_status": "", "web_ui_cert": "",
-        "web_ui_login": false, "web_ui_pass_set": false, "web_ui_key_set": false, "web_ui_remember_days": 30});
+        "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false, "web_ui_acme_status": "", "web_ui_cert": ""});
     for (k, v) in remote.as_object().unwrap() {
         all["values"][k] = v.clone();
     }
-    // (--https: the dashboard on, with Let's Encrypt and sign-in, all of it set)
+    // (--https: the web app for other devices, with Let's Encrypt, all of it set)
     if std::env::args().any(|a| a == "--https") {
-        for k in
-            ["web_ui", "web_ui_acme_tos", "web_ui_login", "web_ui_pass_set", "web_ui_key_set", "web_ui_acme_cf_set"]
-        {
+        for k in ["web_app_remote", "web_ui_acme_tos", "web_ui_acme_cf_set"] {
             all["values"][k] = json!(true);
         }
         all["values"]["web_ui_tls"] = json!(3);
@@ -1186,54 +1182,35 @@ fn fake_settings(lang: &str) -> Value {
     all
 }
 
-/// The dashboard's part of a save (controller/webdash.rs `web_settings_save`): nothing is opened, the addresses are
-/// made up, a password or a token is forgotten at once.
-fn fake_remote_save(values: &mut Value) -> Result<(), String> {
-    use routedock_core::i18n::tr;
-    let password = values["web_ui_password"].as_str().unwrap_or("").chars().count();
-    let known = values["web_ui_pass_set"] == json!(true) || values["web_ui_key_set"] == json!(true);
-    if values["web_ui_login"] == json!(true) && password == 0 && !known {
-        return Err(format!("{}: {}", tr("Web dashboard"), tr("Sign-in needs a password or a key file")));
-    }
+/// The remote access part of a save (controller/https.rs `https_save`): nothing is opened, the address is made up, a
+/// token is forgotten at once.
+fn fake_remote_save(values: &mut Value) {
     let token = values["web_ui_acme_cf_token"].as_str().is_some_and(|t| !t.is_empty());
     let map = values.as_object_mut().unwrap();
-    map.remove("web_ui_password");
     map.remove("web_ui_acme_cf_token");
-    if password > 0 {
-        values["web_ui_pass_set"] = json!(true);
-    }
     if token {
         values["web_ui_acme_cf_set"] = json!(true);
     }
     fake_addresses(values, 1);
-    Ok(())
 }
 
 fn fake_addresses(values: &mut Value, n: u64) {
     let tls = values["web_ui_tls"].as_u64().unwrap_or(0);
     let on = |k: &str| values[k] == json!(true);
-    let scheme = if tls == 0 { "http" } else { "https" };
-    let web = format!("{scheme}://192.0.2.10:{}/{:032x}/", values["web_ui_port"], 0xfa4e_u64 * n);
     let sub = format!("http://192.0.2.10:{}/{:024x}", values["sub_serve_port"], 0xfa4e_u64 * n);
-    let web = if on("web_ui") { web } else { String::new() };
     let sub = if on("sub_serve") { sub } else { String::new() };
-    values["web_ui_url"] = json!(web);
     values["sub_serve_url"] = json!(sub);
     values["web_ui_cert"] =
         json!(if tls == 0 { "" } else { "Self-signed · localhost, 192.0.2.10 · until 2029-03-27 (825 days)" });
 }
 
-/// The dashboard's buttons (`web_command`): only told; no key file is written, no certificate asked for.
+/// The HTTPS buttons (`https_command`): only told; no certificate is asked for.
 fn fake_remote(cmd: &str, v: &Value, settings: &mut Value, send: &(impl Fn(Value) -> bool + Clone + Send + 'static)) {
     let values = &mut settings["values"];
     match cmd {
-        "web_ui_rotate" | "sub_serve_rotate" => {
+        "sub_serve_rotate" => {
             static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
             fake_addresses(values, MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
-        }
-        "web_ui_key_make" => values["web_ui_key_set"] = json!(true),
-        "web_ui_auth_clear" => {
-            values[if v["what"] == "key" { "web_ui_key_set" } else { "web_ui_pass_set" }] = json!(false);
         }
         "web_ui_cert_read" => {
             send(json!({"ev": "web_cert", "text": format!("example.com · until 2027-03-01 (68 days) {}", v["path"])}));
@@ -1767,10 +1744,7 @@ fn serve_window(
                 continue;
             }
             values["allowed_domains"] = json!(domains.join(", "));
-            if let Err(e) = fake_remote_save(&mut values) {
-                send(json!({"ev": "error", "message": e}));
-                continue;
-            }
+            fake_remote_save(&mut values);
             settings["values"] = values;
             let code = routedock_core::i18n::LANGUAGES[settings["values"]["language"].as_u64().unwrap_or(0) as usize].0;
             let language = json!({"ev": "language", "language": code, "tech_terms": settings["values"]["tech_terms"]});

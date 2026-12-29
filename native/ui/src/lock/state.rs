@@ -16,7 +16,7 @@ pub struct Way {
 impl Way {
     /// Windows Hello and the keys ask for themselves: nothing is typed
     pub fn asks_itself(&self) -> bool {
-        matches!(self.kind.as_str(), "hello" | "fido2" | "yubikey" | "passkey")
+        matches!(self.kind.as_str(), "hello" | "fido2" | "yubikey" | "passkey" | "webkey")
     }
 
     pub fn icon(&self) -> &'static str {
@@ -31,7 +31,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "recovery" => "history",
         "keyfile" => "description",
         "hello" => "fingerprint",
-        "fido2" => "passkey",
+        "fido2" | "webkey" => "passkey",
         "yubikey" => "key",
         "passkey" => "smartphone",
         "network" => "network_check",
@@ -58,8 +58,9 @@ pub struct LockState {
     pub fido_creds: Vec<String>,
     pub passkey_creds: Vec<String>,
     pub challenge: String,
-    /// in a browser: only the admin has a password, and nothing else signs in
-    pub admin_password: bool,
+    /// in a browser: an account signs in, and whose is
+    pub sign_in: bool,
+    pub user: String,
 }
 
 impl LockState {
@@ -67,7 +68,8 @@ impl LockState {
         let on = |k: &str| v[k] == Value::Bool(true);
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let list = |k: &str| v[k].as_array().into_iter().flatten().map(text).collect();
-        const ASKED: [&str; 8] = ["password", "pin", "keyfile", "hello", "fido2", "yubikey", "passkey", "recovery"];
+        const ASKED: [&str; 9] =
+            ["webkey", "password", "pin", "keyfile", "hello", "fido2", "yubikey", "passkey", "recovery"];
         let mut ways: Vec<Way> = v["slots"]
             .as_array()
             .into_iter()
@@ -91,7 +93,8 @@ impl LockState {
             fido_creds: list("fido_creds"),
             passkey_creds: list("passkey_creds"),
             challenge: text(&v["challenge"]),
-            admin_password: on("admin_password"),
+            sign_in: on("sign_in"),
+            user: text(&v["user"]),
         }
     }
 }
@@ -106,6 +109,7 @@ pub fn kind_title(kind: &str) -> String {
         "fido2" => "Security key (FIDO2)",
         "yubikey" => "YubiKey (challenge-response)",
         "passkey" => "Phone passkey (this PC)",
+        "webkey" => "Passkey",
         "network" => "Trusted network",
         "tang" => "Company key server (Tang)",
         _ => "This OS account",
@@ -124,8 +128,29 @@ pub fn error_text(code: &str, wait: i64, left: Option<u64>) -> String {
             Some(n) => tr("Wrong. {n} more wrong attempts wipe the settings").replace("{n}", &n.to_string()),
             None => tr("Wrong. Try again"),
         },
+        "wrong_user" => tr("The ID or the password is wrong"),
+        "user" => tr("An ID has 3 to 32 letters (a-z), digits, and . _ - @"),
+        "taken" => tr("There is an account with that ID"),
+        "many" => tr("There are too many accounts"),
+        "gone" => tr("That account is gone"),
+        "accounts_file" => tr("The web accounts could not be read or saved: see the log"),
+        "join_off" => tr("New accounts are not taken now. Ask the admin"),
+        "join_full" => tr("Too many requests are waiting. Try again later"),
+        "passkey_only" => tr("Only passkeys are taken here"),
+        "passkey_here" => {
+            tr("A passkey needs RouteDock's own name as the address, with a certificate that browsers trust")
+        }
+        "passkey_none" => tr("The passkey was not used"),
+        "passkey_unknown" => tr("That passkey is not known here"),
+        "passkey_many" => tr("There are too many passkeys: remove one first"),
+        "passkey_last" => tr("Only passkeys are taken here: add another one first"),
+        "code_must" => tr("The admin requires a two-step code"),
+        "ask_full" => tr("Another request is waiting already. Try again in a moment"),
+        "ask_gone" => tr("That request is no longer there"),
+        "forgot_full" => tr("The admin was told several times already. Try again later"),
         "wait" => tr("Too many wrong attempts: wait {n} seconds").replace("{n}", &wait.to_string()),
         "wiped" => tr("Too many wrong attempts: the settings were wiped"),
+        "no_key" => tr("This browser cannot keep a key, which signing in needs. Try a window that is not private"),
         "no_slot" => tr("That way is not set up"),
         "admin_needed" => tr("Only the admin can do this: confirm with the admin's way"),
         "password_short" => tr("A password needs at least 8 characters"),
