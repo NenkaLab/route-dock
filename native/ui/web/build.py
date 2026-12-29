@@ -94,7 +94,7 @@ def build(profile):
     for kind, name in (("wasm", "routedock-ui_bg.wasm"), ("js", "routedock-ui.js")):
         files[kind] = hashed(name, (OUT / name).read_bytes())
         (OUT / name).rename(OUT / files[kind])
-    page = (UI / "web" / "index.html").read_text("utf-8").replace("%FILES%", json.dumps(files))
+    page = (UI / "web" / "index.html").read_text("utf-8").replace('"%FILES%"', json.dumps(files))
     for mark, name in installable().items():
         page = page.replace(mark, name)
     page = page.replace("%ICON%", (UI.parents[1] / "icon.svg").read_text("utf-8").replace("<svg", '<svg aria-hidden="true"', 1))

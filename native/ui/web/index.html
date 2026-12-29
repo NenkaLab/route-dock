@@ -51,7 +51,7 @@ button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
 </div>
 <script type="module">
 // (all but this page are named by their content: a browser keeps them until they change)
-const files = %FILES%;
+const files = "%FILES%";
 const known = (c) => Object.keys(files.languages).find((l) => l === c);
 const ofBrowser = navigator.languages.map((l) =>
   /^zh\b/i.test(l) ? (/hant|tw|hk|mo/i.test(l) ? "zh_TW" : "zh_CN") : known(l.split("-")[0].toLowerCase())).find(Boolean);
