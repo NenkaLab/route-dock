@@ -41,7 +41,7 @@ fn connect(h: &controller::Handle, token: &str) -> (TcpStream, Receiver<Value>) 
     let r = routedock_core::net::clone_stream(&s).unwrap();
     std::thread::spawn(move || {
         for v in ipc::messages(r) {
-            if tx.send(v).is_err() {
+            if tx.send(Value::clone(&v)).is_err() {
                 break;
             }
         }
@@ -1181,7 +1181,7 @@ fn tray_switches_and_group_members() {
     let r = routedock_core::net::clone_stream(&s).unwrap();
     std::thread::spawn(move || {
         for v in ipc::messages(r) {
-            if tx.send(v).is_err() {
+            if tx.send(Value::clone(&v)).is_err() {
                 break;
             }
         }
@@ -3096,7 +3096,7 @@ fn app_lock_tray_opens_alone() {
     let r = routedock_core::net::clone_stream(&s).unwrap();
     std::thread::spawn(move || {
         for v in ipc::messages(r) {
-            if tx.send(v).is_err() {
+            if tx.send(Value::clone(&v)).is_err() {
                 break;
             }
         }
@@ -3287,7 +3287,7 @@ fn desktop_shortcuts_do_one_thing_and_ask_when_locked() {
         let r = routedock_core::net::clone_stream(&s).unwrap();
         std::thread::spawn(move || {
             for v in ipc::messages(r) {
-                if tx.send(v).is_err() {
+                if tx.send(Value::clone(&v)).is_err() {
                     break;
                 }
             }

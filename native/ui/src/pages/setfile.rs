@@ -8,7 +8,12 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement,
     Styled, Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::{i18n::tr, lock::MIN_PASSWORD, setfile::Content};
+use routedock_core::{
+    i18n::tr,
+    lock::MIN_PASSWORD,
+    setfile::Content,
+    wipe::{Message, Wiped},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -147,7 +152,7 @@ impl FileView {
 
     fn send(&self, v: Value) {
         if let Some(c) = &self.core {
-            c.send(&v);
+            c.send(&Message::from(v));
         }
     }
 
@@ -229,8 +234,8 @@ impl FileView {
         self.shown = true;
     }
 
-    fn typed(&self, cx: &gpui::App) -> [String; 2] {
-        self.fields.as_ref().map(|(f, _)| [0, 1].map(|i| f[i].read(cx).text().to_string())).unwrap_or_default()
+    fn typed(&self, cx: &gpui::App) -> [Wiped; 2] {
+        self.fields.as_ref().map(|(f, _)| [0, 1].map(|i| f[i].read(cx).typed())).unwrap_or_default()
     }
 
     /// Says under the fields what is wrong with them.
@@ -239,7 +244,7 @@ impl FileView {
         let new = matches!(self.stage, Some(Stage::New { .. }));
         let Some((f, _)) = &self.fields else { return };
         let short = new && !one.is_empty() && one.chars().count() < MIN_PASSWORD;
-        let differ = new && !two.is_empty() && !one.starts_with(&two);
+        let differ = new && !two.is_empty() && !one.starts_with(two.as_str());
         for (f, wrong) in [
             (&f[0], short.then(|| tr("The password needs at least 8 characters"))),
             (&f[1], differ.then(|| tr("The two entries are not the same"))),

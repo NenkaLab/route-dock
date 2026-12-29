@@ -17,6 +17,7 @@
 use crate::bypass::hub::Endpoint;
 use crate::singbox::compile::AutoExit;
 use crate::sync::Locked;
+use crate::wipe::Wiped;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -353,7 +354,7 @@ impl Card {
         if v4.is_none() && v6.is_none() {
             return;
         }
-        let ep = Endpoint { port: self.probe_port, user: x.e.user.clone(), pass: self.secret.clone() };
+        let ep = Endpoint { port: self.probe_port, user: x.e.user.clone(), pass: self.secret.as_str().into() };
         let time = |a: Option<SocketAddr>| -> Option<u32> {
             let a = a?;
             let mut best: Option<u32> = None;
@@ -385,8 +386,8 @@ impl Card {
     }
 
     /// the probe inbound's port and secret
-    pub fn probe(&self) -> (u16, String) {
-        (self.probe_port, self.secret.clone())
+    pub fn probe(&self) -> (u16, Wiped) {
+        (self.probe_port, self.secret.as_str().into())
     }
 
     /// Handed over to the next copy of RouteDock: no more measuring here, the results saved, the rule-sets left for

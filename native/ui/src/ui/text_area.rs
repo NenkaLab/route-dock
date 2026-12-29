@@ -391,7 +391,7 @@ impl Render for TextArea {
             .id(ElementId::Name(format!("ta-{id}").into()))
             .role(Role::MultilineTextInput)
             .aria_label(if self.label.is_empty() { self.placeholder.clone() } else { self.label.clone() })
-            .aria_value(SharedString::from(self.edit.text.clone()))
+            .aria_value(SharedString::from(self.edit.text.to_string()))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -440,7 +440,7 @@ impl Render for TextArea {
 /// The text shaped to `width`, one entry per line (paragraph); the IME's composing text underlined.
 fn shape(area: &TextArea, width: Option<Pixels>, window: &Window) -> Vec<Para> {
     let style = window.text_style();
-    let text: SharedString = area.edit.text.clone().into();
+    let text: SharedString = area.edit.text.to_string().into();
     let run = TextRun {
         len: text.len(),
         font: style.font(),

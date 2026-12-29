@@ -5,7 +5,10 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{
+    i18n::tr,
+    wipe::{Message, Wiped},
+};
 use serde_json::{Value, json};
 
 use super::SettingsPage;
@@ -43,7 +46,7 @@ enum Open {
     /// a certificate for a device: its name is asked, then where the file goes
     Cert,
     /// it was made: the file's password, this once
-    Made(Value),
+    Made(Message),
 }
 
 const USER: usize = 0;
@@ -185,7 +188,7 @@ impl Accounts {
     pub fn core_event(&mut self, v: &Value, cx: &mut Context<Self>) {
         if v["ev"] == "web_cert_made" {
             let before = self.before.take();
-            return self.show(Open::Made(v.clone()), before, cx);
+            return self.show(Open::Made(v.clone().into()), before, cx);
         }
         let taken = self.taking.take();
         if v["ev"] == "web_account_done" {
@@ -233,8 +236,8 @@ impl Accounts {
         .detach();
     }
 
-    fn text(&self, i: usize, cx: &Context<Self>) -> String {
-        self.fields[i].read(cx).text().to_string()
+    fn text(&self, i: usize, cx: &Context<Self>) -> Wiped {
+        self.fields[i].read(cx).typed()
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -682,7 +685,7 @@ mod tests {
         of.update(cx, |a, cx| a.show(Open::Cert, None, cx));
         of.update(cx, |a, cx| a.core_event(&made, cx));
         cx.run_until_parked();
-        assert!(of.read_with(cx, |a, _| a.open == Some(Open::Made(made.clone())) && a.error.is_none()));
+        assert!(of.read_with(cx, |a, _| a.open == Some(Open::Made(made.clone().into())) && a.error.is_none()));
         of.update(cx, |a, cx| a.show(Open::New { first: true }, None, cx));
         cx.run_until_parked();
         // refused it stays; done it goes, and does not come again by itself

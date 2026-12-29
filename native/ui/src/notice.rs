@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{
     asks::Asks,
     lock::{
-        form::{Cancelled, LockForm, Send},
+        form::{Cancelled, LockForm, Send, sends},
         state::{LockState, Place, error_text},
     },
     panel::link::{Link, Role as As},
@@ -54,7 +54,7 @@ pub struct NoticeView {
 impl NoticeView {
     fn new(link: Option<Link>, cx: &mut Context<Self>) -> Self {
         let sender = link.as_ref().map(Link::sender);
-        Self::with(link, std::rc::Rc::new(move |v| sender.iter().for_each(|s| s.send(&v))), cx)
+        Self::with(link, sends(sender), cx)
     }
 
     fn with(link: Option<Link>, send: Send, cx: &mut Context<Self>) -> Self {

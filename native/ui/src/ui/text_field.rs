@@ -11,7 +11,7 @@ use gpui::{
     UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Wiped};
 
 use super::{
     Icon, IconButton, StyledExt,
@@ -75,7 +75,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// The field's text changed (typed, pasted, cut, composed); not sent for `set_text`.
-pub struct TextChanged(pub String);
+pub struct TextChanged(pub Wiped);
 
 impl gpui::EventEmitter<TextChanged> for TextField {}
 
@@ -112,6 +112,14 @@ pub struct TextField {
     /// counts the changes of a secret
     #[cfg(target_family = "wasm")]
     typed: u32,
+}
+
+/// A line break is no text here.
+fn one_line(mut text: Wiped) -> Wiped {
+    while let Some(i) = text.find(['\r', '\n']) {
+        text.replace_range(i..i + 1, " ");
+    }
+    text
 }
 
 impl TextField {
@@ -167,6 +175,11 @@ impl TextField {
 
     pub fn text(&self) -> &str {
         &self.edit.text
+    }
+
+    /// The text, to be kept or sent: gone from memory with what holds it.
+    pub fn typed(&self) -> Wiped {
+        self.edit.text.clone()
     }
 
     /// Puts `text` in (the caret at its end); no `TextChanged`.
@@ -357,7 +370,7 @@ impl TextField {
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
         super::pasted_in(self, w, cx, |this, text, w, cx| {
-            this.edit.replace(None, &text.replace(['\r', '\n'], " "));
+            this.edit.replace(None, &one_line(text));
             this.changed(w, cx);
         });
     }
@@ -465,7 +478,7 @@ impl EntityInputHandler for TextField {
             return;
         }
         let r = r16.map(|r| self.edit.range_from_utf16(&r));
-        self.edit.replace(r, &text.replace(['\r', '\n'], " "));
+        self.edit.replace(r, &one_line(text.into()));
         self.changed(w, cx);
     }
     fn replace_and_mark_text_in_range(
@@ -554,7 +567,7 @@ impl Render for TextField {
             .role(Role::TextInput)
             .aria_label(label.clone())
             // (a secret is not read out while it is dots)
-            .aria_value(SharedString::from(if self.masked() { self.edit.masked() } else { self.edit.text.clone() }))
+            .aria_value(SharedString::from(if self.masked() { self.edit.masked() } else { self.edit.text.to_string() }))
             .when_some(hint.clone().or(self.says.clone()).or(self.supporting.clone()), |d, s| d.aria_description(s))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -702,7 +715,7 @@ impl Element for LineElement {
         let f = self.field.read(cx);
         let edit = &f.edit;
         let style = window.text_style();
-        let text: SharedString = if f.masked() { edit.masked().into() } else { edit.text.clone().into() };
+        let text: SharedString = if f.masked() { edit.masked().into() } else { edit.text.to_string().into() };
         let marked = edit.marked.clone().map(|m| f.shown(m.start)..f.shown(m.end));
         let run = TextRun {
             len: text.len(),
@@ -870,6 +883,21 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(f.read_with(&cx, |f, _| (f.masked(), f.text().to_string())), (masked, "made up".into()));
         }
+    }
+
+    #[gpui::test]
+    fn what_is_typed_is_told_but_never_shown_in_a_log(cx: &mut TestAppContext) {
+        let (host, f, mut cx) = secret(cx);
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        let to = heard.clone();
+        let _sub = host.update(&mut cx, |_, cx| {
+            cx.subscribe(&f, move |_, _, e: &TextChanged, _| to.borrow_mut().push(e.0.clone()))
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("x\r\ny".into()));
+        cx.simulate_keystrokes("secondary-a secondary-v");
+        assert_eq!(heard.borrow().last().map(|t| t.to_string()), Some("x  y".into()));
+        let shown = f.read_with(&cx, |f, _| format!("{:?} {:?}", f.edit, f.typed()));
+        assert!(shown.contains("hidden") && !shown.contains("x  y"), "{shown}");
     }
 
     #[gpui::test]

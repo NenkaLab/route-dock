@@ -14,6 +14,8 @@ use wasm_bindgen::{JsCast as _, prelude::Closure};
 use web_sys::{Event, MessageEvent, StorageEvent, WebSocket};
 use web_time::Instant;
 
+use routedock_core::wipe::{Message, Wiped};
+
 use crate::{webown::Own, websign::Sign};
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
@@ -43,11 +45,11 @@ pub enum Online {
 impl Global for Online {}
 
 #[derive(Clone)]
-pub struct Sender(async_channel::Sender<Value>);
+pub struct Sender(async_channel::Sender<Message>);
 
 impl Sender {
     pub fn send(&self, v: &Value) {
-        let _ = self.0.try_send(v.clone());
+        let _ = self.0.try_send(v.clone().into());
     }
 }
 
@@ -191,7 +193,7 @@ async fn elsewhere(cx: &mut AsyncApp) -> bool {
 
 /// One connection, until it closes. Whether it opened at all. `build`: the page's, as the core told it first.
 async fn talk(
-    commands: &async_channel::Receiver<Value>,
+    commands: &async_channel::Receiver<Message>,
     to_app: &async_channel::Sender<Value>,
     own: &Rc<RefCell<Own>>,
     back: &async_channel::Receiver<()>,
@@ -276,7 +278,8 @@ async fn talk(
                                     let _ = to_app.try_send(v);
                                 }
                                 for v in done.send.into_iter().filter_map(|v| sign.borrow_mut().out(v)) {
-                                    let _ = out.send_with_str(&v.to_string());
+                                    let v = Message::from(v);
+                                    let _ = out.send_with_str(&Wiped::from(v.to_string()));
                                 }
                             }
                         }));

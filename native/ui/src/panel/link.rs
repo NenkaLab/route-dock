@@ -4,7 +4,7 @@
 //! thread; the UI drains what came.
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::Write,
     net::TcpStream,
     sync::{
         Arc, Mutex,
@@ -13,6 +13,7 @@ use std::{
     thread,
 };
 
+use routedock_core::wipe::{self, Lines};
 use serde_json::{Value, json};
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
@@ -58,13 +59,8 @@ impl Link {
             thread::Builder::new()
                 .name("ipc-read".into())
                 .spawn(move || {
-                    let mut r = BufReader::new(read);
-                    loop {
-                        let mut line = Vec::new();
-                        match (&mut r).take(MAX_LINE + 1).read_until(b'\n', &mut line) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {}
-                        }
+                    let mut lines = Lines::new(read);
+                    while let Some(line) = lines.next(MAX_LINE) {
                         if let Ok(v) = serde_json::from_slice::<Value>(&line)
                             && tx.send(v).is_err()
                         {
@@ -93,11 +89,7 @@ impl Link {
     }
 
     pub fn send(&self, v: Value) {
-        let mut line = serde_json::to_vec(&v).unwrap_or_default();
-        line.push(b'\n');
-        if let Ok(mut w) = self.writer.lock() {
-            let _ = w.write_all(&line);
-        }
+        self.sender().send(&v);
     }
 }
 
@@ -122,9 +114,9 @@ impl Sender {
     }
 
     pub fn send(&self, v: &Value) {
-        let mut line = serde_json::to_vec(v).unwrap_or_default();
-        line.push(b'\n');
-        if let Ok(mut w) = self.0.lock() {
+        if let Ok(line) = wipe::line(v)
+            && let Ok(mut w) = self.0.lock()
+        {
             let _ = w.write_all(&line);
         }
     }

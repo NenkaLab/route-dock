@@ -7,6 +7,7 @@ use routedock_core::i18n::tr;
 use routedock_core::log::{Entry, Level};
 use routedock_core::manager::{self, Events, Manager, State};
 use routedock_core::sync::Locked;
+use routedock_core::wipe::Message;
 use routedock_core::{config, edit, form, graph, lines, log};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,7 +54,7 @@ enum Msg {
     Status(String, State),
     Log(Entry),
     Client(u64, TcpStream),
-    Command(u64, Value),
+    Command(u64, Message),
     ClientGone(u64),
     Tick,
     Toggle(String),

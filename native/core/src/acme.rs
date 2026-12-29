@@ -169,7 +169,7 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
             rcgen::CertificateParams::new(order.domains.clone()).map_err(err)?.serialize_request(&key).map_err(err)?;
         o.finalize_csr(csr.der()).await.map_err(err)?;
         let chain = o.poll_certificate(&RetryPolicy::default()).await.map_err(err)?;
-        Ok(Pem { cert: chain, key: key.serialize_pem() })
+        Ok(Pem { cert: chain, key: key.serialize_pem().into() })
     }
     .await;
     if let Some(h) = http80 {

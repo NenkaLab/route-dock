@@ -1,6 +1,7 @@
 //! The web app's certificate: where it comes from (`web_ui_tls`: off, self-signed, files the user picked, or
 //! Let's Encrypt), what it says (for the settings' "Read certificate"), and the TLS settings the server uses with it.
 
+use crate::wipe::Wiped;
 use rustls::ServerConfig;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -145,14 +146,14 @@ pub fn own_paths(dir: &Path, kind: &str) -> (PathBuf, PathBuf) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pem {
     pub cert: String,
-    pub key: String,
+    pub key: Wiped,
 }
 
 fn read_pair(cert: &Path, key: &Path) -> Result<Pem, String> {
     let r = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     // (the key: sealed by the app lock when it is RouteDock's own)
     let k = crate::tls::read_key(key).map_err(|e| format!("{}: {e}", key.display()))?;
-    Ok(Pem { cert: r(cert)?, key: k })
+    Ok(Pem { cert: r(cert)?, key: k.into() })
 }
 
 /// The certificate the settings ask for: None when HTTPS is off. A self-signed one is made (again) when it is
@@ -175,7 +176,7 @@ pub fn load(glob: &Map<String, Value>, dir: &Path) -> Result<Option<Pem>, String
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             crate::tls::write_key(&k, &key).map_err(|e| e.to_string())?;
             std::fs::write(&c, &cert).map_err(|e| e.to_string())?;
-            Ok(Some(Pem { cert, key }))
+            Ok(Some(Pem { cert, key: key.into() }))
         }
         "files" => {
             let (c, k) = (s("web_ui_cert_file"), s("web_ui_key_file"));
@@ -262,7 +263,9 @@ mod tests {
     #[test]
     fn only_a_public_authority_is_trusted() {
         let (cert, key) = make_self_signed(&["rd.example".to_string()], 30).unwrap();
-        assert!(!trusted(&Pem { cert, key }) && !trusted(&Pem { cert: String::new(), key: String::new() }));
+        assert!(
+            !trusted(&Pem { cert, key: key.into() }) && !trusted(&Pem { cert: String::new(), key: Wiped::default() })
+        );
     }
 
     #[test]
@@ -273,7 +276,7 @@ mod tests {
         assert_eq!(i.names, names);
         assert!(i.self_signed && (28..=30).contains(&i.days_left()), "{i:?}");
         assert_eq!(i.sha256.len(), 64);
-        let pem = Pem { cert, key };
+        let pem = Pem { cert, key: key.into() };
         assert_eq!(server_config(&pem, &[b"h2"], false).unwrap().alpn_protocols, [b"h2".to_vec()]);
         assert!(server_config(&pem, &[b"h3"], true).is_ok());
         assert!(server_config(&Pem { cert: "x".into(), key: pem.key.clone() }, &[], false).is_err());

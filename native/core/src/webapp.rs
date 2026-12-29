@@ -68,7 +68,7 @@ const FIRST: u64 = 1 << 40;
 
 pub enum Event {
     Open(u64, Peer),
-    Text(u64, Value),
+    Text(u64, crate::wipe::Message),
     Closed(u64),
     /// a device that did not come through a card, while only those are taken (one address, once in a while)
     Refused(IpAddr),
@@ -1005,7 +1005,7 @@ async fn talk(
                             break;
                         }
                         if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                            (ctx.on)(Event::Text(n, v));
+                            (ctx.on)(Event::Text(n, v.into()));
                         }
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -1367,7 +1367,7 @@ mod tests {
     fn secure() -> (Server, Pem) {
         let names = ["pc.example".to_string(), "*.home.example".into()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
-        let pem = Pem { cert, key };
+        let pem = Pem { cert, key: key.into() };
         (Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap(), pem)
     }
 
@@ -1439,7 +1439,7 @@ mod tests {
         let ca = rcgen::Issuer::new(ca, rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap());
         let mut own = rcgen::CertificateParams::new(vec!["pc.example".into()]).unwrap();
         own.distinguished_name.push(rcgen::DnType::CommonName, "pc.example");
-        let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem() };
+        let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem().into() };
         let s = Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap();
         assert!(s.h3_on(), "{:?}", s.h3_error);
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
@@ -1537,7 +1537,7 @@ mod tests {
         let Ok(lan) = crate::wg::local_lan_ip().parse::<IpAddr>() else { return };
         let names = ["pc.example".to_string()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
-        let (pem, told) = (Pem { cert, key }, Arc::new(Mutex::new(vec![])));
+        let (pem, told) = (Pem { cert, key: key.into() }, Arc::new(Mutex::new(vec![])));
         let to = told.clone();
         let on: On = Arc::new(move |e| {
             if let Event::Refused(from) = e {
@@ -1581,7 +1581,7 @@ mod tests {
     fn a_new_certificate_is_taken_while_running() {
         let (s, old) = secure();
         let (cert, key) = dashcert::make_self_signed(&["new.example".to_string()], 60).unwrap();
-        s.set_cert(&Pem { cert, key }).unwrap();
+        s.set_cert(&Pem { cert, key: key.into() }).unwrap();
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
         assert!(ask_tls(own, s.port, "new.example", &path, "").unwrap().starts_with("HTTP/1.1 200"));
         assert!(ask_tls(own, s.port, "pc.example", &path, "").unwrap().starts_with("HTTP/1.1 403"));

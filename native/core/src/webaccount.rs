@@ -4,6 +4,7 @@
 use crate::lock::{self, Keys};
 use crate::pake::{self, clean_user};
 use crate::webcert::{Authority, File, Issued, Known};
+use crate::wipe::Wiped;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ pub struct Account {
     pub rights: Vec<Right>,
     pub on: bool,
     /// what the password is known by (`pake`)
-    pub kept: String,
+    pub kept: Wiped,
     /// the password is somebody else's choice: another is chosen at the next sign-in
     pub renew: bool,
     pub made: i64,
@@ -66,7 +67,7 @@ pub struct Account {
     /// "I forgot my password" was said then
     pub forgot: i64,
     /// the two-step code's secret (base32; "": none), and the step of the last one taken
-    pub otp: String,
+    pub otp: Wiped,
     pub otp_last: i64,
     pub keys: Vec<Passkey>,
 }
@@ -92,7 +93,7 @@ pub struct Join {
     pub user: String,
     pub name: String,
     pub note: String,
-    pub kept: String,
+    pub kept: Wiped,
     pub from: String,
     /// the browser it was asked with, and that one's key
     pub agent: String,
@@ -294,7 +295,7 @@ impl Accounts {
         }
         let server = self.server();
         let account = self.get_mut(id).ok_or("gone")?;
-        account.kept = server.keep(&account.user, password).ok_or("bad_input")?;
+        account.kept = server.keep(&account.user, password).ok_or("bad_input")?.into();
         (account.renew, account.forgot) = (renew, 0);
         Ok(())
     }
@@ -326,6 +327,24 @@ mod tests {
         assert_eq!(Right::read(&json!(["run", "see", "everything", "run"])), [Right::See, Right::Run]);
         let a: Account = serde_json::from_value(json!({"rights": ["edit"]})).unwrap();
         assert!(a.rights == [Right::See, Right::Edit] && !a.on);
+    }
+
+    #[test]
+    fn an_account_shows_none_of_its_secrets() {
+        let (kept, otp) = (crate::util::random_hex(8), crate::util::random_hex(8));
+        let a = Account {
+            user: "mina".into(),
+            kept: kept.as_str().into(),
+            otp: otp.as_str().into(),
+            rights: vec![Right::See],
+            ..Default::default()
+        };
+        let shown = format!("{a:?}");
+        assert!(shown.contains("mina") && !shown.contains(&kept) && !shown.contains(&otp));
+        // (its file has them as before)
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!((&v["kept"], &v["otp"]), (&json!(kept), &json!(otp)));
+        assert_eq!(serde_json::from_value::<Account>(v).unwrap(), a);
     }
 
     #[test]

@@ -140,18 +140,16 @@ impl AppView {
         }
         let lock = {
             let (core, home) = (core.clone(), focus.clone());
-            cx.new(|cx| LockGate::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), home, cx))
+            cx.new(|cx| LockGate::new(crate::lock::form::sends(core), home, cx))
         };
         let asks = {
             let core = core.clone();
-            cx.new(|_| crate::asks::Asks::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), false))
+            cx.new(|_| crate::asks::Asks::new(crate::lock::form::sends(core), false))
         };
         cx.observe(&asks, |_, _, cx| cx.notify()).detach();
         let me = {
             let core = core.clone();
-            cx.new(|cx| {
-                crate::myaccount::MyAccount::new(std::rc::Rc::new(move |v| core.iter().for_each(|c| c.send(&v))), cx)
-            })
+            cx.new(|cx| crate::myaccount::MyAccount::new(crate::lock::form::sends(core), cx))
         };
         cx.observe(&me, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&lock, |this, _, e: &Refused, cx| this.snack(e.0.clone(), true, 6.0, cx)).detach();

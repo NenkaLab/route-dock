@@ -119,7 +119,7 @@ impl App {
         let h = controller::spawn(path).unwrap();
         let mut w = TcpStream::connect(("127.0.0.1", h.port)).unwrap();
         ipc::send(&mut w, &json!({"cmd": "hello", "token": h.token})).unwrap();
-        let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(Value::clone(&v)))));
         let settings = expect(&rx, is("hello")).unwrap()["settings"]["values"].clone();
         App { h, home, w, rx, port, settings, _turn: turn }
     }
@@ -193,7 +193,7 @@ impl App {
         self.h = controller::spawn(self.home.join("config.json")).unwrap();
         self.w = TcpStream::connect(("127.0.0.1", self.h.port)).unwrap();
         self.pc(json!({"cmd": "hello", "token": self.h.token}));
-        self.rx = reader(&self.w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        self.rx = reader(&self.w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(Value::clone(&v)))));
         self.pc_expect(is("hello"));
         self
     }
@@ -1019,7 +1019,7 @@ fn the_settings_lock_again_with_the_window() {
     let open = |app: &App| {
         let mut w = TcpStream::connect(("127.0.0.1", app.h.port)).unwrap();
         ipc::send(&mut w, &json!({"cmd": "hello", "token": app.h.token})).unwrap();
-        let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        let rx = reader(&w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(Value::clone(&v)))));
         let hello = expect(&rx, is("hello")).unwrap();
         (w, hello["settings"]["closed"] == true)
     };
@@ -1136,7 +1136,7 @@ impl App {
     fn notice(&self) -> (TcpStream, News, Value) {
         let mut s = TcpStream::connect(("127.0.0.1", self.h.port)).unwrap();
         ipc::send(&mut s, &json!({"cmd": "hello", "token": self.h.token, "panel": true, "notice": true})).unwrap();
-        let rx = reader(&s, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
+        let rx = reader(&s, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(Value::clone(&v)))));
         let hello = expect(&rx, is("hello")).unwrap();
         (s, rx, hello["asks"].clone())
     }

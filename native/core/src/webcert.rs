@@ -5,6 +5,7 @@
 //! request: one taken off the list stops at once, on connections that are open too, and the device is told why instead
 //! of meeting a broken connection.
 
+use crate::wipe::Wiped;
 use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -23,7 +24,7 @@ pub const SOON: i64 = 30 * 86400;
 #[serde(default)]
 pub struct Authority {
     name: String,
-    key: String,
+    key: Wiped,
 }
 
 /// One issued. (The device alone has its key.)
@@ -60,7 +61,7 @@ impl Authority {
         }
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
         self.name = format!("RouteDock devices {}", crate::util::random_hex(4));
-        self.key = key.serialize_pem();
+        self.key = key.serialize_pem().into();
         Ok(key)
     }
 

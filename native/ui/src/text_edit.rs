@@ -4,11 +4,13 @@
 
 use std::ops::Range;
 
+use routedock_core::wipe::Wiped;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
-    pub text: String,
+    /// (it may be a password)
+    pub text: Wiped,
     /// UTF-8 byte range; empty = a caret
     pub selected: Range<usize>,
     /// the caret is at `selected.start` (selection made leftwards)

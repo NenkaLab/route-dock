@@ -12,7 +12,7 @@ use gpui::{
     Point, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Window, anchored, canvas, deferred, div,
     prelude::*, px,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Message};
 use serde_json::{Value, json};
 
 use super::{
@@ -254,7 +254,7 @@ impl EditorSheet {
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.draft.errors.clear();
-        self.core.send(&self.draft.save());
+        self.core.send(&Message::from(self.draft.save()));
         cx.notify();
     }
 

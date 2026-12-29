@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{
     lock::{
-        form::{Cancelled, LockForm, Send, Step},
+        form::{Cancelled, LockForm, Send, Step, sends},
         state::{LockState, Place},
     },
     panel::link::{Link, Role as As},
@@ -55,7 +55,7 @@ pub struct AskView {
 impl AskView {
     fn new(link: Option<Link>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sender = link.as_ref().map(Link::sender);
-        Self::with(link, std::rc::Rc::new(move |v| sender.iter().for_each(|s| s.send(&v))), window, cx)
+        Self::with(link, sends(sender), window, cx)
     }
 
     /// `send`: where the form sends to

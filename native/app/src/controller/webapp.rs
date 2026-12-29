@@ -258,7 +258,7 @@ pub(super) struct WebClient {
     /// what its account may do
     rights: Vec<Right>,
     /// what it asked for and has not confirmed
-    waiting: Vec<Value>,
+    waiting: Vec<Message>,
     /// what it is in the middle of
     step: Step,
     /// its system's version, the device's model and processor, as it says
@@ -1334,7 +1334,7 @@ impl Controller {
         if !may {
             let Some(w) = self.web_mut(n) else { return };
             if w.waiting.len() < WAITING {
-                w.waiting.push(v.clone());
+                w.waiting.push(v.clone().into());
             }
             let page = cmd == "lock_settings_open";
             let msg = json!({"ev": "lock_confirm", "admin": false, "page": page, "lock": self.web_lock(n, false)});

@@ -5,7 +5,7 @@ use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use routedock_core::{i18n::tr, pake};
+use routedock_core::{i18n::tr, pake, wipe::Wiped};
 use serde_json::{Value, json};
 
 use super::{
@@ -246,8 +246,8 @@ impl Door {
         }
     }
 
-    fn text(&self, i: usize, cx: &Context<Self>) -> String {
-        self.fields[i].read(cx).text().to_string()
+    fn text(&self, i: usize, cx: &Context<Self>) -> Wiped {
+        self.fields[i].read(cx).typed()
     }
 
     fn no(&mut self, at: usize, code: &str, cx: &mut Context<Self>) {

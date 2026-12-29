@@ -117,7 +117,7 @@ pub(super) struct LockState {
     /// the last time a window or the panel was used (idle time where the OS does not tell)
     last_use: Option<Instant>,
     /// each window's commands that wait for a confirmation; one confirmed just now passes once
-    pending: HashMap<u64, Vec<Value>>,
+    pending: HashMap<u64, Vec<Message>>,
     /// windows that locked over a change that was not made: they get everything as it is once unlocked
     owed: std::collections::HashSet<u64>,
     pass_once: bool,
@@ -529,7 +529,7 @@ impl Controller {
         if !change || lock::dev_skip_screens() || (self.lock.may_change && self.lock.grace()) {
             return true;
         }
-        self.lock.pending.entry(n).or_default().push(v.clone());
+        self.lock.pending.entry(n).or_default().push(v.clone().into());
         let admin = self.lock.admin_separate && !self.lock.may_change;
         self.send_to(n, &json!({"ev": "lock_confirm", "admin": admin, "lock": self.lock_json()}));
         false
@@ -836,7 +836,7 @@ impl Controller {
                 }
                 let waiting = self.lock.pending.entry(n).or_default();
                 if !waiting.iter().any(|w| w["cmd"] == cmd) {
-                    waiting.push(v.clone());
+                    waiting.push(v.clone().into());
                 }
                 let msg = json!({"ev": "lock_confirm", "admin": true, "page": true, "lock": self.lock_json()});
                 self.send_to(n, &msg);
@@ -1089,7 +1089,7 @@ impl Controller {
         if self.lock.data_open && (free || self.lock.may_change && self.lock.grace()) {
             return self.do_command(n, v);
         }
-        self.lock.pending.insert(n, vec![v.clone()]);
+        self.lock.pending.insert(n, vec![v.clone().into()]);
         let msg = json!({"ev": "lock_confirm", "admin": self.lock.admin_separate, "lock": self.lock_json()});
         self.send_to(n, &msg);
     }
@@ -1172,7 +1172,7 @@ impl Controller {
         }
         let confirmed = std::mem::take(&mut self.lock.pass_once) && self.lock.may_change;
         if !confirmed && !(self.lock.may_change && self.lock.grace()) {
-            self.lock.pending.entry(n).or_default().push(v.clone());
+            self.lock.pending.entry(n).or_default().push(v.clone().into());
             let admin = self.lock.admin_separate && !self.lock.may_change;
             self.send_to(n, &json!({"ev": "lock_confirm", "admin": admin, "lock": self.lock_json()}));
             return;

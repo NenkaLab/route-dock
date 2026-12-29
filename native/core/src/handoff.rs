@@ -17,6 +17,7 @@
 //! update there is installed as before). Engines a crash left running are ended at the next start
 //! (`crate::singbox::process::end_leftovers`).
 
+use crate::wipe::Wiped;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,11 +37,11 @@ pub struct Detached {
     /// stdout, stderr (the read ends)
     pub pipes: Vec<usize>,
     pub api_port: u16,
-    pub api_secret: String,
+    pub api_secret: Wiped,
     /// SHA-256 of the settings sing-box runs (hex)
     pub config_sha: String,
     /// the automatic IP version's probe inbound (port, secret), when the card has one
-    pub probe: Option<(u16, String)>,
+    pub probe: Option<(u16, Wiped)>,
     /// the program it runs (an update that replaces it ends the engine instead of passing it on)
     pub exe: String,
     /// a file of output lines read but not handled yet (an updater that held the engine for a while)
@@ -92,12 +93,12 @@ fn from_json(v: &Value) -> Option<(Package, u32, usize)> {
                 process: c["process"].as_u64()? as usize,
                 pipes: c["pipes"].as_array()?.iter().filter_map(|h| h.as_u64().map(|h| h as usize)).collect(),
                 api_port: c["api_port"].as_u64()? as u16,
-                api_secret: c["api_secret"].as_str()?.to_string(),
+                api_secret: c["api_secret"].as_str()?.into(),
                 config_sha: c["config_sha"].as_str()?.to_string(),
                 probe: c["probe_port"]
                     .as_u64()
                     .zip(c["probe_secret"].as_str())
-                    .map(|(port, secret)| (port as u16, secret.to_string())),
+                    .map(|(port, secret)| (port as u16, secret.into())),
                 exe: c["exe"].as_str().unwrap_or("").to_string(),
                 backlog: c["backlog"].as_str().map(String::from),
             })
@@ -139,9 +140,9 @@ pub struct Adopted {
     /// how many pipes feed `lines`
     pub pipes: usize,
     pub api_port: u16,
-    pub api_secret: String,
+    pub api_secret: Wiped,
     pub config_sha: String,
-    pub probe: Option<(u16, String)>,
+    pub probe: Option<(u16, Wiped)>,
     pub exe: String,
     /// copies of the pipes' handles and the threads reading them (for the next handover)
     pub keep_pipes: Vec<std::fs::File>,

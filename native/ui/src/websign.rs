@@ -1,7 +1,10 @@
 //! Signing in from a browser: a password typed in the app stays in this page. What goes to the core in its place only
 //! shows that it is known (core/src/pake.rs).
 
-use routedock_core::pake::{self, Choosing, Entering};
+use routedock_core::{
+    pake::{self, Choosing, Entering},
+    wipe::Message,
+};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -19,7 +22,7 @@ impl Sign {
         {
             return Some(v);
         }
-        let password = v["text"].take();
+        let password = Message::from(v["text"].take());
         let (user, password) = (v["user"].as_str().unwrap_or(""), password.as_str().unwrap_or(""));
         if cmd == "lock_unlock" {
             let (state, start) = pake::enter(user, password)?;
