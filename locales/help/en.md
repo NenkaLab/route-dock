@@ -185,7 +185,7 @@ Choose another outbound under **Through** to connect through it. Some combinatio
 
 3. Right-click the block → **QR code for clients** or **Copy address/link for clients**, and add it on the device.
 
-If the block says that Windows Firewall blocks other devices, choose **Allow in Windows Firewall** in its menu. To connect from outside, forward the port on the router. WireGuard, Hysteria2 and TUIC use UDP.
+If the block says that Windows Firewall blocks other devices, choose **Allow in Windows Firewall** in its menu. To connect from outside, choose **Open the port on the router** in the menu (the router needs UPnP), or forward the port yourself. A card without authentication and a DNS card cannot be opened. WireGuard, Hysteria2 and TUIC use UDP.
 
 ## Subscription
 
@@ -205,7 +205,9 @@ The web app is RouteDock's window in a browser. It needs the app lock and a web 
 
 - With a self-signed certificate, browsers warn at the first visit. With a domain, Let's Encrypt gets a trusted certificate and renews it.
 - **Only registered devices** makes a new device wait until you approve it.
-- **Only through a card** accepts only devices already connected to a card on this PC.
+- **Only devices connected to a card** accepts only devices already connected to a card on this PC.
+- On Windows, the **Windows Firewall** row shows whether other devices are let in, and allows them or stops allowing them.
+- To reach it from the internet, choose **Open port** in the **Router port** row and use the address shown. The router needs UPnP and a public address. The port closes when RouteDock quits.
 - **Certificate for other devices** shows the sign-in page only to devices with a file made here.
 - **My account** in the browser changes the password and adds a two-step code or a passkey. Passkeys need a domain and a trusted certificate.
 - Saved passwords and keys are never sent to the browser.

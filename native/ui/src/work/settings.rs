@@ -143,8 +143,16 @@ pub enum Do {
     Backup,
     Restore,
     Restart,
-    /// take away the firewall rules that shut other devices out
-    AllowFirewall,
+    /// have the router send the web app's port to this PC, or no longer
+    RouterPort {
+        port: u16,
+        on: bool,
+    },
+    /// let other devices in to the "app" itself or to its "cards", or no longer
+    Firewall {
+        of: &'static str,
+        on: bool,
+    },
     CheckUpdate,
     ShowUpdate,
     GetCert,
@@ -165,7 +173,10 @@ impl Do {
             Do::Backup => "Save",
             Do::Restore => "Restore",
             Do::Restart => "Restart",
-            Do::AllowFirewall => "Allow",
+            Do::RouterPort { on: true, .. } => "Open port",
+            Do::RouterPort { on: false, .. } => "Close port",
+            Do::Firewall { on: true, .. } => "Allow",
+            Do::Firewall { on: false, .. } => "Stop allowing",
             Do::CheckUpdate => "Check now",
             Do::ShowUpdate => "Details",
             Do::WebAppSignOut => "Sign out",
@@ -187,7 +198,8 @@ impl Do {
             Do::WebAppSignOut => "logout",
             Do::AddAccount | Do::MakeCert => "add",
             Do::WebAppOff => "power_settings_new",
-            Do::GetCert | Do::AllowFirewall => "shield",
+            Do::RouterPort { .. } => "swap_horiz",
+            Do::GetCert | Do::Firewall { .. } => "shield",
             Do::ReadCert => "description",
         }
     }
@@ -751,23 +763,10 @@ impl Settings {
                         block.desc = tr("Checking…");
                         block.waiting = true;
                     }
-                    let mut rows = vec![block];
-                    let shut = &self.core["firewall_shut"];
-                    if let Some(names) = shut["names"].as_str() {
-                        let mut allow = row(
-                            "firewall_allow",
-                            "Windows Firewall blocks other devices",
-                            "",
-                            Kind::Do(Do::AllowFirewall),
-                        );
-                        allow.desc = tr(
-                            "They cannot connect to: {names}. Windows adds such a rule when its permission prompt is closed or refused. Allow removes it (needs administrator rights).",
-                        )
-                        .replace("{names}", names);
-                        allow.waiting = shut["busy"] == json!(true);
-                        allow.enabled = !allow.waiting;
-                        rows.insert(0, allow);
-                    }
+                    let mut rows: Vec<Row> =
+                        self.firewall_row("firewall_cards", "Cards", "cards", "cards").into_iter().collect();
+                    rows.extend(self.firewall_row("firewall_app", "Web app and subscription", "app", "app"));
+                    rows.push(block);
                     out.push(section("Windows Firewall", rows));
                 }
                 use routedock_core::singbox::latest;
@@ -992,13 +991,17 @@ mod tests {
         s.core["firewall"] = json!(true);
         let r = row(&s, Tab::System, "firewall");
         assert!(r.enabled && s.on(&r));
-        // a rule of Windows' own: said first, with the way out
-        assert!(s.row(Tab::System, "firewall_allow").is_none());
-        s.core["firewall_shut"] = json!({"names": "Phone VPN", "busy": false});
-        let r = row(&s, Tab::System, "firewall_allow");
-        assert!(r.enabled && r.desc.contains("Phone VPN") && r.kind == Kind::Do(Do::AllowFirewall));
-        s.core["firewall_shut"]["busy"] = json!(true);
-        assert!(!row(&s, Tab::System, "firewall_allow").enabled);
+        // what is open to other devices: whether they get there, and the button that changes it
+        assert!(s.row(Tab::System, "firewall_cards").is_none());
+        s.core["firewall_access"] = json!({"cards": "shut", "names": "Phone VPN", "app": "open", "busy": false});
+        let r = row(&s, Tab::System, "firewall_cards");
+        assert!(r.enabled && r.desc.contains("Phone VPN"), "{}", r.desc);
+        assert_eq!(r.kind, Kind::Do(Do::Firewall { of: "cards", on: true }));
+        assert_eq!(row(&s, Tab::System, "firewall_app").kind, Kind::Do(Do::Firewall { of: "app", on: false }));
+        s.core["firewall_access"]["app"] = json!("purpose");
+        assert!(!row(&s, Tab::System, "firewall_app").enabled);
+        s.core["firewall_access"]["busy"] = json!(true);
+        assert!(!row(&s, Tab::System, "firewall_cards").enabled);
     }
 
     #[test]
@@ -1028,11 +1031,16 @@ mod tests {
         let mut s = from_core();
         s.core["windows"] = json!(true);
         s.core["hotkeys"] = json!({"groups": ["g"]});
+        s.core["firewall_access"] = json!({"cards": "part", "app": "open", "web": "off", "sub": "purpose"});
+        s.core["values"]["web_app_remote"] = json!(true);
+        s.core["values"]["web_app_router"] = json!({"on": false, "port": 1});
+        s.core["values"]["sub_serve"] = json!(true);
         for k in ["log_backup", "settings_backup"] {
             s.core["values"][k] = json!(true);
         }
         routedock_core::i18n::apply(&json!({"language": "ko"}));
-        let korean = |t: &str| t.is_empty() || t == "DNS" || t.chars().any(|c| ('가'..='힣').contains(&c));
+        let korean =
+            |t: &str| t.is_empty() || matches!(t, "DNS" | "HTTPS") || t.chars().any(|c| ('가'..='힣').contains(&c));
         let mut english = Vec::new();
         for tab in Tab::ALL {
             english.extend(Some(tab.label()).filter(|t| !korean(t)));

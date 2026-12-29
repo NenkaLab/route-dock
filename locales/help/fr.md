@@ -185,7 +185,7 @@ Choisissez une autre sortie sous **Via** pour passer par elle. Certaines combina
 
 3. Clic droit sur le bloc → **Code QR pour les clients** ou **Copier l'adresse/le lien pour les clients**, puis ajoutez-le sur l'appareil.
 
-Si le bloc signale que le pare-feu Windows bloque les autres appareils, choisissez **Autoriser dans le pare-feu Windows** dans son menu. Pour un accès depuis l'extérieur, redirigez le port sur la box ou le routeur. WireGuard, Hysteria2 et TUIC utilisent UDP.
+Si le bloc signale que le pare-feu Windows bloque les autres appareils, choisissez **Autoriser dans le pare-feu Windows** dans son menu. Pour un accès depuis l'extérieur, choisissez **Ouvrir le port sur le routeur** dans le menu (le routeur doit gérer l'UPnP) ou redirigez le port vous-même. Une carte sans authentification et une carte DNS ne peuvent pas être ouvertes. WireGuard, Hysteria2 et TUIC utilisent UDP.
 
 ## Abonnement
 
@@ -205,7 +205,9 @@ L'application web est la fenêtre de RouteDock dans un navigateur. Elle demande 
 
 - Avec un certificat auto-signé, le navigateur avertit à la première visite. Avec un domaine, Let's Encrypt fournit un certificat reconnu et le renouvelle.
 - **Appareils enregistrés uniquement** fait attendre un nouvel appareil jusqu'à votre accord.
-- **Uniquement via une carte** n'accepte que les appareils déjà connectés à une carte de ce PC.
+- **Uniquement les appareils connectés à une carte** n'accepte que les appareils déjà connectés à une carte de ce PC.
+- Sous Windows, la ligne **Pare-feu Windows** indique si les autres appareils sont autorisés. Vous pouvez y accorder ou retirer l'autorisation.
+- Pour y accéder depuis Internet, choisissez **Ouvrir le port** sur la ligne **Port du routeur** et utilisez l'adresse affichée. Le routeur a besoin de l'UPnP et d'une adresse publique. Le port se ferme quand RouteDock se ferme.
 - **Certificat pour les autres appareils** ne montre la page de connexion qu'aux appareils munis d'un fichier créé ici.
 - **Mon compte**, dans le navigateur, change le mot de passe et ajoute un code en deux étapes ou une clé d'accès. Les clés d'accès exigent un domaine et un certificat reconnu.
 - Les mots de passe et clés enregistrés ne sont jamais envoyés au navigateur.

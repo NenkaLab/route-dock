@@ -13,6 +13,10 @@ pub const BANS_TAG: &str = "bans";
 /// the web app of this PC as a card's clients may ask for it: let through, or refused (`guard::set_web_app`)
 pub const WEB_DOOR: &str = "web-app";
 pub const WEB_SHUT: &str = "web-app-shut";
+/// the names in the web app's certificate, which cards look up in a hosts file of their own
+pub const WEB_NAMES: &str = "web-app-names";
+/// that file, and the DNS server that reads it
+pub const WEB_HOSTS: &str = "web-app-hosts";
 pub const TUN_DIRECT: &str = "tun-direct";
 pub const TUN_ADDRESS: [&str; 2] = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"];
 pub const DNS_TAG: &str = "dns";
@@ -1215,8 +1219,15 @@ pub fn dns(proxy: &Value, cfg: &Value) -> (Option<Value>, Option<String>) {
 
 /// What DNS rule i of a card blocks (its Block exits and DNS block rules that answer lookups): used to explain
 /// sing-box "dns: match[n] => predefined" log lines.
-pub fn dns_reasons(proxy: &Value, cfg: &Value) -> Vec<Option<Reason>> {
-    dns_full(proxy, cfg).2
+pub fn dns_reasons(proxy: &Value, cfg: &Value, web_app: bool) -> Vec<Option<Reason>> {
+    // (`build` puts the web app's rule first)
+    let web = (web_app && takes_web_app(&proxy["inbound"])).then_some(None);
+    web.into_iter().chain(dns_full(proxy, cfg).2).collect()
+}
+
+/// (a TUN card's own PC does not go through it to itself, and a DNS card only answers lookups)
+fn takes_web_app(ib: &Value) -> bool {
+    !matches!(ib["type"].as_str(), Some("tun" | "dns"))
 }
 
 /// whether a card answers the lookups of the apps or devices behind it (they reach it as plain port 53 traffic)
@@ -1563,14 +1574,27 @@ pub fn switch_ruleset(on: bool) -> Value {
     json!({"version": 3, "rules": [{"domain": ["switch.invalid"], "invert": on}]})
 }
 
-/// the file of [`WEB_DOOR`] or [`WEB_SHUT`]
+/// the file of [`WEB_DOOR`], [`WEB_SHUT`] or [`WEB_NAMES`]
 pub fn web_path(bans_path: &str, tag: &str) -> std::path::PathBuf {
     std::path::Path::new(bans_path).with_file_name(format!("{tag}.json"))
 }
 
-/// What the web app's two rule-sets match. `port`: the web app's (0: it is off). `addresses`, `names`: where a card's
+/// the hosts file of [`WEB_HOSTS`]
+pub fn web_hosts_path(bans_path: &str) -> std::path::PathBuf {
+    std::path::Path::new(bans_path).with_file_name(format!("{WEB_HOSTS}.txt"))
+}
+
+/// Its text: `names` at this PC's address `at`. A certificate's name need not be in any DNS, and one that is may lead
+/// to the router's outer address, from where a card's client would come back as a stranger.
+pub fn web_hosts(at: Option<std::net::IpAddr>, names: &[String]) -> String {
+    let at = at.map(|a| a.to_string());
+    let line = |n: &String| at.as_ref().map(|a| format!("{a} {n}\n"));
+    names.iter().filter(|n| !n.starts_with("*.")).filter_map(line).collect()
+}
+
+/// What the web app's rule-sets match. `port`: the web app's (0: it is off). `addresses`, `names`: where a card's
 /// clients reach it (none: it takes only what it always took).
-pub fn web_rulesets(port: u16, addresses: &[std::net::IpAddr], names: &[String]) -> [(&'static str, Value); 2] {
+pub fn web_rulesets(port: u16, addresses: &[std::net::IpAddr], names: &[String]) -> [(&'static str, Value); 3] {
     let nothing = json!({"domain": ["web-app.invalid"]});
     let mut door = serde_json::Map::new();
     let cidrs: Vec<String> = addresses.iter().map(|a| format!("{a}/{}", if a.is_ipv4() { 32 } else { 128 })).collect();
@@ -1585,6 +1609,7 @@ pub fn web_rulesets(port: u16, addresses: &[std::net::IpAddr], names: &[String])
         }
     }
     let open = port != 0 && !door.is_empty();
+    let own = door.get("domain").filter(|_| open).map_or_else(|| nothing.clone(), |d| json!({"domain": d}));
     door.insert("port".into(), json!([port]));
     // what is plain HTTP, for this PC alone, must not be brought to another device by a card
     let shut = json!({"type": "logical", "mode": "and", "rules": [
@@ -1595,6 +1620,7 @@ pub fn web_rulesets(port: u16, addresses: &[std::net::IpAddr], names: &[String])
     [
         (WEB_DOOR, set(if open { Value::Object(door) } else { nothing.clone() })),
         (WEB_SHUT, set(if port != 0 { shut } else { nothing })),
+        (WEB_NAMES, set(own)),
     ]
 }
 
@@ -1944,7 +1970,7 @@ pub fn build(proxy: &Value, cfg: &Value, env: &BuildEnv) -> R<(Value, Vec<Option
             obs.extend(outbounds(&r["outbound"], &t.prefix)?);
         }
     }
-    let dns_conf = dns(proxy, cfg).0;
+    let mut dns_conf = dns(proxy, cfg).0;
     if dns_conf.as_ref().is_some_and(|d| d.to_string().contains(&format!("\"{DNS_WAY}\""))) {
         // (from this PC while the default way is Direct or Block, as without a switch)
         let sent = |ob: &Value| !matches!(st(&ob["type"]), "direct" | "block");
@@ -1992,24 +2018,41 @@ pub fn build(proxy: &Value, cfg: &Value, env: &BuildEnv) -> R<(Value, Vec<Option
     if r["rules"].as_array().into_iter().flatten().any(|x| x["outbound"] == json!(SINK_TAG)) {
         obs.push(json!({"type": "direct", "tag": SINK_TAG}));
     }
-    // (a TUN card's own PC does not go through it to itself, and a DNS card only answers lookups)
     if env.web_app
-        && !tun
-        && proxy["inbound"]["type"] != json!("dns")
+        && takes_web_app(&proxy["inbound"])
         && let Some(at) = reasons.iter().position(|x| *x == Some(Reason::Banned))
     {
         let rules = r["rules"].as_array_mut().unwrap();
         // (before the card's own rules: a way out through another server, or "no private addresses", would keep it away)
         rules.insert(at + 1, json!({"rule_set": WEB_DOOR, "action": "route", "outbound": WEB_DOOR}));
         reasons.insert(at + 1, None);
+        // (with its port only: the name's other ports may be another computer's)
+        let named = json!([{"rule_set": WEB_DOOR}, {"rule_set": WEB_NAMES}]);
+        rules.insert(
+            at + 1,
+            json!({"type": "logical", "mode": "and", "rules": named, "action": "resolve", "server": WEB_HOSTS}),
+        );
+        reasons.insert(at + 1, None);
         rules.insert(at + 1, json!({"rule_set": WEB_SHUT, "action": "reject"}));
         reasons.insert(at + 1, Some(Reason::Private));
-        for tag in [WEB_DOOR, WEB_SHUT] {
+        for tag in [WEB_DOOR, WEB_SHUT, WEB_NAMES] {
             let path = web_path(env.bans_path, tag).display().to_string();
             r["rule_set"].as_array_mut().unwrap().push(json!({"type": "local", "tag": tag, "format": "source",
                 "path": path}));
         }
         obs.push(json!({"type": "direct", "tag": WEB_DOOR}));
+        let d = dns_conf.get_or_insert_with(|| {
+            r["default_domain_resolver"] = json!(LOCAL_DNS);
+            json!({"servers": [{"type": "local", "tag": LOCAL_DNS}], "final": LOCAL_DNS})
+        });
+        let hosts = web_hosts_path(env.bans_path).display().to_string();
+        d["servers"].as_array_mut().unwrap().push(json!({"type": "hosts", "tag": WEB_HOSTS, "path": [hosts]}));
+        // (a VPN's devices look the name up here before they connect)
+        let ask = json!({"rule_set": WEB_NAMES, "server": WEB_HOSTS});
+        match d["rules"].as_array_mut() {
+            Some(rules) => rules.insert(0, ask),
+            None => d["rules"] = json!([ask]),
+        }
     }
     if env.app_switch.is_some()
         && let Some(rules) = r["rules"].as_array_mut()
@@ -2330,7 +2373,7 @@ mod tests {
             json!({"rule_set": ["geosite-category-ads"], "action": "predefined", "rcode": "NXDOMAIN"})
         );
         assert_eq!(rules[0].1, Reason::Rule("ads".into()));
-        assert_eq!(dns_reasons(&p, &json!({})), vec![Some(Reason::Rule("ads".into()))]);
+        assert_eq!(dns_reasons(&p, &json!({}), false), vec![Some(Reason::Rule("ads".into()))]);
         // 0.0.0.0 / :: for addresses, an empty answer for the rest
         let null_rule =
             json!({"name": "n", "block": "b", "match": [{"domain": ["a.com"]}], "outbound": block("null_ip")});
@@ -2358,7 +2401,7 @@ mod tests {
         assert!(dns_blocks(&proxy(json!([geo]), block("null_ip"))).is_empty());
         // not a TUN card: no lookups to answer
         let p = json!({"inbound": {"type": "socks5"}, "routes": [], "outbound": block("nxdomain")});
-        assert!(dns_reasons(&p, &json!({})).is_empty());
+        assert!(dns_reasons(&p, &json!({}), false).is_empty());
     }
 
     #[test]

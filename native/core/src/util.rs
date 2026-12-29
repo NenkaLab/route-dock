@@ -43,6 +43,19 @@ pub fn random_hex(bytes: usize) -> String {
     hex(&random_bytes(bytes))
 }
 
+/// The secret part of an address: 11 letters and digits (65 bits, as long as a YouTube video's). No "-" or "_":
+/// apps leave them out of a link at its end.
+pub fn random_id() -> String {
+    const OF: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut out = String::new();
+    while out.len() < 11 {
+        // (past 248 the first letters would come more often)
+        let picked = random_bytes(16).into_iter().filter(|b| *b < 248).map(|b| char::from(OF[usize::from(b % 62)]));
+        out.extend(picked.take(11 - out.len()));
+    }
+    out
+}
+
 /// a TCP port on 127.0.0.1 that is free now
 pub fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
@@ -91,6 +104,12 @@ pub fn duration_text(s: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_short_and_keeps_its_letters() {
+        let (a, b) = (random_id(), random_id());
+        assert!(a.len() == 11 && a.bytes().all(|c| c.is_ascii_alphanumeric()) && a != b, "{a} {b}");
+    }
 
     #[test]
     fn durations_read_short() {

@@ -85,6 +85,10 @@ pub fn used(secret: &[u8], code: &str, unix: i64, last: i64) -> bool {
     verify(secret, code, unix, 0).is_some_and(|step| step <= last)
 }
 
+/// The app's icon, for the authenticator apps that read "image" (not in the key URI format: the others leave it out).
+/// Those keep the address, so the file has to stay where it is.
+const ICON: &str = "https://raw.githubusercontent.com/NenkaLab/route-dock/main/native/ui/web/icons/icon-192.png";
+
 /// the link an authenticator app reads from the QR code
 pub fn uri(secret: &[u8], account: &str) -> Wiped {
     let enc = |s: &str| -> String {
@@ -96,9 +100,10 @@ pub fn uri(secret: &[u8], account: &str) -> Wiped {
             .collect()
     };
     Wiped::of(format_args!(
-        "otpauth://totp/RouteDock:{}?secret={}&issuer=RouteDock&algorithm=SHA1&digits={DIGITS}&period={PERIOD}",
+        "otpauth://totp/RouteDock:{}?secret={}&issuer=RouteDock&algorithm=SHA1&digits={DIGITS}&period={PERIOD}&image={}",
         enc(account),
-        base32(secret).as_str()
+        base32(secret).as_str(),
+        enc(ICON)
     ))
 }
 
@@ -139,5 +144,6 @@ mod tests {
         let spaced = format!("{} {}", &now[..3], &now[3..]);
         assert!(verify(secret, &spaced, t, 0).is_some());
         assert!(uri(secret, "My PC").starts_with("otpauth://totp/RouteDock:My%20PC?secret=GEZDGNBV"));
+        assert!(uri(secret, "a").ends_with("&image=https%3A%2F%2Fraw.githubusercontent.com%2FNenkaLab%2Froute-dock%2Fmain%2Fnative%2Fui%2Fweb%2Ficons%2Ficon-192.png"));
     }
 }

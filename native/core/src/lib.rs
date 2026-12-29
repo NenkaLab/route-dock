@@ -41,6 +41,7 @@ pub mod parse;
 pub mod paths;
 pub mod pcguard;
 pub mod platform;
+pub mod portmap;
 pub mod prefabs;
 pub mod presence;
 pub mod previous;

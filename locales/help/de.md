@@ -185,7 +185,7 @@ Wählen Sie unter **Über** einen anderen Ausgang, um durch ihn zu verbinden. Ei
 
 3. Rechtsklick auf den Block → **QR-Code für Clients** oder **Adresse/Link für Clients kopieren**, dann auf dem Gerät hinzufügen.
 
-Meldet der Block, dass die Windows-Firewall andere Geräte blockiert, wählen Sie in seinem Menü **In der Windows-Firewall erlauben**. Für Verbindungen von außen leiten Sie den Port am Router weiter. WireGuard, Hysteria2 und TUIC nutzen UDP.
+Meldet der Block, dass die Windows-Firewall andere Geräte blockiert, wählen Sie in seinem Menü **In der Windows-Firewall erlauben**. Für Verbindungen von außen wählen Sie im Menü **Port am Router öffnen** (der Router braucht UPnP) oder leiten Sie den Port selbst weiter. Karten ohne Authentifizierung und DNS-Karten lassen sich nicht öffnen. WireGuard, Hysteria2 und TUIC nutzen UDP.
 
 ## Abonnement
 
@@ -205,7 +205,9 @@ Die Web-App ist das RouteDock-Fenster im Browser. Sie braucht die App-Sperre und
 
 - Bei einem selbstsignierten Zertifikat warnt der Browser beim ersten Besuch. Mit einer Domain holt Let's Encrypt ein vertrauenswürdiges Zertifikat und erneuert es.
 - **Nur registrierte Geräte** lässt ein neues Gerät warten, bis Sie es zulassen.
-- **Nur über eine Karte** nimmt nur Geräte an, die schon mit einer Karte dieses PCs verbunden sind.
+- **Nur mit einer Karte verbundene Geräte** nimmt nur Geräte an, die schon mit einer Karte dieses PCs verbunden sind.
+- Unter Windows zeigt die Zeile **Windows-Firewall**, ob andere Geräte zugelassen sind. Dort erlauben Sie den Zugriff oder heben die Erlaubnis auf.
+- Für den Zugriff aus dem Internet wählen Sie in der Zeile **Router-Port** **Port öffnen** und nutzen die angezeigte Adresse. Der Router braucht UPnP und eine öffentliche Adresse. Der Port wird geschlossen, wenn RouteDock beendet wird.
 - **Zertifikat für andere Geräte** zeigt die Anmeldeseite nur Geräten mit einer hier erstellten Datei.
 - **Mein Konto** im Browser ändert das Passwort und fügt einen Zwei-Schritt-Code oder Passkey hinzu. Passkeys brauchen eine Domain und ein vertrauenswürdiges Zertifikat.
 - Gespeicherte Passwörter und Schlüssel werden nie an den Browser gesendet.

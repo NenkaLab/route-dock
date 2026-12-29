@@ -738,7 +738,7 @@ impl Engine {
         };
         let started_already = matches!(proc_, Proc::Adopted(_));
         drop(line_tx);
-        let dns_reasons = sbc::dns_reasons(proxy, &cfg);
+        let dns_reasons = sbc::dns_reasons(proxy, &cfg, true);
         let shared = Arc::new(Shared {
             id: id.clone(),
             hooks,
@@ -881,7 +881,7 @@ impl Engine {
             let old = std::mem::replace(&mut st.proxy, proxy.clone());
             st.cfg = cfg;
             st.reasons = reasons;
-            st.dns_reasons = sbc::dns_reasons(proxy, &st.cfg);
+            st.dns_reasons = sbc::dns_reasons(proxy, &st.cfg, true);
             old
         };
         self.config = zeroize::Zeroizing::new(text);

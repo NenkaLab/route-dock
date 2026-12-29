@@ -185,7 +185,7 @@ Elige otra salida en **A través de** para conectarte por ella. Algunas combinac
 
 3. Clic derecho en el bloque → **Código QR para clientes** o **Copiar dirección/enlace para clientes**, y añádelo en el dispositivo.
 
-Si el bloque avisa de que el firewall de Windows bloquea otros dispositivos, elige **Permitir en el firewall de Windows** en su menú. Para conectarte desde fuera, reenvía el puerto en el router. WireGuard, Hysteria2 y TUIC usan UDP.
+Si el bloque avisa de que el firewall de Windows bloquea otros dispositivos, elige **Permitir en el firewall de Windows** en su menú. Para conectarte desde fuera, elige **Abrir el puerto en el router** en el menú (el router necesita UPnP) o reenvía el puerto tú mismo. Una tarjeta sin autenticación y una tarjeta DNS no se pueden abrir. WireGuard, Hysteria2 y TUIC usan UDP.
 
 ## Suscripción
 
@@ -205,7 +205,9 @@ La aplicación web es la ventana de RouteDock en un navegador. Necesita el bloqu
 
 - Con un certificado autofirmado, el navegador avisa en la primera visita. Con un dominio, Let's Encrypt obtiene un certificado de confianza y lo renueva.
 - **Solo dispositivos registrados** hace esperar a un dispositivo nuevo hasta que lo apruebes.
-- **Solo a través de una tarjeta** acepta únicamente dispositivos ya conectados a una tarjeta de este PC.
+- **Solo dispositivos conectados a una tarjeta** acepta únicamente dispositivos ya conectados a una tarjeta de este PC.
+- En Windows, la fila **Firewall de Windows** muestra si otros dispositivos tienen permitido el acceso. Ahí lo permites o dejas de permitirlo.
+- Para acceder desde Internet, elige **Abrir puerto** en la fila **Puerto del router** y usa la dirección mostrada. El router necesita UPnP y una dirección pública. El puerto se cierra al salir de RouteDock.
 - **Certificado para otros dispositivos** muestra la página de inicio de sesión solo a los que tienen un archivo creado aquí.
 - **Mi cuenta**, en el navegador, cambia la contraseña y añade un código en dos pasos o una llave de acceso. Las llaves de acceso necesitan un dominio y un certificado de confianza.
 - Las contraseñas y claves guardadas nunca se envían al navegador.

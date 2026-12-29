@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: RouteDock version and operating system
-      placeholder: "5.0.2 on Windows 11"
+      placeholder: "5.1.0 on Windows 11"
     validations:
       required: true
   - type: textarea
