@@ -261,6 +261,8 @@ pub(super) struct WebClient {
     waiting: Vec<Message>,
     /// what it is in the middle of
     step: Step,
+    /// that is kept under this for when its line breaks (`WebApp::held`)
+    held: Option<String>,
     /// its system's version, the device's model and processor, as it says
     hints: [String; 3],
 }
@@ -284,6 +286,15 @@ enum Step {
     Key { challenge: Vec<u8>, make: Option<String>, since: Instant },
     /// signed in, it changes its password
     Own { account: String },
+}
+
+/// A step that waits for the user, who may be in another app for it: a phone breaks the page's line meanwhile.
+struct Held {
+    /// the browser's, and its session's: worth nothing to another
+    key: String,
+    session: Option<String>,
+    step: Step,
+    since: Instant,
 }
 
 impl WebClient {
@@ -354,6 +365,8 @@ struct Session {
 pub(super) struct WebApp {
     server: Option<Server>,
     sessions: HashMap<String, Session>,
+    /// by the SHA-256 of the token its tab has
+    held: HashMap<String, Held>,
     pub(super) accounts: Accounts,
     asks: asks::Asks,
     /// devices whose certificate was said to run out
@@ -926,6 +939,11 @@ impl Controller {
         for k in over {
             self.web_app_sign_out(&k);
         }
+        let sessions = &self.webapp.sessions;
+        self.webapp.held.retain(|_, h| match &h.session {
+            Some(k) => sessions.contains_key(k),
+            None => now - h.since < STRANGER_TIME,
+        });
         let mut shut = vec![];
         for (k, s) in &mut self.webapp.sessions {
             if minutes > 0 && s.admin.is_some_and(|t| now - t >= settings) {
@@ -1062,6 +1080,7 @@ impl Controller {
             rights: vec![],
             waiting: vec![],
             step: Step::None,
+            held: None,
             hints: Default::default(),
         };
         self.clients.insert(
@@ -1197,6 +1216,7 @@ impl Controller {
         for k in self.webapp.sessions.keys().cloned().collect::<Vec<_>>() {
             self.web_app_sign_out(&k);
         }
+        self.webapp.held.clear();
         // (one that is in the middle of signing in)
         for c in self.clients.values_mut() {
             if let Line::Web(w) = &mut c.line {
@@ -1224,6 +1244,13 @@ impl Controller {
             self.web_app_look();
             return;
         }
+        // (its page sends it at any press, also while it signs in: an answer would take it back to the start)
+        if cmd == "web_touch" {
+            if let Some(s) = self.web_session(n) {
+                s.used = Instant::now();
+            }
+            return;
+        }
         let signed_in = self.web(n).is_some_and(|w| w.session.is_some());
         if matches!(cmd, "hello" | "web_words") {
             self.web_speaks(n, v);
@@ -1242,7 +1269,7 @@ impl Controller {
             return self.web_locked(n);
         }
         match cmd {
-            "hello" | "web_words" if !signed_in => return self.web_hello(n, v["session"].as_str().unwrap_or("")),
+            "hello" | "web_words" if !signed_in => return self.web_hello(n, text(&v["session"]), text(&v["step"])),
             "web_enter" => return self.web_enter(n, text(&v["user"]), text(&v["start"])),
             "web_prove" => return self.web_prove(n, text(&v["proof"])),
             "web_choose" => return self.web_choose(n, text(&v["start"])),
@@ -1268,12 +1295,6 @@ impl Controller {
             "lock_now" => {
                 if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
                     self.web_app_sign_out(&key);
-                }
-                return;
-            }
-            "web_touch" => {
-                if let Some(s) = self.web_session(n) {
-                    s.used = Instant::now();
                 }
                 return;
             }
@@ -1448,7 +1469,7 @@ impl Controller {
         self.send_to(n, &settings);
     }
 
-    fn web_hello(&mut self, n: u64, token: &str) {
+    fn web_hello(&mut self, n: u64, token: &str, step: &str) {
         let key = hash(token);
         if !token.is_empty()
             && let Some(s) = self.webapp.sessions.get(&key)
@@ -1461,12 +1482,18 @@ impl Controller {
             if let Some(w) = self.web_mut(n) {
                 w.step = Step::None;
             }
-            return self.web_app_enter(n, key);
+            self.web_app_enter(n, key);
+            // (its page still shows what it was at)
+            return self.web_step_back(n, step);
+        }
+        if self.web_door(n).is_empty() {
+            self.web_step_back(n, step);
         }
         let looks = pick(&self.settings_json()["values"], &["theme", "theme_color"]);
         let hello = json!({"ev": "hello", "language": self.glob["language"], "tech_terms": self.glob["tech_terms"],
             "settings": {"values": looks}, "web": {"admin": "off", "build": self.web_build()}, "lock": self.web_lock(n, true)});
         self.web_tell(n, hello);
+        self.web_step_told(n);
     }
 
     fn web_build(&self) -> &str {
@@ -1513,8 +1540,9 @@ impl Controller {
                     self.send_to(n, &json!({"ev": "web_account_error", "code": e}));
                     return;
                 }
-                self.send_to(n, &json!({"ev": "web_account_done"}));
+                // (first: whoever is told may open the page at once)
                 self.web_app_look();
+                self.send_to(n, &json!({"ev": "web_account_done"}));
                 return self.send_settings();
             }
             c if CERT_CMDS.contains(&c) => {

@@ -107,6 +107,12 @@ impl LockGate {
         match v["ev"].as_str().unwrap_or("") {
             // (the way sent for a change was right: a refusal comes as "lock_error", a code as "lock_otp")
             "lock" if open && !locked && (!enabled || self.form.read(cx).sent) => self.leave(cx),
+            // (the core is at the start: a code, or an answer to what was sent before the line broke, never comes)
+            "lock" if locked => self.form.update(cx, |f, cx| {
+                if f.signs_in() && (f.sent || f.step == Step::Code) {
+                    f.reset(cx);
+                }
+            }),
             "lock_confirm" if !locked && v["page"] == Value::Bool(true) => self.open(Asks::Settings, cx),
             "lock_confirm" if !locked => self.open(Asks::Confirm { admin: v["admin"] == Value::Bool(true) }, cx),
             "lock_otp" => {
@@ -366,6 +372,21 @@ mod tests {
         assert!(cx.update(|window, _| home.is_focused(window)), "the keys go back");
         after(cx, motion::EXIT);
         assert_eq!(gate.read_with(cx, |g, _| g.asks), None);
+    }
+
+    #[gpui::test]
+    fn a_sign_in_whose_line_broke_begins_anew_or_goes_on(cx: &mut TestAppContext) {
+        let (gate, _, _, cx) = open(cx);
+        let mut state = lock(true, 0);
+        state["sign_in"] = json!(true);
+        let code = |cx: &mut gpui::VisualTestContext| gate.read_with(cx, |g, cx| g.form.read(cx).step == Step::Code);
+        tell(&gate, json!({"ev": "lock", "lock": state}), cx);
+        tell(&gate, json!({"ev": "lock_otp", "lock": state}), cx);
+        assert!(code(cx));
+        tell(&gate, json!({"ev": "lock", "lock": state}), cx);
+        assert!(!code(cx));
+        tell(&gate, json!({"ev": "lock_otp", "lock": state}), cx);
+        assert!(code(cx));
     }
 
     #[gpui::test]

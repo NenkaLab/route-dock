@@ -116,6 +116,7 @@ impl Controller {
             }
         };
         self.webapp.codes.remove(&id);
+        self.webapp.held.retain(|_, h| h.step.account() != Some(&id));
         self.web_accounts_save();
         self.web_note(Level::Setting, &said);
         self.web_account_changed(&id, cmd == "web_app_account_password");
@@ -242,8 +243,8 @@ impl Controller {
 
     /// A browser gave up: what waited is not done.
     pub(super) fn web_cancel(&mut self, n: u64) {
+        self.web_step_over(n);
         let Some(w) = self.web_mut(n) else { return };
-        w.step = Step::None;
         let waited = !std::mem::take(&mut w.waiting).is_empty();
         if w.session.is_none() {
             self.web_locked(n);
@@ -262,9 +263,7 @@ impl Controller {
         let (account, user) = account.unwrap_or_default();
         let grace = temp.is_none().then(|| now + self.web_app_grace());
         let (until, called) = temp.map_or((None, String::new()), |(t, c)| (Some(t), c));
-        if let Some(w) = self.web_mut(n) {
-            w.step = Step::None;
-        }
+        self.web_step_over(n);
         let token = Wiped::from(routedock_core::util::random_hex(32));
         let key = hash(&token);
         let session = Session {

@@ -80,6 +80,11 @@ pub fn verify(secret: &[u8], code: &str, unix: i64, last: i64) -> Option<i64> {
     (now - SKEW..=now + SKEW).find(|&s| s > last && code_at(secret, s) == typed)
 }
 
+/// Whether `code`, which `verify` refused, was only taken before: the next one will do.
+pub fn used(secret: &[u8], code: &str, unix: i64, last: i64) -> bool {
+    verify(secret, code, unix, 0).is_some_and(|step| step <= last)
+}
+
 /// the link an authenticator app reads from the QR code
 pub fn uri(secret: &[u8], account: &str) -> Wiped {
     let enc = |s: &str| -> String {
@@ -125,6 +130,7 @@ mod tests {
         let now = format!("{:06}", code_at(secret, step_of(t)));
         let step = verify(secret, &now, t, 0).unwrap();
         assert_eq!(verify(secret, &now, t, step), None, "used once");
+        assert!(used(secret, &now, t, step) && !used(secret, &now, t, 0) && !used(secret, "12345", t, step));
         let prev = format!("{:06}", code_at(secret, step_of(t) - 1));
         assert!(verify(secret, &prev, t, 0).is_some(), "30 s late is fine");
         let old = format!("{:06}", code_at(secret, step_of(t) - 3));

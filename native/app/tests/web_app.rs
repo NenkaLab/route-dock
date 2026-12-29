@@ -351,12 +351,6 @@ impl Browser {
         expect(&self.rx, f).expect("the browser was not told")
     }
 
-    fn refused_code(&mut self, code: &str) {
-        self.send(json!({"cmd": "lock_otp", "text": code}));
-        assert_eq!(self.expect(is("lock_error"))["code"], "otp_wrong");
-        std::thread::sleep(Duration::from_millis(2100));
-    }
-
     /// As the page does it: the password itself is never sent.
     fn password(&mut self, text: &str) {
         let (state, start) = pake::enter(&self.user, text).unwrap();
@@ -1587,9 +1581,20 @@ fn a_two_step_code_follows_the_password() {
     c.own_password();
     let asked = c.expect(is("lock_otp"));
     assert!(asked["lock"]["locked"] == true && !c.all.lock().unwrap().contains("web_session"));
-    c.refused_code(&first);
-    c.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 0)}));
+    let taken = code(&new["secret"], 0);
+    c.send(json!({"cmd": "lock_otp", "text": taken}));
     c.expect(is("web_session"));
+    // (told so, and not held up for it)
+    let mut again = Browser::open(&url);
+    again.send(json!({"cmd": "hello"}));
+    again.own_password();
+    again.expect(is("lock_otp"));
+    for _ in 0..2 {
+        again.send(json!({"cmd": "lock_otp", "text": taken}));
+        let said = again.expect(is("lock_error"));
+        assert_eq!((&said["code"], &said["wait"]), (&json!("otp_used"), &json!(0)));
+    }
+    again.send(json!({"cmd": "lock_cancel"}));
     // wrong codes hold up the account, though a right password has just cleared the address
     let mut p = Browser::open(&url);
     p.send(json!({"cmd": "hello"}));
@@ -1654,6 +1659,89 @@ fn a_two_step_code_follows_the_password() {
     assert!(boss["code"] == true && !app.values().to_string().contains(new["secret"].as_str().unwrap()));
     app.does(json!({"cmd": "web_app_account_code_off", "id": boss["id"]}));
     assert!(app.accounts().iter().all(|a| a["code"] == false));
+    app.end();
+}
+
+#[test]
+fn a_sign_in_goes_on_after_a_press_and_a_broken_line() {
+    let mut app = App::start("held");
+    app.lock();
+    let url = app.web_on();
+    app.set(&[("web_app_otp", json!(true))]);
+    let step = |b: &Browser| b.expect(is("web_step"))["step"].clone();
+    let mut a = Browser::open(&url);
+    a.send(json!({"cmd": "hello"}));
+    a.own_password();
+    let token = step(&a);
+    let new = a.expect(is("web_code_new"));
+    // a press while the code is typed says nothing
+    a.send(json!({"cmd": "web_touch"}));
+    a.send(json!({"cmd": "web_code_set", "text": "000000"}));
+    assert_eq!(a.expect(|_| true)["ev"], "lock_error");
+    std::thread::sleep(Duration::from_millis(1100));
+
+    // worth nothing to another browser
+    let mut thief = Browser::open(&url);
+    thief.send(json!({"cmd": "hello", "step": token}));
+    thief.expect(is("hello"));
+    thief.send(json!({"cmd": "start", "id": "a1"}));
+    assert_eq!(thief.expect(|_| true)["ev"], "lock");
+
+    // the same tab goes on with the same secret, and the old line no more
+    let mut b = Browser::with(&url, a.key.clone());
+    b.send(json!({"cmd": "hello", "step": token}));
+    b.expect(is("hello"));
+    assert_eq!(b.expect(|_| true), new);
+    a.send(json!({"cmd": "web_code_set", "text": code(&new["secret"], -1)}));
+    b.send(json!({"cmd": "web_code_set", "text": code(&new["secret"], -1)}));
+    b.expect(is("web_session"));
+    assert!(!a.all.lock().unwrap().contains("web_session"));
+
+    // done: nothing to go on with; then a code for a sign-in, until it is given up
+    let mut c = Browser::with(&url, b.key.clone());
+    c.send(json!({"cmd": "hello", "step": token}));
+    c.expect(is("hello"));
+    c.own_password();
+    let token = step(&c);
+    c.expect(is("lock_otp"));
+    let mut d = Browser::with(&url, c.key.clone());
+    d.send(json!({"cmd": "hello", "step": token}));
+    d.expect(is("hello"));
+    assert_eq!(d.expect(|_| true)["ev"], "lock_otp");
+    d.send(json!({"cmd": "lock_cancel"}));
+    d.expect(is("lock"));
+    let mut e = Browser::with(&url, c.key.clone());
+    e.send(json!({"cmd": "hello", "step": token}));
+    e.expect(is("hello"));
+    e.send(json!({"cmd": "lock_cancel"}));
+    assert_eq!(e.expect(|_| true)["ev"], "lock");
+    app.end();
+}
+
+#[test]
+fn an_account_sets_up_its_code_after_a_broken_line() {
+    let mut app = App::start("heldown");
+    app.lock();
+    let url = app.web_on();
+    let mut a = Browser::open(&url);
+    let (session, _) = a.sign_in("mina");
+    a.send(json!({"cmd": "web_me_code"}));
+    a.expect(is("lock_confirm"));
+    a.own_password();
+    let token = a.expect(is("web_step"))["step"].clone();
+    let new = a.expect(is("web_code_new"));
+    // (without the session it is not a way in)
+    let mut b = Browser::with(&url, a.key.clone());
+    b.send(json!({"cmd": "hello", "step": token}));
+    b.expect(is("hello"));
+    b.send(json!({"cmd": "web_code_set", "text": code(&new["secret"], 0)}));
+    let mut c = Browser::with(&url, a.key.clone());
+    c.send(json!({"cmd": "hello", "session": session, "step": token}));
+    c.expect(is("hello"));
+    c.send(json!({"cmd": "web_code_set", "text": code(&new["secret"], 0)}));
+    c.expect(is("web_me_done"));
+    assert_eq!(c.expect(is("web_me"))["code"], true);
+    assert!(!b.all.lock().unwrap().contains("web_session"));
     app.end();
 }
 

@@ -15,6 +15,27 @@ const KEYS: usize = 10;
 
 const MODES: [&str; 3] = ["off", "on", "only"];
 
+impl Step {
+    /// Whose it is, of those that are kept when the line breaks.
+    pub(super) fn account(&self) -> Option<&String> {
+        match self {
+            Step::Renew { account } | Step::Code { account, .. } | Step::NewCode { account, .. } => Some(account),
+            _ => None,
+        }
+    }
+
+    fn again(&self) -> Step {
+        match self {
+            Step::Renew { account } => Step::Renew { account: account.clone() },
+            Step::Code { account, since } => Step::Code { account: account.clone(), since: *since },
+            Step::NewCode { account, secret, then } => {
+                Step::NewCode { account: account.clone(), secret: secret.clone(), then: *then }
+            }
+            _ => Step::None,
+        }
+    }
+}
+
 impl Controller {
     pub(super) fn web_passkeys_index(&self) -> usize {
         MODES.iter().position(|m| self.glob["web_app_passkeys"] == json!(m)).unwrap_or(0)
@@ -74,24 +95,111 @@ impl Controller {
         }
     }
 
+    /// Begins `step`, which another line of the same tab may go on with.
+    fn web_step_hold(&mut self, n: u64, step: Step) {
+        self.web_step_over(n);
+        let Some(w) = self.web(n) else { return };
+        if let Some(key) = w.key.clone() {
+            let token = Wiped::from(routedock_core::util::random_hex(32));
+            let held = Held { key, session: w.session.clone(), step: step.again(), since: Instant::now() };
+            let name = hash(&token);
+            self.webapp.held.insert(name.clone(), held);
+            if let Some(w) = self.web_mut(n) {
+                w.held = Some(name);
+            }
+            self.web_tell(n, json!({"ev": "web_step", "step": token}));
+        }
+        self.web_step(n, step);
+    }
+
+    /// Done, or given up.
+    pub(super) fn web_step_over(&mut self, n: u64) {
+        let Some(w) = self.web_mut(n) else { return };
+        w.step = Step::None;
+        if let Some(name) = w.held.take() {
+            self.webapp.held.remove(&name);
+        }
+    }
+
+    /// A tab whose line broke goes on where it was.
+    pub(super) fn web_step_back(&mut self, n: u64, token: &str) {
+        let name = hash(token);
+        let (Some(w), Some(h)) = (self.web(n), self.webapp.held.get(&name)) else { return };
+        let old = h.session.is_none() && h.since.elapsed() >= STRANGER_TIME;
+        if old || w.key.as_ref() != Some(&h.key) || w.session != h.session {
+            return;
+        }
+        let account = h.step.account().and_then(|a| self.webapp.accounts.get(a)).filter(|a| a.on);
+        let due = account.is_some_and(|a| match &h.step {
+            Step::Renew { .. } => a.renew,
+            Step::Code { since, .. } => !a.otp.is_empty() && since.elapsed() < STEP_TIME,
+            _ => a.otp.is_empty(),
+        });
+        if !due {
+            return;
+        }
+        let (step, since) = (h.step.again(), h.since);
+        // (the broken line may not be known as such yet)
+        for c in self.clients.values_mut() {
+            if let Line::Web(w) = &mut c.line
+                && w.held.as_ref() == Some(&name)
+            {
+                (w.step, w.held) = (Step::None, None);
+            }
+        }
+        if let Some(w) = self.web_mut(n) {
+            (w.step, w.held) = (step, Some(name));
+            if w.session.is_none() {
+                w.since = since;
+            }
+        }
+    }
+
+    /// What browser `n` is to do next to be in: a "hello" took its page to the start.
+    pub(super) fn web_step_told(&self, n: u64) {
+        let Some(w) = self.web(n) else { return };
+        let stranger = w.session.is_none();
+        let user = |a: &str| self.webapp.accounts.get(a).map(|a| a.user.clone()).unwrap_or_default();
+        self.web_tell(
+            n,
+            match &w.step {
+                Step::Code { .. } => json!({"ev": "lock_otp", "lock": self.web_lock(n, stranger)}),
+                Step::Renew { account } => {
+                    json!({"ev": "lock_new", "user": user(account), "lock": self.web_lock(n, true)})
+                }
+                Step::NewCode { account, secret, then } => {
+                    let uri = totp::uri(&totp::unbase32(secret).unwrap_or_default(), &user(account));
+                    json!({"ev": "web_code_new", "uri": uri, "secret": secret, "signing": then})
+                }
+                _ => return,
+            },
+        );
+    }
+
     /// The password was right. What else there is to do comes one by one; `code`: that was given already.
     pub(super) fn web_proven(&mut self, n: u64, account: String, code: bool) {
         let Some(a) = self.webapp.accounts.get(&account) else { return self.web_locked(n) };
-        let (has, renew, user) = (!a.otp.is_empty(), a.renew, a.user.clone());
+        let (has, renew) = (!a.otp.is_empty(), a.renew);
         let stranger = self.web(n).is_some_and(|w| w.session.is_none());
         if has && !code {
             // (the try that was counted when it began was no wrong one)
             self.web_forgive(n);
-            self.web_step(n, Step::Code { account, since: Instant::now() });
-            return self.web_tell(n, json!({"ev": "lock_otp", "lock": self.web_lock(n, stranger)}));
+            let step = Step::Code { account, since: Instant::now() };
+            // (what it confirms waits on this line alone)
+            if stranger {
+                self.web_step_hold(n, step)
+            } else {
+                self.web_step(n, step)
+            }
+            return self.web_step_told(n);
         }
         if renew {
-            self.web_step(n, Step::Renew { account });
-            return self.web_tell(n, json!({"ev": "lock_new", "lock": self.web_lock(n, true)}));
+            self.web_step_hold(n, Step::Renew { account });
+            return self.web_step_told(n);
         }
         if !has && stranger && self.glob["web_app_otp"] == json!(true) {
             self.web_forgive(n);
-            return self.web_code_new(n, account, &user, true);
+            return self.web_code_new(n, account, true);
         }
         self.web_allowed(n, &account);
     }
@@ -106,16 +214,19 @@ impl Controller {
         }
     }
 
-    fn web_code_wrong(&mut self, n: u64, step: Step) {
-        if let Step::Code { account, .. } = &step {
+    /// `used`: it was right once, so it is no guess.
+    fn web_code_wrong(&mut self, n: u64, step: Step, used: bool) {
+        if !used && let Step::Code { account, .. } = &step {
             failed(&mut self.webapp.codes, account.clone(), Instant::now());
         }
         self.web_step(n, step);
         let Some(from) = self.web(n).map(|w| w.peer.from) else { return };
-        failed(&mut self.webapp.fails, from, Instant::now());
+        if !used {
+            failed(&mut self.webapp.fails, from, Instant::now());
+        }
         let msg = tr("Web app: a wrong two-step code ({address})").replace("{address}", &from.to_string());
         self.web_note(Level::Warn, &msg);
-        self.web_error(n, "otp_wrong");
+        self.web_error(n, if used { "otp_used" } else { "otp_wrong" });
     }
 
     /// The two-step code after a password.
@@ -140,16 +251,18 @@ impl Controller {
                 self.web_accounts_save();
                 self.web_proven(n, account, true);
             }
-            None => self.web_code_wrong(n, Step::Code { account, since }),
+            None => {
+                let used = totp::used(&secret, code, lock::now(), a.otp_last);
+                self.web_code_wrong(n, Step::Code { account, since }, used);
+            }
         }
     }
 
     /// A new secret for its app; nothing is kept until a code of it came. `then`: that is all it needs to be in.
-    fn web_code_new(&mut self, n: u64, account: String, user: &str, then: bool) {
-        let secret = totp::new_secret();
-        let (uri, shown) = (totp::uri(&secret, user), totp::base32(&secret));
-        self.web_step(n, Step::NewCode { account, secret: shown.clone(), then });
-        self.web_tell(n, json!({"ev": "web_code_new", "uri": uri, "secret": shown, "signing": then}));
+    fn web_code_new(&mut self, n: u64, account: String, then: bool) {
+        let secret = totp::base32(&totp::new_secret());
+        self.web_step_hold(n, Step::NewCode { account, secret, then });
+        self.web_step_told(n);
     }
 
     pub(super) fn web_code_set(&mut self, n: u64, code: &str) {
@@ -162,7 +275,7 @@ impl Controller {
         }
         let Step::NewCode { account, secret, then } = std::mem::take(&mut w.step) else { return };
         let right = totp::unbase32(&secret).and_then(|s| totp::verify(&s, code, lock::now(), 0));
-        let Some(step) = right else { return self.web_code_wrong(n, Step::NewCode { account, secret, then }) };
+        let Some(step) = right else { return self.web_code_wrong(n, Step::NewCode { account, secret, then }, false) };
         let Some(a) = self.webapp.accounts.get_mut(&account).filter(|a| a.on) else { return self.web_locked(n) };
         (a.otp, a.otp_last) = (secret, step);
         let msg = tr("Web app: '{user}' set up the two-step code").replace("{user}", &a.user);
@@ -257,6 +370,7 @@ impl Controller {
 
     /// `out`: its other browsers sign in again.
     pub(super) fn web_me_done(&mut self, n: u64, what: &str, out: bool) {
+        self.web_step_over(n);
         if out && let Some(own) = self.web(n).and_then(|w| w.session.clone()) {
             let account = self.webapp.sessions.get(&own).map(|s| s.account.clone()).unwrap_or_default();
             let others: Vec<String> = (self.webapp.sessions.iter())
@@ -314,7 +428,7 @@ impl Controller {
                 }
                 None => return self.web_me_error(n, "bad_input"),
             },
-            "web_me_code" => return self.web_code_new(n, account, &user, false),
+            "web_me_code" => return self.web_code_new(n, account, false),
             "web_me_code_off" => {
                 if self.glob["web_app_otp"] == json!(true) {
                     return self.web_me_error(n, "code_must");

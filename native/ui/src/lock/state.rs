@@ -189,6 +189,7 @@ pub fn error_text(code: &str, wait: i64, left: Option<u64>) -> String {
         ),
         "bad_input" => tr("That cannot be used"),
         "otp_wrong" => tr("That code is not right: check the phone's clock and try the next one"),
+        "otp_used" => tr("That code was used already: wait for the next one"),
         "otp_missing" => tr("The two-step code cannot be checked: open with the recovery phrase"),
         other => other.to_string(),
     }

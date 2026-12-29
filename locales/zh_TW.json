@@ -2259,6 +2259,7 @@
  "Scan this with an authenticator app (Google Authenticator...), then type the code it shows": "用驗證器 App（Google Authenticator 等）掃描，然後輸入它顯示的代碼",
  "Set up": "設定",
  "That code is not right: check the phone's clock and try the next one": "代碼不正確：請檢查手機時鐘並嘗試下一個代碼",
+ "That code was used already: wait for the next one": "此代碼已使用過：請等待下一個代碼",
  "The two-step code cannot be checked: open with the recovery phrase": "無法驗證兩步代碼：請用復原片語開啟",
  "Turn on": "開啟",
  "Two-step code": "兩步代碼",

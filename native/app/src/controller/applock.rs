@@ -678,6 +678,7 @@ impl Controller {
         let (code, wait, left) = match e {
             UnlockError::Wait(s) => ("wait", s, None),
             UnlockError::Wrong { left } => ("wrong", 0, left),
+            UnlockError::Used => ("otp_used", 0, None),
             UnlockError::Wiped => ("wiped", 0, None),
             UnlockError::NoSlot => ("no_slot", 0, None),
             UnlockError::File(m) => {
@@ -685,7 +686,7 @@ impl Controller {
                 ("file", 0, None)
             }
         };
-        if code == "wrong" || code == "wait" {
+        if matches!(code, "wrong" | "wait" | "otp_used") {
             self.app_log(Level::Warn, &tr("A wrong unlock attempt"));
         }
         self.send_to(

@@ -613,6 +613,8 @@ pub enum UnlockError {
     Wrong {
         left: Option<u32>,
     },
+    /// a two-step code that was taken before
+    Used,
     /// too many failures: the settings were wiped
     Wiped,
     NoSlot,
@@ -924,6 +926,12 @@ impl Vault {
         Some(step.is_some())
     }
 
+    /// Whether `code`, which `take_otp` refused, was only taken before.
+    fn used_otp(&self, keys: &Keys, code: &str, at: i64) -> bool {
+        let last = if self.own_otp(keys) { self.otp_admin_last } else { self.otp_last };
+        self.otp_secret(keys).is_some_and(|s| crate::totp::used(&s, code, at, last))
+    }
+
     /// Tell the admin's code apart from the users', each as it was: a code both were asked is still asked of both.
     pub fn split_otp(&mut self, keys: &Keys) -> Result<(), String> {
         if !self.policy.otp_admin.is_empty() {
@@ -1185,6 +1193,8 @@ pub fn otp_attempt(dir: &Path, keys: &Keys, code: &str, at: i64, wipe: impl FnOn
             v.wait_until = 0;
             v.save(dir).map_err(UnlockError::File)
         }
+        // (no guess: it was right once)
+        Some(false) if v.used_otp(keys, code, at) => Err(UnlockError::Used),
         Some(false) => Err(failed(v, dir, at, wipe)),
         None => Err(UnlockError::NoSlot),
     }
@@ -1577,7 +1587,9 @@ mod tests {
         let at = 1_800_000_000;
         let code = format!("{:06}", totp::code_at(&secret, totp::step_of(at)));
         assert_eq!(otp_attempt(&dir, &keys, &code, at, || {}), Ok(()));
-        assert_eq!(otp_attempt(&dir, &keys, &code, at, || {}), Err(UnlockError::Wrong { left: None }), "taken once");
+        assert_eq!(otp_attempt(&dir, &keys, &code, at, || {}), Err(UnlockError::Used), "taken once");
+        assert_eq!(Vault::load(&dir).unwrap().fails, 0);
+        assert_eq!(otp_attempt(&dir, &keys, "wrong", at, || {}), Err(UnlockError::Wrong { left: None }));
         assert_eq!(Vault::load(&dir).unwrap().fails, 1);
 
         // the file edited to skip it: still asked (by the signature), and without the secret only the phrase opens
