@@ -115,11 +115,13 @@ pub struct TextField {
 }
 
 /// A line break is no text here.
-fn one_line(mut text: Wiped) -> Wiped {
-    while let Some(i) = text.find(['\r', '\n']) {
-        text.replace_range(i..i + 1, " ");
+fn one_line(text: Wiped) -> Wiped {
+    let mut out = Wiped::default();
+    for (i, line) in text.split(['\r', '\n']).enumerate() {
+        out.push_str(if i > 0 { " " } else { "" });
+        out.push_str(line);
     }
-    text
+    out
 }
 
 impl TextField {

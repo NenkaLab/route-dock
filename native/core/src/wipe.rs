@@ -46,7 +46,6 @@ impl Wiped {
         }
     }
 
-    /// What `text` says (`format_args!`).
     pub fn of(text: std::fmt::Arguments) -> Self {
         let mut out = Self::default();
         std::fmt::Write::write_fmt(&mut out, text).expect("writing to memory");
@@ -75,6 +74,12 @@ impl Deref for Wiped {
 
     fn deref(&self) -> &str {
         &self.0
+    }
+}
+
+impl AsRef<[u8]> for Wiped {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_bytes()
     }
 }
 
@@ -174,7 +179,6 @@ impl std::fmt::Debug for Message {
     }
 }
 
-/// Wipes every text in `v`.
 pub fn texts(v: &mut Value) {
     match v {
         Value::String(s) => s.zeroize(),
@@ -184,7 +188,6 @@ pub fn texts(v: &mut Value) {
     }
 }
 
-/// `v` as one line of a connection.
 pub fn line(v: &Value) -> std::io::Result<Bytes> {
     let mut out = Bytes::default();
     serde_json::to_writer(&mut out, v)?;

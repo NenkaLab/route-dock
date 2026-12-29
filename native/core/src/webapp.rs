@@ -93,13 +93,13 @@ pub struct Peer {
     pub tls: &'static str,
     /// the SHA-256 of the device's certificate, where one is needed
     pub cert: Option<String>,
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<Wiped>,
     known: Arc<AtomicBool>,
 }
 
 impl Peer {
     pub fn send(&self, v: &Value) -> std::io::Result<()> {
-        self.tx.try_send(v.to_string()).map_err(|e| std::io::Error::other(e.to_string()))
+        self.tx.try_send(Wiped::of(format_args!("{v}"))).map_err(|e| std::io::Error::other(e.to_string()))
     }
 
     /// It signed in (or no longer is): longer messages are taken from it.
@@ -972,7 +972,7 @@ fn browser_name(agent: &str) -> String {
 
 async fn talk(
     io: hyper::upgrade::Upgraded,
-    peer: impl FnOnce(mpsc::Sender<String>, Arc<AtomicBool>) -> Peer,
+    peer: impl FnOnce(mpsc::Sender<Wiped>, Arc<AtomicBool>) -> Peer,
     ctx: &Ctx,
 ) {
     let limits = WebSocketConfig::default().max_message_size(Some(MESSAGE_MAX)).max_frame_size(Some(MESSAGE_MAX));
@@ -990,7 +990,8 @@ async fn talk(
             msg = rx.recv() => {
                 let Some(text) = msg else { break };
                 // (a browser that takes nothing in holds up only itself)
-                let sent = tokio::time::timeout(PING, out.send(Message::text(text))).await;
+                let Ok(text) = Bytes::from_owner(text).try_into() else { break };
+                let sent = tokio::time::timeout(PING, out.send(Message::Text(text))).await;
                 if !matches!(sent, Ok(Ok(()))) {
                     break;
                 }

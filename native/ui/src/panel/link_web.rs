@@ -191,6 +191,10 @@ async fn elsewhere(cx: &mut AsyncApp) -> bool {
     matches!(status.recv().await, Ok(Some(404 | 503)))
 }
 
+fn say(to: &WebSocket, v: Value) {
+    let _ = to.send_with_str(&Wiped::of(format_args!("{}", *Message::from(v))));
+}
+
 /// One connection, until it closes. Whether it opened at all. `build`: the page's, as the core told it first.
 async fn talk(
     commands: &async_channel::Receiver<Message>,
@@ -265,7 +269,7 @@ async fn talk(
                         let device = crate::webkey::device().await;
                         let hello = own.borrow().ask(json!({"cmd": "hello", "session": kept(), "device": device}));
                         let hello = crate::webkey::sign(hello, v["nonce"].as_str().unwrap_or("")).await;
-                        let _ = out.send_with_str(&hello.to_string());
+                        say(&out, hello);
                         let (out, commands, own, to_app) = (out.clone(), commands.clone(), own.clone(), to_app.clone());
                         let sign = sign.clone();
                         sending = Some(cx.spawn(async move |_| {
@@ -278,8 +282,7 @@ async fn talk(
                                     let _ = to_app.try_send(v.into());
                                 }
                                 for v in done.send.into_iter().filter_map(|v| sign.borrow_mut().out(v)) {
-                                    let v = Message::from(v);
-                                    let _ = out.send_with_str(&Wiped::from(v.to_string()));
+                                    say(&out, v);
                                 }
                             }
                         }));

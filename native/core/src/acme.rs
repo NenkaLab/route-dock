@@ -4,7 +4,7 @@
 
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
-use crate::wipe::Wiped;
+use crate::wipe::{Message, Wiped};
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, LetsEncrypt, NewAccount, NewOrder,
     OrderStatus, RetryPolicy,
@@ -93,7 +93,7 @@ async fn account(order: &Order, dir: &Path) -> Result<Account, String> {
         .await
         .map_err(err)?;
     std::fs::create_dir_all(dir).map_err(err)?;
-    crate::tls::write_key(&path, &Wiped::from(serde_json::to_string(&creds).map_err(err)?)).map_err(err)?;
+    crate::tls::write_key(&path, &Wiped::of(format_args!("{}", *Message::from(json!(creds))))).map_err(err)?;
     Ok(a)
 }
 

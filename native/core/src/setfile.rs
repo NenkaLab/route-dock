@@ -31,6 +31,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::{config, lock, prefabs::Prefab, util, wipe::Bytes};
 
@@ -511,7 +512,15 @@ fn deflate(plain: &[u8]) -> Bytes {
 /// None: it is not deflated, or more than `max` (a small file from somebody else must not fill the memory)
 fn inflate(data: &[u8], max: u64) -> Option<Bytes> {
     let mut plain = Bytes::default();
-    std::io::copy(&mut flate2::read::DeflateDecoder::new(data).take(max + 1), &mut plain).ok()?;
+    let mut from = flate2::read::DeflateDecoder::new(data).take(max + 1);
+    // (`std::io::copy` would leave its own buffer as it was)
+    let mut part = Zeroizing::new(vec![0; 8192]);
+    loop {
+        match from.read(&mut part).ok()? {
+            0 => break,
+            n => plain.write_all(&part[..n]).ok()?,
+        }
+    }
     (plain.len() as u64 <= max).then_some(plain)
 }
 
