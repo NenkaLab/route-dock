@@ -1,71 +1,33 @@
 # Accessibility
 
-RouteDock should be usable by everyone who needs it, including people who use a keyboard only, a screen reader,
-a magnifier, large text or high contrast. It is maintained by one person, so this is a commitment to keep improving,
-not a claim that every barrier is gone. This page says what works today, what is known not to, and how to tell us
-about a barrier.
+RouteDock is meant to work with a keyboard, a screen reader, large text or a magnifier. Some barriers remain, and they are listed below.
 
-## Supported environments
-
-| System | Status |
-| --- | --- |
-| Windows 10 / 11 | The main, tried system |
-| macOS (Apple Silicon) | Built and tested automatically, not tried on real machines yet |
-| Linux (x64) | Built and tested automatically, not tried on real machines yet |
-
-The window is built with [GPUI](https://github.com/zed-industries/gpui), whose accessibility support exposes the
-controls to the system's accessibility interface: UI Automation on Windows, NSAccessibility on macOS and AT-SPI on
-Linux.
-
-## What works today
+## What works
 
 **Keyboard**
 
-- Tab / Shift+Tab move through every button, switch, combo box, input, card and list row; the focus ring shows only
-  when you use the keyboard.
-- Space / Enter press the focused control; the arrow keys move in an open menu or list and change a slider; Esc closes
-  dialogs and menus.
-- Alt+1 to 8 open the pages; Ctrl+F searches, Ctrl+S saves or applies.
-- On the canvas, the arrow keys move the selected blocks; with Ctrl they go to the previous / next block along the links or
-  to the block above / below. Enter edits, Shift+F10 opens the menu, F2 renames, Ctrl+D duplicates, Delete removes, Ctrl+Z / Ctrl+Y undo and redo.
-- Global hotkeys (set in Settings) turn RouteDock on or off, flip an IF switch or move a group to its next member
-  without opening the window.
-- `routedock-ctl` controls cards from the command line.
+- Tab, the arrow keys, Space, Enter and Esc reach every control. A focus ring shows when you use the keyboard.
+- Alt+1 to 8 open the pages, Ctrl+F searches and Ctrl+S saves.
+- On the canvas, the arrow keys move the selected blocks and Ctrl with an arrow key goes to the next block. Enter edits a block and Shift+F10 opens its menu.
+- Global hotkeys and `routedock-ctl` work without the window.
 
 **Screen readers**
 
-- Controls have a role and a name; icon-only buttons have a tooltip.
-- Password and key fields have a show / hide button.
+- Controls have a role and a name through UI Automation, NSAccessibility and AT-SPI.
 
-**Seeing the screen**
+**Display**
 
-- Light, dark or system theme, and a theme colour of your choice (including the system accent colour).
-- Text size and a separate log text size.
-- Success and warning colours have a contrast of at least 4.5:1 in both the light and the dark theme.
-- The window's see-through effect can be set to none, or made to turn opaque under the mouse.
-- 8 languages for all text in the app, the in-app guide and the README.
+- Light and dark themes, a theme color, and separate text sizes for the app and the log.
+- Success and warning colors have a contrast of at least 4.5:1.
 
-## Known limitations
+## Known barriers
 
-- **Not tested with screen readers yet.** The roles and names are there, but NVDA, JAWS, Narrator, VoiceOver and
-  Orca have not been tried systematically; expect gaps.
-- **The canvas is visual first.** Blocks and their links can be reached with the arrow keys, but a screen reader
-  does not yet describe how blocks are linked. The **Proxies** page lists the cards as a plain list, each with a
-  summary such as `SOCKS5 127.0.0.1:1080 → Direct`.
-- **Drag and drop**: linking blocks on the canvas is done by dragging; there is no keyboard-only way to draw a
-  new link yet.
-- **The web app cannot be read by a screen reader**: it draws its window as a picture in the browser. `routedock-ctl` on
-  the PC controls the cards instead.
-- **Windows high contrast mode** is not followed: the app draws its own colours from its theme.
-- **Reduced motion** is not followed: dialogs fade and grow in, and some controls animate.
-- The tray's status window (left click on the icon) has not been checked with a screen reader; the tray menu (right
-  click) has the same main switches.
+- NVDA, JAWS, Narrator, VoiceOver and Orca have not been tested systematically.
+- Linking two blocks needs a mouse. **New card** on Home makes a linked card with the keyboard.
+- A screen reader does not describe how blocks are linked. Home lists the cards with their outbound.
+- The web app cannot be read by a screen reader. Use `routedock-ctl` on the PC instead.
+- Windows high contrast and reduced motion settings are not followed.
 
 ## Reporting a barrier
 
-Open an issue with the
-[Accessibility barrier](https://github.com/NenkaLab/route-dock/issues/new?template=accessibility.yml) form. Say what
-you were trying to do, what got in the way, and the assistive technology you use; you do not need to know the cause.
-Barriers are labelled `accessibility` and are treated like bugs.
-
-If you cannot use the issue form, a regular issue or a comment on any issue is fine too.
+Use the [accessibility form](https://github.com/NenkaLab/route-dock/issues/new?template=accessibility.yml). Say what you were trying to do, what got in the way and which assistive technology you use.
