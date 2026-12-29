@@ -68,8 +68,8 @@ enum Open {
     Remove(String, String),
     Renew(usize),
     Otp {
-        uri: String,
-        secret: String,
+        uri: Wiped,
+        secret: Wiped,
         when: usize,
         admin: bool,
     },
@@ -225,7 +225,7 @@ impl LockSettings {
                 }
             }
             "lock_otp_new" => {
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let text = |k: &str| Wiped::from(v[k].as_str().unwrap_or(""));
                 let admin = v["admin"] == json!(true);
                 self.show(Open::Otp { uri: text("uri"), secret: text("secret"), when: 0, admin }, cx);
             }

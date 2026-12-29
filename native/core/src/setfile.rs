@@ -31,9 +31,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
 
-use crate::{config, lock, prefabs::Prefab, util};
+use crate::{config, lock, prefabs::Prefab, util, wipe::Bytes};
 
 /// the newest layout this version reads, and the one it writes
 pub const VERSION: u16 = 1;
@@ -481,7 +480,8 @@ pub fn write(kind: Content, payload: &Payload, password: Option<&str>) -> Result
 
 fn seal(head: &Head, payload: &Payload, password: &str) -> Result<Vec<u8>, Error> {
     let bad = |e: serde_json::Error| Error::Damaged(e.to_string());
-    let plain = Zeroizing::new(serde_json::to_vec(payload).map_err(bad)?);
+    let mut plain = Bytes::default();
+    serde_json::to_writer(&mut plain, payload).map_err(bad)?;
     if plain.len() as u64 > MAX_PLAIN {
         return Err(Error::TooLarge);
     }
@@ -502,16 +502,16 @@ fn seal(head: &Head, payload: &Payload, password: &str) -> Result<Vec<u8>, Error
     Ok(file)
 }
 
-fn deflate(plain: &[u8]) -> Zeroizing<Vec<u8>> {
-    let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::best());
+fn deflate(plain: &[u8]) -> Bytes {
+    let mut e = flate2::write::DeflateEncoder::new(Bytes::default(), flate2::Compression::best());
     e.write_all(plain).expect("writing to memory");
-    Zeroizing::new(e.finish().expect("writing to memory"))
+    e.finish().expect("writing to memory")
 }
 
 /// None: it is not deflated, or more than `max` (a small file from somebody else must not fill the memory)
-fn inflate(data: &[u8], max: u64) -> Option<Zeroizing<Vec<u8>>> {
-    let mut plain = Zeroizing::new(vec![]);
-    flate2::read::DeflateDecoder::new(data).take(max + 1).read_to_end(&mut plain).ok()?;
+fn inflate(data: &[u8], max: u64) -> Option<Bytes> {
+    let mut plain = Bytes::default();
+    std::io::copy(&mut flate2::read::DeflateDecoder::new(data).take(max + 1), &mut plain).ok()?;
     (plain.len() as u64 <= max).then_some(plain)
 }
 

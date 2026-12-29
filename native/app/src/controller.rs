@@ -7,7 +7,7 @@ use routedock_core::i18n::tr;
 use routedock_core::log::{Entry, Level};
 use routedock_core::manager::{self, Events, Manager, State};
 use routedock_core::sync::Locked;
-use routedock_core::wipe::Message;
+use routedock_core::wipe::{Message, Wiped};
 use routedock_core::{config, edit, form, graph, lines, log};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -200,7 +200,7 @@ pub struct CardInfo {
 pub struct Handle {
     tx: Sender<Msg>,
     pub port: u16,
-    pub token: String,
+    pub token: Wiped,
     cards: Arc<Mutex<Vec<CardInfo>>>,
     glob: Arc<Mutex<Map<String, Value>>>,
     pc: Arc<Mutex<Option<String>>>,
@@ -307,7 +307,7 @@ impl Handle {
 
     /// ROUTEDOCK_IPC for the window process
     pub fn ipc_env(&self) -> String {
-        format!("{} {}", self.port, self.token)
+        format!("{} {}", self.port, self.token.as_str())
     }
 }
 
@@ -355,7 +355,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
     let (tx, rx) = channel();
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let token = routedock_core::util::random_hex(16);
+    let token = Wiped::from(routedock_core::util::random_hex(16));
     {
         let tx = tx.clone();
         std::thread::Builder::new().name("ipc-accept".into()).spawn(move || {
@@ -555,7 +555,7 @@ impl Client {
 
 struct Controller {
     tx: Sender<Msg>,
-    token: String,
+    token: Wiped,
     manager: Manager,
     glob: Map<String, Value>,
     proxies: Vec<Value>,
@@ -3718,11 +3718,11 @@ impl Controller {
     /// An answer to this client alone.
     fn send_to(&mut self, client: u64, msg: &Value) {
         let closed = self.settings_closed();
-        let spoken = self.web_words(client).map(|w| self.web_spoken(&w, msg, Some(client)));
-        let msg = spoken.as_ref().unwrap_or(msg);
-        let quoted = self.web_quotes(client, msg);
+        let spoken = self.web_words(client).map(|w| Message::from(self.web_spoken(&w, msg, Some(client))));
+        let msg = spoken.as_deref().unwrap_or(msg);
+        let quoted = self.web_quotes(client, msg).map(Message::from);
         if let Some(cl) = self.clients.get_mut(&client) {
-            let _ = cl.answer(quoted.as_ref().unwrap_or(msg), closed);
+            let _ = cl.answer(quoted.as_deref().unwrap_or(msg), closed);
         }
     }
 
@@ -6028,7 +6028,7 @@ impl Controller {
             .collect();
         let lan = routedock_core::wg::local_lan_ip();
         let mut c = srv.content.lock().unwrap_or_else(|e| e.into_inner());
-        c.secret = self.glob["sub_serve_secret"].as_str().unwrap_or("").to_string();
+        c.secret = self.glob["sub_serve_secret"].as_str().unwrap_or("").into();
         c.links = routedock_core::subserve::links(&running, &lan);
         c.clash = routedock_core::subserve::clash(&running, &lan);
     }

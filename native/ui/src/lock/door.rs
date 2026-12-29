@@ -125,7 +125,7 @@ pub struct Door {
     device: String,
     code: String,
     /// the two-step code's secret: as a link, and in letters
-    secret: (String, String),
+    secret: (Wiped, Wiped),
     sent: bool,
     refused: usize,
     /// the keys go to the page's first field when next drawn
@@ -182,7 +182,7 @@ impl Door {
         match v["ev"].as_str().unwrap_or("") {
             "lock_new" => self.show(Page::Renew, cx),
             "web_code_new" => {
-                let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                let text = |k: &str| Wiped::from(v[k].as_str().unwrap_or(""));
                 self.secret = (text("uri"), text("secret"));
                 self.show(Page::Code, cx);
             }
@@ -209,6 +209,9 @@ impl Door {
         let user = self.form.read(cx).user_typed(cx);
         self.page = page;
         self.sent = false;
+        if page != Page::Code {
+            self.secret = Default::default();
+        }
         for (i, f) in self.fields.iter().enumerate() {
             let label = match i {
                 USER => tr("ID"),
@@ -514,5 +517,11 @@ mod tests {
         }
         tell(with(""), cx);
         assert_eq!(door.read_with(cx, |d, _| d.page), Page::Enter);
+        // the code's secret is gone with its page
+        let new = json!({"ev": "web_code_new", "uri": "otpauth://totp/a?secret=AAAA", "secret": "AAAA"});
+        tell(new, cx);
+        assert!(door.read_with(cx, |d, _| d.page == Page::Code && d.secret.1 == "AAAA"));
+        tell(json!({"ev": "lock", "lock": lock}), cx);
+        assert!(door.read_with(cx, |d, _| d.page == Page::Enter && d.secret == Default::default()));
     }
 }

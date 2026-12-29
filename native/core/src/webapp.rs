@@ -7,6 +7,7 @@
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
 use crate::webcert::Known;
+use crate::wipe::Wiped;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -234,7 +235,7 @@ struct Ctx {
     /// other devices need one of these certificates (None: they do not)
     certs: Option<RwLock<Known>>,
     refused: Mutex<HashMap<IpAddr, std::time::Instant>>,
-    secret: String,
+    secret: Wiped,
     files: Files,
     /// why nobody can sign in (a title, what to do): the only thing shown while there is one
     notice: RwLock<Option<(String, String)>>,
@@ -348,7 +349,7 @@ impl Server {
     }
 
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/{}/", self.port, self.ctx.secret)
+        format!("http://127.0.0.1:{}/{}/", self.port, self.secret())
     }
 
     /// Which build of the page is served: a page of another one is out of date.
@@ -1367,7 +1368,7 @@ mod tests {
     fn secure() -> (Server, Pem) {
         let names = ["pc.example".to_string(), "*.home.example".into()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
-        let pem = Pem { cert, key: key.into() };
+        let pem = Pem { cert, key };
         (Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap(), pem)
     }
 
@@ -1537,7 +1538,7 @@ mod tests {
         let Ok(lan) = crate::wg::local_lan_ip().parse::<IpAddr>() else { return };
         let names = ["pc.example".to_string()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
-        let (pem, told) = (Pem { cert, key: key.into() }, Arc::new(Mutex::new(vec![])));
+        let (pem, told) = (Pem { cert, key }, Arc::new(Mutex::new(vec![])));
         let to = told.clone();
         let on: On = Arc::new(move |e| {
             if let Event::Refused(from) = e {
@@ -1581,7 +1582,7 @@ mod tests {
     fn a_new_certificate_is_taken_while_running() {
         let (s, old) = secure();
         let (cert, key) = dashcert::make_self_signed(&["new.example".to_string()], 60).unwrap();
-        s.set_cert(&Pem { cert, key: key.into() }).unwrap();
+        s.set_cert(&Pem { cert, key }).unwrap();
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
         assert!(ask_tls(own, s.port, "new.example", &path, "").unwrap().starts_with("HTTP/1.1 200"));
         assert!(ask_tls(own, s.port, "pc.example", &path, "").unwrap().starts_with("HTTP/1.1 403"));

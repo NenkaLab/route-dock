@@ -1,6 +1,7 @@
 //! Time-based one-time codes (RFC 6238 TOTP: HMAC-SHA1, 6 digits, 30 seconds), the app lock's second step. Any
 //! authenticator app reads the `otpauth://` link from a QR code.
 
+use crate::wipe::Wiped;
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
@@ -23,15 +24,16 @@ pub fn new_secret() -> SecretBytes {
 const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// RFC 4648 base32 without padding (what authenticator apps take)
-pub fn base32(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
+pub fn base32(bytes: &[u8]) -> Wiped {
+    let mut out = Wiped::default();
     for chunk in bytes.chunks(5) {
         let mut buf = [0u8; 5];
         buf[..chunk.len()].copy_from_slice(chunk);
         let n = u64::from_be_bytes([0, 0, 0, buf[0], buf[1], buf[2], buf[3], buf[4]]);
         let chars = (chunk.len() * 8).div_ceil(5);
         for i in 0..chars {
-            out.push(B32[((n >> (35 - i * 5)) & 31) as usize] as char);
+            let c = B32[((n >> (35 - i * 5)) & 31) as usize] as char;
+            out.push_str(c.encode_utf8(&mut [0; 4]));
         }
     }
     out
@@ -79,7 +81,7 @@ pub fn verify(secret: &[u8], code: &str, unix: i64, last: i64) -> Option<i64> {
 }
 
 /// the link an authenticator app reads from the QR code
-pub fn uri(secret: &[u8], account: &str) -> String {
+pub fn uri(secret: &[u8], account: &str) -> Wiped {
     let enc = |s: &str| -> String {
         s.bytes()
             .map(|b| match b {
@@ -88,11 +90,11 @@ pub fn uri(secret: &[u8], account: &str) -> String {
             })
             .collect()
     };
-    format!(
+    Wiped::of(format_args!(
         "otpauth://totp/RouteDock:{}?secret={}&issuer=RouteDock&algorithm=SHA1&digits={DIGITS}&period={PERIOD}",
         enc(account),
-        base32(secret)
-    )
+        base32(secret).as_str()
+    ))
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use gpui::{
     Styled, Task, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, actions, div, point, prelude::*,
     px, size,
 };
-use routedock_core::i18n::tr;
+use routedock_core::{i18n::tr, wipe::Message};
 use serde_json::Value;
 
 use crate::{
@@ -67,7 +67,7 @@ impl NoticeView {
             loop {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
                 let drained = this.update(cx, |this, cx| {
-                    let events: Vec<Value> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
+                    let events: Vec<Message> = this.link.iter().flat_map(|l| l.events.try_iter()).collect();
                     events.iter().for_each(|v| this.apply(v, cx));
                 });
                 if drained.is_err() {

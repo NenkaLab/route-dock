@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::sync::Locked;
+use crate::wipe::{Message, Wiped};
 
 pub const FILE: &str = "lock.json";
 const VERSION: i64 = 1;
@@ -79,7 +80,9 @@ pub(crate) fn open_bytes(key: &[u8; 32], sealed: &str, aad: &[u8]) -> Option<Zer
 pub(crate) fn seal_raw(key: &[u8; 32], plain: &[u8], aad: &[u8]) -> Vec<u8> {
     let k = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).expect("32-byte key"));
     let nonce: [u8; NONCE_LEN] = random();
-    let mut buf = plain.to_vec();
+    // (room for the tag: moved for it, the plain text would stay behind)
+    let mut buf = Vec::with_capacity(plain.len() + 16);
+    buf.extend_from_slice(plain);
     k.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad), &mut buf)
         .expect("sealing a small buffer");
     let mut out = nonce.to_vec();
@@ -374,7 +377,11 @@ pub fn new_recovery(words: u32) -> Zeroizing<String> {
 /// the phrase's entropy: words are matched without case and extra spaces; None when a word is unknown or the
 /// checksum is wrong (a typo)
 fn recovery_entropy(phrase: &str) -> Option<Zeroizing<Vec<u8>>> {
-    let clean = Zeroizing::new(phrase.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" "));
+    let mut clean = Wiped::default();
+    for word in phrase.split_whitespace() {
+        clean.push_str(if clean.is_empty() { "" } else { " " });
+        word.chars().flat_map(char::to_lowercase).for_each(|c| clean.push_str(c.encode_utf8(&mut [0; 4])));
+    }
     let m = bip39::Mnemonic::parse_in(bip39::Language::English, clean.as_str()).ok()?;
     Some(Zeroizing::new(m.to_entropy()))
 }
@@ -1075,7 +1082,7 @@ fn key_of(b: &[u8]) -> Option<Key> {
 fn derive(slot: &Slot, secret: &Secret) -> Option<Key> {
     let salt = unb64(&slot.salt)?;
     let os_part = || -> Option<Zeroizing<Vec<u8>>> {
-        let text = Zeroizing::new(crate::secret::unprotect(&slot.os)?);
+        let text = crate::secret::unprotect(&slot.os)?;
         unb64(&text).map(Zeroizing::new)
     };
     match secret {
@@ -1249,7 +1256,7 @@ pub fn open_text(keys: &Keys, what: &str, text: &str) -> Option<Zeroizing<String
 
 fn open_text_with(key: &Key, what: &str, text: &str) -> Option<Zeroizing<String>> {
     let plain = open_bytes(key, &sealed_data(text)?, what.as_bytes())?;
-    String::from_utf8(plain.to_vec()).ok().map(Zeroizing::new)
+    crate::wipe::utf8(plain)
 }
 
 /// Write a file only the user can read, through `<file>.tmp` (replaced in one step).
@@ -1371,8 +1378,8 @@ pub fn load_pause(dir: &Path, vault: &Vault) -> Option<(Keys, i64)> {
     let text = std::fs::read_to_string(&path).ok()?;
     let found = (|| {
         let outer: Value = serde_json::from_str(&text).ok()?;
-        let inner = Zeroizing::new(crate::secret::unprotect(outer["pause"].as_str()?)?);
-        let v: Value = serde_json::from_str(&inner).ok()?;
+        let inner = crate::secret::unprotect(outer["pause"].as_str()?)?;
+        let v = Message::from(serde_json::from_str::<Value>(&inner).ok()?);
         let until = v["until"].as_i64()?;
         if v["boot"].as_str()? != boot_session()? || (until != 0 && until <= now()) || until > now() + PAUSE_MAX_SECS {
             return None;

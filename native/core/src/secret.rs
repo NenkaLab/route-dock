@@ -3,7 +3,9 @@
 //! user ([`key`]: the macOS Keychain, the Linux Secret Service), or a key file only the user can read where there is
 //! none.
 
+use crate::wipe::Message;
 use serde_json::{Map, Value};
+use zeroize::Zeroizing;
 
 // (built everywhere, so its tests run on every system; used outside Windows)
 #[cfg_attr(windows, allow(dead_code))]
@@ -53,7 +55,7 @@ const SUFFIX: &str = "_sealed";
 pub struct DpapiError(pub String);
 
 #[cfg(windows)]
-fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>, DpapiError> {
+fn dpapi(data: &[u8], protect: bool) -> Result<Zeroizing<Vec<u8>>, DpapiError> {
     use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -71,7 +73,9 @@ fn dpapi(data: &[u8], protect: bool) -> Result<Vec<u8>, DpapiError> {
     if ok == 0 {
         return Err(DpapiError(format!("DPAPI error {}", unsafe { GetLastError() })));
     }
-    let out = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
+    let theirs = unsafe { std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize) };
+    let out = Zeroizing::new(theirs.to_vec());
+    zeroize::Zeroize::zeroize(theirs);
     unsafe { LocalFree(output.pbData as _) };
     Ok(out)
 }
@@ -83,10 +87,10 @@ pub fn protect(plain: &str) -> Result<String, DpapiError> {
 }
 
 #[cfg(windows)]
-pub fn unprotect(encoded: &str) -> Option<String> {
+pub fn unprotect(encoded: &str) -> Option<Zeroizing<String>> {
     use base64::Engine;
     let blob = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
-    String::from_utf8(dpapi(&blob, false).ok()?).ok()
+    crate::wipe::utf8(dpapi(&blob, false).ok()?)
 }
 
 #[cfg(not(windows))]
@@ -95,8 +99,8 @@ pub fn protect(plain: &str) -> Result<String, DpapiError> {
 }
 
 #[cfg(not(windows))]
-pub fn unprotect(encoded: &str) -> Option<String> {
-    String::from_utf8(key::open(encoded.trim())?).ok()
+pub fn unprotect(encoded: &str) -> Option<Zeroizing<String>> {
+    crate::wipe::utf8(key::open(encoded.trim())?)
 }
 
 /// A secret that could not be decrypted (another user / PC): left empty, the user enters it again.
@@ -125,8 +129,8 @@ pub fn unseal_fields(d: &Value, fields: &[&str]) -> (Value, bool, Vec<Undecrypta
             out.shift_remove(&format!("{k}{SUFFIX}")).or(foreign.filter(truthy).map(|_| Value::String("-".into())));
         match enc {
             Some(Value::String(s)) if !s.is_empty() => match unprotect(&s) {
-                Some(p) => {
-                    out.insert(k.to_string(), Value::String(p));
+                Some(mut p) => {
+                    out.insert(k.to_string(), Value::String(std::mem::take(&mut *p)));
                 }
                 None => {
                     failed.push(Undecryptable { field: k.to_string() });
@@ -152,7 +156,7 @@ pub fn seal(d: &Map<String, Value>) -> Result<Map<String, Value>, DpapiError> {
 pub fn seal_fields(d: &Map<String, Value>, fields: &[&str]) -> Result<Map<String, Value>, DpapiError> {
     let mut out = d.clone();
     for k in fields {
-        if let Some(v) = out.shift_remove(*k) {
+        if let Some(v) = out.shift_remove(*k).map(Message::from) {
             let plain = v.as_str().unwrap_or("");
             let enc = if plain.is_empty() { String::new() } else { protect(plain)? };
             out.insert(format!("{k}{SUFFIX}"), Value::String(enc));

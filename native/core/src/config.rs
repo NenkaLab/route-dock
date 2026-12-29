@@ -1067,7 +1067,8 @@ pub fn seal_graph(graph: &mut Map<String, Value>) -> Result<(), SaveError> {
     for (key, field) in SETTINGS_OF {
         for item in graph.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(Value::Object(settings)) = item.get_mut(field) {
-                *settings = secret::seal(settings).map_err(|e| SaveError::Seal(format!("{e:?}")))?;
+                let sealed = secret::seal(settings).map_err(|e| SaveError::Seal(format!("{e:?}")))?;
+                std::mem::replace(settings, sealed).values_mut().for_each(crate::wipe::texts);
             }
         }
     }

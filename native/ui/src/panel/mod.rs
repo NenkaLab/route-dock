@@ -120,7 +120,7 @@ impl PanelView {
     /// Applies what the core sent; false = the panel should close.
     fn drain(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(link) = &self.link else { return true };
-        let events: Vec<Value> = link.events.try_iter().collect();
+        let events: Vec<routedock_core::wipe::Message> = link.events.try_iter().collect();
         if events.is_empty() {
             return true;
         }

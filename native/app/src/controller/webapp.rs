@@ -279,7 +279,7 @@ enum Step {
     /// the password was right: the two-step code is to come
     Code { account: String, since: Instant },
     /// a two-step code is set up: the first one from the app is to come; `then`: it is in once it did
-    NewCode { account: String, secret: String, then: bool },
+    NewCode { account: String, secret: Wiped, then: bool },
     /// a passkey is to sign this; `make`: a new one, by this name
     Key { challenge: Vec<u8>, make: Option<String>, since: Instant },
     /// signed in, it changes its password
@@ -314,7 +314,7 @@ impl WebClient {
                 self.unplaced(said);
             }
         }
-        self.peer.send(&v)
+        self.peer.send(&Message::from(v))
     }
 
     /// The names of files stay, not where they are: a folder names this PC's user.

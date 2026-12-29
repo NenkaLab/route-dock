@@ -122,7 +122,7 @@ fn same_names(a: &[String], b: &[String]) -> bool {
 }
 
 /// A self-signed certificate for `names` (IP addresses become IP names), valid from yesterday for `days`
-pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String), String> {
+pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, Wiped), String> {
     use rcgen::{CertificateParams, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
     let mut params = CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
@@ -134,7 +134,7 @@ pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String),
     params.not_after = now + time::Duration::days(days.max(1) as i64);
     params.is_ca = IsCa::ExplicitNoCa;
     let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
-    Ok((cert.pem(), key.serialize_pem()))
+    Ok((cert.pem(), key.serialize_pem().into()))
 }
 
 /// where a certificate of our own is kept (`self` or `acme`). (The names are from the web dashboard's time.)
@@ -153,7 +153,7 @@ fn read_pair(cert: &Path, key: &Path) -> Result<Pem, String> {
     let r = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     // (the key: sealed by the app lock when it is RouteDock's own)
     let k = crate::tls::read_key(key).map_err(|e| format!("{}: {e}", key.display()))?;
-    Ok(Pem { cert: r(cert)?, key: k.into() })
+    Ok(Pem { cert: r(cert)?, key: k })
 }
 
 /// The certificate the settings ask for: None when HTTPS is off. A self-signed one is made (again) when it is
@@ -176,7 +176,7 @@ pub fn load(glob: &Map<String, Value>, dir: &Path) -> Result<Option<Pem>, String
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             crate::tls::write_key(&k, &key).map_err(|e| e.to_string())?;
             std::fs::write(&c, &cert).map_err(|e| e.to_string())?;
-            Ok(Some(Pem { cert, key: key.into() }))
+            Ok(Some(Pem { cert, key }))
         }
         "files" => {
             let (c, k) = (s("web_ui_cert_file"), s("web_ui_key_file"));
@@ -263,9 +263,7 @@ mod tests {
     #[test]
     fn only_a_public_authority_is_trusted() {
         let (cert, key) = make_self_signed(&["rd.example".to_string()], 30).unwrap();
-        assert!(
-            !trusted(&Pem { cert, key: key.into() }) && !trusted(&Pem { cert: String::new(), key: Wiped::default() })
-        );
+        assert!(!trusted(&Pem { cert, key }) && !trusted(&Pem { cert: String::new(), key: Wiped::default() }));
     }
 
     #[test]
@@ -276,7 +274,7 @@ mod tests {
         assert_eq!(i.names, names);
         assert!(i.self_signed && (28..=30).contains(&i.days_left()), "{i:?}");
         assert_eq!(i.sha256.len(), 64);
-        let pem = Pem { cert, key: key.into() };
+        let pem = Pem { cert, key };
         assert_eq!(server_config(&pem, &[b"h2"], false).unwrap().alpn_protocols, [b"h2".to_vec()]);
         assert!(server_config(&pem, &[b"h3"], true).is_ok());
         assert!(server_config(&Pem { cert: "x".into(), key: pem.key.clone() }, &[], false).is_err());

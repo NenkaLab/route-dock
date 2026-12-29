@@ -181,7 +181,7 @@ struct Job {
 pub struct Card {
     exits: Vec<Exit>,
     probe_port: u16,
-    secret: String,
+    secret: Wiped,
     queue: Mutex<VecDeque<Job>>,
     queued: Mutex<HashSet<(usize, String)>>,
     /// (exit, name) -> when connections failing last asked for a measurement
@@ -236,7 +236,7 @@ impl Card {
         let card = Arc::new(Card {
             exits,
             probe_port,
-            secret: secret.to_string(),
+            secret: secret.into(),
             queue: Mutex::new(VecDeque::new()),
             queued: Mutex::new(HashSet::new()),
             retried: Mutex::new(HashMap::new()),
@@ -354,7 +354,7 @@ impl Card {
         if v4.is_none() && v6.is_none() {
             return;
         }
-        let ep = Endpoint { port: self.probe_port, user: x.e.user.clone(), pass: self.secret.as_str().into() };
+        let ep = Endpoint { port: self.probe_port, user: x.e.user.clone(), pass: self.secret.clone() };
         let time = |a: Option<SocketAddr>| -> Option<u32> {
             let a = a?;
             let mut best: Option<u32> = None;
@@ -387,7 +387,7 @@ impl Card {
 
     /// the probe inbound's port and secret
     pub fn probe(&self) -> (u16, Wiped) {
-        (self.probe_port, self.secret.as_str().into())
+        (self.probe_port, self.secret.clone())
     }
 
     /// Handed over to the next copy of RouteDock: no more measuring here, the results saved, the rule-sets left for

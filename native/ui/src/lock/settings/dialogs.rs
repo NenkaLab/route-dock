@@ -178,7 +178,7 @@ impl LockSettings {
                         .bg(c.surface_container_highest)
                         .type_style(typescale::BODY_LARGE)
                         .text_color(c.on_surface)
-                        .child(format!("{}. {w}", i + 1))
+                        .child(format!("{}. {}", i + 1, w.as_str()))
                 }))),
             Open::Phrase { .. } => out.child(note(tr("Type two of the words to check"), &c)).children(fields),
             Open::Add { kind, net } => {

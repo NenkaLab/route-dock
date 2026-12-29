@@ -265,7 +265,7 @@ impl Controller {
         if let Some(w) = self.web_mut(n) {
             w.step = Step::None;
         }
-        let token = routedock_core::util::random_hex(32);
+        let token = Wiped::from(routedock_core::util::random_hex(32));
         let key = hash(&token);
         let session = Session {
             key: own,

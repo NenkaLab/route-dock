@@ -164,7 +164,7 @@ impl Controller {
         let right = totp::unbase32(&secret).and_then(|s| totp::verify(&s, code, lock::now(), 0));
         let Some(step) = right else { return self.web_code_wrong(n, Step::NewCode { account, secret, then }) };
         let Some(a) = self.webapp.accounts.get_mut(&account).filter(|a| a.on) else { return self.web_locked(n) };
-        (a.otp, a.otp_last) = (secret.into(), step);
+        (a.otp, a.otp_last) = (secret, step);
         let msg = tr("Web app: '{user}' set up the two-step code").replace("{user}", &a.user);
         self.web_accounts_save();
         self.web_note(Level::Info, &msg);

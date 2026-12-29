@@ -2,6 +2,7 @@
 //! server cards that other devices can reach as share links (base64, the usual subscription format) and
 //! `.../<secret>/clash` as a Clash file, so a phone app keeps them up to date.
 
+use crate::wipe::Wiped;
 use base64::Engine;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -142,7 +143,7 @@ pub fn clash(cards: &[Value], lan_ip: &str) -> String {
 /// what the server hands out: the secret path, the links, the Clash file
 #[derive(Default)]
 pub struct Content {
-    pub secret: String,
+    pub secret: Wiped,
     pub links: Vec<String>,
     pub clash: String,
 }
@@ -202,7 +203,7 @@ fn answer(mut s: TcpStream, content: &Mutex<Content>) {
     let path = line.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
     let found = {
         let c = content.lock().unwrap_or_else(|e| e.into_inner());
-        let base = format!("/{}", c.secret);
+        let base = format!("/{}", c.secret.as_str());
         if c.secret.is_empty() {
             None
         } else if path == base {

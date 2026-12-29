@@ -140,7 +140,9 @@ fn cipher(k: &Key) -> LessSafeKey {
 pub fn seal(plain: &[u8]) -> Result<String, String> {
     let keys = keys()?;
     let nonce: [u8; NONCE_LEN] = random()?;
-    let mut data = plain.to_vec();
+    // (room for the tag: moved for it, the plain text would stay behind)
+    let mut data = Vec::with_capacity(plain.len() + 16);
+    data.extend_from_slice(plain);
     cipher(&keys[0])
         .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from([VERSION]), &mut data)
         .map_err(|_| "sealing failed".to_string())?;
@@ -151,16 +153,16 @@ pub fn seal(plain: &[u8]) -> Result<String, String> {
 }
 
 /// None: not sealed by any key here (another user or computer, a lost key)
-pub fn open(sealed: &str) -> Option<Vec<u8>> {
+pub fn open(sealed: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
     let raw = base64::engine::general_purpose::STANDARD.decode(sealed).ok()?;
     if raw.len() < 1 + NONCE_LEN || raw[0] != VERSION {
         return None;
     }
     let nonce: [u8; NONCE_LEN] = raw[1..1 + NONCE_LEN].try_into().ok()?;
     keys().ok()?.iter().find_map(|k| {
-        let mut data = raw[1 + NONCE_LEN..].to_vec();
+        let mut data = zeroize::Zeroizing::new(raw[1 + NONCE_LEN..].to_vec());
         let n = Nonce::assume_unique_for_key(nonce);
-        cipher(k).open_in_place(n, Aad::from([VERSION]), &mut data).ok().map(|p| p.to_vec())
+        cipher(k).open_in_place(n, Aad::from([VERSION]), &mut data).ok().map(|p| p.to_vec().into())
     })
 }
 
@@ -267,7 +269,7 @@ mod tests {
     fn sealed_opens_and_tampered_does_not() {
         let s = seal("비밀 pass".as_bytes()).unwrap();
         assert_ne!(s, seal("비밀 pass".as_bytes()).unwrap(), "a new nonce each time");
-        assert_eq!(open(&s).unwrap(), "비밀 pass".as_bytes());
+        assert_eq!(&open(&s).unwrap()[..], "비밀 pass".as_bytes());
         let mut raw = base64::engine::general_purpose::STANDARD.decode(&s).unwrap();
         *raw.last_mut().unwrap() ^= 1;
         assert!(open(&base64::engine::general_purpose::STANDARD.encode(raw)).is_none());

@@ -1,5 +1,6 @@
 //! Self-signed server certificates for HTTPS and Hysteria2 inbounds.
 
+use crate::wipe::Wiped;
 use serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ pub fn ensure_self_signed(directory: &Path, name: &str) -> std::io::Result<(Path
     Ok((cert_path, key_path))
 }
 
-fn generate(name: &str) -> Result<(String, String), rcgen::Error> {
+fn generate(name: &str) -> Result<(String, Wiped), rcgen::Error> {
     use rcgen::{CertificateParams, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
     // IP strings become IP address names, the rest DNS names
@@ -31,7 +32,7 @@ fn generate(name: &str) -> Result<(String, String), rcgen::Error> {
     params.is_ca = IsCa::ExplicitNoCa;
     // no serial set: rcgen derives one from the public key hash, unique per generated key
     let cert = params.self_signed(&key)?;
-    Ok((cert.pem(), key.serialize_pem()))
+    Ok((cert.pem(), key.serialize_pem().into()))
 }
 
 /// a file only this user can read (Unix 0600; on Windows the profile folder already is private)
@@ -68,18 +69,18 @@ fn write_key_with(path: &Path, text: &str, keys: Option<&crate::lock::Keys>) -> 
 }
 
 /// The text of a key file `write_key` made (or a plain one); a sealed one needs the lock open.
-pub fn read_key(path: &Path) -> std::io::Result<String> {
+pub fn read_key(path: &Path) -> std::io::Result<Wiped> {
     read_key_with(path, crate::lock::open_keys().as_ref())
 }
 
-fn read_key_with(path: &Path, keys: Option<&crate::lock::Keys>) -> std::io::Result<String> {
-    let text = std::fs::read_to_string(path)?;
+fn read_key_with(path: &Path, keys: Option<&crate::lock::Keys>) -> std::io::Result<Wiped> {
+    let text = Wiped::from(std::fs::read_to_string(path)?);
     if !crate::lock::is_sealed(&text) {
         return Ok(text);
     }
     let keys = keys.ok_or_else(|| std::io::Error::other(crate::i18n::tr("RouteDock is locked")))?;
     crate::lock::open_text(keys, KEY_WHAT, &text)
-        .map(|t| t.to_string())
+        .map(Wiped::from)
         .ok_or_else(|| std::io::Error::other(format!("{}: cannot be decrypted", path.display())))
 }
 
@@ -118,7 +119,7 @@ pub fn server_cert_paths(proxy: &Value, cert_dir: &Path) -> std::io::Result<(Str
     let id = proxy["id"].as_str().unwrap_or("");
     let (c, k) = ensure_self_signed(cert_dir, &format!("proxy-{id}"))?;
     let sealed = std::fs::read_to_string(&k).is_ok_and(|t| crate::lock::is_sealed(&t));
-    let key = if sealed { read_key(&k)? } else { k.display().to_string() };
+    let key = if sealed { read_key(&k)?.to_string() } else { k.display().to_string() };
     Ok((c.display().to_string(), key))
 }
 

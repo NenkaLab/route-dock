@@ -13,7 +13,7 @@ use std::{
     thread,
 };
 
-use routedock_core::wipe::{self, Lines};
+use routedock_core::wipe::{self, Lines, Message, Wiped};
 use serde_json::{Value, json};
 
 pub const ENV: &str = "ROUTEDOCK_IPC";
@@ -35,7 +35,7 @@ pub enum Role {
 
 pub struct Link {
     writer: Arc<Mutex<TcpStream>>,
-    pub events: Receiver<Value>,
+    pub events: Receiver<Message>,
 }
 
 impl Link {
@@ -45,7 +45,7 @@ impl Link {
     }
 
     pub fn connect_as(role: Role) -> std::io::Result<Self> {
-        let env = std::env::var(ENV).map_err(|_| std::io::Error::other("ROUTEDOCK_IPC not set"))?;
+        let env = Wiped::from(std::env::var(ENV).map_err(|_| std::io::Error::other("ROUTEDOCK_IPC not set"))?);
         let (port, token) = env.split_once(' ').ok_or_else(|| std::io::Error::other("bad ROUTEDOCK_IPC"))?;
         let port: u16 = port.parse().map_err(std::io::Error::other)?;
         let stream = TcpStream::connect(("127.0.0.1", port))?;
@@ -62,13 +62,13 @@ impl Link {
                     let mut lines = Lines::new(read);
                     while let Some(line) = lines.next(MAX_LINE) {
                         if let Ok(v) = serde_json::from_slice::<Value>(&line)
-                            && tx.send(v).is_err()
+                            && tx.send(v.into()).is_err()
                         {
                             break;
                         }
                     }
                     // the core went away: tell the UI
-                    let _ = tx.send(json!({"ev": "close_window"}));
+                    let _ = tx.send(json!({"ev": "close_window"}).into());
                 })
                 .expect("ipc thread");
             Link { writer, events: rx }
@@ -84,12 +84,12 @@ impl Link {
     }
 
     /// The events, to wait on elsewhere (this link keeps only the way to send).
-    pub fn take_events(&mut self) -> Receiver<Value> {
+    pub fn take_events(&mut self) -> Receiver<Message> {
         std::mem::replace(&mut self.events, channel().1)
     }
 
     pub fn send(&self, v: Value) {
-        self.sender().send(&v);
+        self.sender().send(&Message::from(v));
     }
 }
 

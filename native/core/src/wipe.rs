@@ -1,5 +1,5 @@
-//! Text that does not stay in memory: what is typed as a password, and the messages that carry it from the window to
-//! the core, are written over once they are done with. None of them shows in `{:?}`.
+//! Secrets that do not stay in memory: what is typed as a password, keys, tokens, and the messages and buffers that
+//! carry them are written over once they are done with. None of them shows in `{:?}`.
 //!
 //! It makes what is left behind less, not nothing: the system's input method, the clipboard, the text as it is drawn
 //! when it is shown, and what a parser puts aside have copies of their own.
@@ -9,7 +9,7 @@ use std::ops::{Deref, Range};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const HIDDEN: &str = "[hidden]";
 
@@ -27,14 +27,30 @@ impl Wiped {
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, new: &str) {
-        let needs = self.0.len() + new.len();
+        self.make_room(new.len());
+        self.0.replace_range(range, new);
+    }
+
+    pub fn push_str(&mut self, new: &str) {
+        self.make_room(new.len());
+        self.0.push_str(new);
+    }
+
+    fn make_room(&mut self, more: usize) {
+        let needs = self.0.len() + more;
         if needs > self.0.capacity() {
             let mut roomy = String::with_capacity(room(needs));
             roomy.push_str(&self.0);
             self.0.zeroize();
             self.0 = roomy;
         }
-        self.0.replace_range(range, new);
+    }
+
+    /// What `text` says (`format_args!`).
+    pub fn of(text: std::fmt::Arguments) -> Self {
+        let mut out = Self::default();
+        std::fmt::Write::write_fmt(&mut out, text).expect("writing to memory");
+        out
     }
 }
 
@@ -74,6 +90,19 @@ impl From<String> for Wiped {
     }
 }
 
+impl std::fmt::Write for Wiped {
+    fn write_str(&mut self, part: &str) -> std::fmt::Result {
+        self.push_str(part);
+        Ok(())
+    }
+}
+
+impl From<Zeroizing<String>> for Wiped {
+    fn from(mut text: Zeroizing<String>) -> Self {
+        Self(std::mem::take(&mut *text))
+    }
+}
+
 impl From<&str> for Wiped {
     fn from(text: &str) -> Self {
         Self(text.into())
@@ -101,6 +130,17 @@ impl Serialize for Wiped {
 impl<'de> Deserialize<'de> for Wiped {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(Self)
+    }
+}
+
+/// `bytes` as the text they are, moved rather than copied.
+pub fn utf8(mut bytes: Zeroizing<Vec<u8>>) -> Option<Zeroizing<String>> {
+    match String::from_utf8(std::mem::take(&mut *bytes)) {
+        Ok(text) => Some(Zeroizing::new(text)),
+        Err(e) => {
+            e.into_bytes().zeroize();
+            None
+        }
     }
 }
 
@@ -134,7 +174,8 @@ impl std::fmt::Debug for Message {
     }
 }
 
-fn texts(v: &mut Value) {
+/// Wipes every text in `v`.
+pub fn texts(v: &mut Value) {
     match v {
         Value::String(s) => s.zeroize(),
         Value::Array(a) => a.iter_mut().for_each(texts),
@@ -258,6 +299,9 @@ mod tests {
         assert!(t.len() == 507 && t.ends_with("한글b"));
         t.replace_range(0..500, "");
         assert_eq!(t, "한글b");
+        assert_eq!(Wiped::of(format_args!("{}-{}", long, 7)).len(), 502);
+        assert_eq!(utf8(Zeroizing::new("한글".into())).unwrap().as_str(), "한글");
+        assert!(utf8(Zeroizing::new(vec![0xff])).is_none());
         let message = Message::from(json!({"text": t}));
         assert_eq!(message["text"], "한글b");
         assert_eq!(format!("{t:?} {message:?}"), "[hidden] [hidden]");

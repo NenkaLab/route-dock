@@ -4,7 +4,7 @@
 use crate::lock::{self, Keys};
 use crate::pake::{self, clean_user};
 use crate::webcert::{Authority, File, Issued, Known};
-use crate::wipe::Wiped;
+use crate::wipe::{Message, Wiped};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -145,7 +145,7 @@ impl Device {
 #[serde(default)]
 pub struct Accounts {
     /// RouteDock's own part of every password (`pake::Server`)
-    server: String,
+    server: Wiped,
     pub list: Vec<Account>,
     pub joins: Vec<Join>,
     pub devices: Vec<Device>,
@@ -199,7 +199,7 @@ impl Accounts {
             keys.and_then(|k| lock::open_text(k, LOCK_WHAT, text)).ok_or("locked")?
         } else {
             let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-            crate::secret::unprotect(v[OWN].as_str().unwrap_or("")).ok_or("another user's")?.into()
+            crate::secret::unprotect(v[OWN].as_str().unwrap_or("")).ok_or("another user's")?
         };
         serde_json::from_str(&plain).map_err(|e| e.to_string())
     }
@@ -212,7 +212,7 @@ impl Accounts {
         if let Some(e) = &self.error {
             return Err(e.clone());
         }
-        let text = json!(self).to_string();
+        let text = Wiped::of(format_args!("{}", *Message::from(json!(self))));
         let text = match keys {
             Some(k) => lock::seal_text(k, LOCK_WHAT, &text),
             None => json!({OWN: crate::secret::protect(&text).map_err(|e| e.0)?}).to_string(),
@@ -226,7 +226,7 @@ impl Accounts {
             return s;
         }
         let new = pake::Server::new();
-        self.server = new.text();
+        self.server = new.text().into();
         // (none of the passwords there were fits it)
         self.list.iter_mut().for_each(|a| a.kept.clear());
         new
