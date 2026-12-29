@@ -60,7 +60,7 @@ The packages go into `dist/release-rust/`, each with a `.sha256`. The version co
 
 ## Direct line images
 
-The release workflow builds these and RouteDock downloads them when needed. Building them yourself takes Docker.
+The release workflow builds the images and takes QEMU as it was built once. RouteDock downloads them when needed. Building them yourself takes Docker.
 
 ```powershell
 python tools\build_bypass_image.py --arch x64 --test
@@ -77,6 +77,11 @@ python tools\build_qemu.py
 | `routedock-qemu-source.zip` | QEMU's source |
 
 QEMU is under the GPL v2, so a release must carry its source with the program. Before moving to a new QEMU, check its tarball against the signature on download.qemu.org.
+
+`python tools\build_qemu.py --prebuilt` fetches the published QEMU instead of building it. After changing QEMU's version or `native/qemu`:
+
+1. Run the **QEMU** workflow on your branch. It publishes the new files as a prerelease.
+2. Put the tag and hashes from its summary in `PREBUILT` in `tools/build_qemu.py`. CI fails until they match.
 
 A development build uses the images in `dist/bypass`, or the file named by `ROUTEDOCK_BYPASS_IMAGE`.
 

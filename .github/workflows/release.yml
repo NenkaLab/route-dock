@@ -6,7 +6,8 @@ name: Release
 # ([workspace.package]); the tag must match it. "Run workflow" builds without releasing.
 # The Direct line VM images (tools/build_bypass_image.py, Docker: x64 for Windows Hyper-V, arm64 for macOS) go into
 # the same release: the app downloads its own the first time a VM is prepared. (Linux needs none.) So do QEMU, which runs
-# that VM on Windows where Hyper-V does not work, and its source, as the GPL asks (tools/build_qemu.py).
+# that VM on Windows where Hyper-V does not work, and its source, as the GPL asks: built once by the QEMU workflow, and
+# taken from there (tools/build_qemu.py --prebuilt).
 on:
   push:
     tags: ["v*"]
@@ -162,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   qemu:
-    name: build (QEMU for Windows)
+    name: QEMU for Windows
     runs-on: ubuntu-latest
     env:
       PYTHONIOENCODING: utf-8
@@ -174,7 +175,7 @@ jobs:
           python-version: "3.14"
 
       - name: QEMU and its source
-        run: python tools/build_qemu.py
+        run: python tools/build_qemu.py --prebuilt
 
       - uses: actions/upload-artifact@v7
         with:
@@ -187,8 +188,8 @@ jobs:
 
   release:
     needs: [web, build, bypass-image, qemu]
-    # (without the web build no system was built)
-    if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.web.result == 'success'
+    # (without the web build no system was built; a release without QEMU leaves its users with nothing to download)
+    if: startsWith(github.ref, 'refs/tags/v') && !cancelled() && needs.web.result == 'success' && needs.qemu.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -220,7 +221,7 @@ jobs:
             fi
           done
           # (without these the app cannot get what it runs a direct line's VM with)
-          for f in routedock-bypass-x64 routedock-bypass-arm64 routedock-bypass-qemu-x64 routedock-qemu-x64 routedock-qemu-source; do
+          for f in routedock-bypass-x64 routedock-bypass-arm64 routedock-bypass-qemu-x64; do
             if [ ! -f "release/$f.zip" ]; then
               echo "::warning::no $f.zip in this release (its build job failed)"
               missing="$missing $f.zip"
