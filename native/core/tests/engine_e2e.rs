@@ -2303,7 +2303,8 @@ fn a_card_brings_its_clients_to_the_web_app() {
         "ovpn_pki": ovpn::new_pki().unwrap()});
     let phone = ovpn::new_device(&ib, "phone").unwrap();
     ib["ovpn_peers"] = json!(json!([phone]).to_string());
-    let port = free_port();
+    // (free on the address it is opened on: macOS gives out a port of 127.0.0.1 that is taken on another)
+    let port = routedock_core::util::free_port_tcp_udp([0, 0, 0, 0].into()).unwrap();
     let socks = json!({"type": "socks5", "host": "0.0.0.0", "port": port, "allow_no_auth": true});
     // (the way out leads nowhere)
     let exit = json!({"type": "socks5", "host": "127.0.0.1", "port": free_port()});
