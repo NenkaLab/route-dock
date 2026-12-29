@@ -333,10 +333,10 @@ impl SettingsPage {
             .wrap()
             .waiting(row.waiting);
         let item = if row.desc.is_empty() { item } else { item.supporting(row.desc.clone()) };
-        item.switch(on, row.enabled, move |on, _, cx| {
+        item.switch(on, row.enabled, move |on, window, cx| {
             let on = *on;
             let _ = page.update(cx, |p, cx| match row.kind {
-                Kind::Now(_) if row.key == "web_app_devices" && on => p.devices_on(cx),
+                Kind::Now(_) if row.key == "web_app_devices" && on => p.devices_on(window.focused(cx), cx),
                 Kind::Now(_) => p.send(json!({"cmd": row.key, "on": on})),
                 _ => {
                     p.settings.set(row.key, json!(on));
@@ -857,6 +857,46 @@ mod tests {
         cx.executor().advance_clock(motion::EXIT * 2);
         cx.run_until_parked();
         page.update(cx, |p, cx| assert!(p.dialog(cx).is_none()));
+    }
+
+    #[gpui::test]
+    fn an_account_request_is_refused_only_once_answered(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let to = sent.clone();
+        page.update_in(cx, |p, window, cx| {
+            p.core = Some(std::rc::Rc::new(move |v| to.borrow_mut().push(v)));
+            p.refuse_join("j", "kim", None, cx);
+            assert!(p.dialog(cx).is_some() && sent.borrow().is_empty());
+            p.answer(true, Some(window), cx);
+        });
+        assert_eq!(*sent.borrow(), [json!({"cmd": "web_app_join_no", "id": "j"})]);
+    }
+
+    #[gpui::test]
+    fn the_devices_question_gives_the_keyboard_back(cx: &mut TestAppContext) {
+        let (page, cx) = page(cx);
+        let field = page.update_in(cx, |p, window, cx| {
+            p.core_settings(
+                &json!({"values": {"timeout": 300, "web_app_browsers": [{"id": "a"}, {"id": "t", "temp": true}]}}),
+                cx,
+            );
+            assert_eq!(p.settings.browsers_to_keep(), 1);
+            let row = p.settings.row(Tab::Proxy, "timeout").unwrap();
+            let field = p.field(&row, cx).focus_handle(cx);
+            window.focus(&field, cx);
+            p.devices_on(window.focused(cx), cx);
+            assert!(p.accounts.read(cx).asks());
+            window.blur(cx);
+            field
+        });
+        page.update_in(cx, |p, window, cx| {
+            p.accounts.update(cx, |a, cx| {
+                a.close(cx);
+                a.dialog(window, cx);
+            });
+            assert!(field.is_focused(window));
+        });
     }
 
     #[gpui::test]

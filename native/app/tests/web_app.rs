@@ -1461,6 +1461,15 @@ fn one_let_in_for_a_while_changes_nothing_by_itself() {
         b.send(v);
         b.expect(is("lock_refused"));
     }
+    // registering those signed in leaves it out: its time still runs
+    let registered = |app: &mut App| {
+        let all = app.values()["web_app_device_list"].clone();
+        all.as_array().unwrap().iter().filter(|d| d["temp"].is_null()).count()
+    };
+    assert_eq!(registered(&mut app), 2);
+    app.does(json!({"cmd": "web_app_devices", "on": false}));
+    app.does(json!({"cmd": "web_app_devices", "on": true, "keep": true}));
+    assert_eq!(registered(&mut app), 2);
     // ended here
     let list = app.values()["web_app_device_list"].clone();
     let open = |d: &&Value| d["temp"].is_u64() && d["name"] == "guest's";

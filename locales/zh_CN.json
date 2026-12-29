@@ -2862,6 +2862,7 @@
  "On until {when}": "开启至 {when}",
  "Operate": "操作",
  "Other devices get in only with a certificate made here. It does not work where HTTPS is inspected, and may not work in Safari on iPhone": "其他设备只有持有在此创建的证书才能进入。在检查 HTTPS 的网络中无法使用，在 iPhone 的 Safari 中也可能无法使用",
+ "Refuse the request of '{user}'? It is deleted.": "拒绝 '{user}' 的申请？该申请将被删除。",
  "Only passkeys are taken here: add another one first": "此处只接受通行密钥：请先添加另一个",
  "Passkey only": "仅通行密钥",
  "Passkeys": "通行密钥",

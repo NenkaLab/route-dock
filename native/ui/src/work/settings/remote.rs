@@ -65,6 +65,11 @@ impl Settings {
         self.core["values"]["web_app_browsers"].as_array().map_or(&[], Vec::as_slice)
     }
 
+    /// Those that become registered devices if the user wants: not one let in for a while.
+    pub fn browsers_to_keep(&self) -> usize {
+        self.browsers().iter().filter(|b| b["temp"] != json!(true)).count()
+    }
+
     /// The web app: on and off at once, its port with the other settings.
     fn web_app(&self) -> Vec<Row> {
         let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();

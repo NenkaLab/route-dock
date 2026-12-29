@@ -541,9 +541,9 @@ impl SettingsPage {
     }
 
     /// Only registered devices from now on: what becomes of the browsers signed in is asked first.
-    pub(super) fn devices_on(&mut self, cx: &mut Context<Self>) {
-        let n = self.settings.browsers().len();
-        self.accounts.update(cx, |a, cx| a.show(Open::Devices(n), None, cx));
+    pub(super) fn devices_on(&mut self, before: Option<FocusHandle>, cx: &mut Context<Self>) {
+        let n = self.settings.browsers_to_keep();
+        self.accounts.update(cx, |a, cx| a.show(Open::Devices(n), before, cx));
     }
 
     pub(super) fn make_cert(&mut self, before: Option<FocusHandle>, cx: &mut Context<Self>) {
@@ -602,16 +602,21 @@ impl SettingsPage {
             .actions(actions)
     }
 
+    pub(super) fn refuse_join(&mut self, id: &str, user: &str, before: Option<FocusHandle>, cx: &mut Context<Self>) {
+        let text = tr("Refuse the request of '{user}'? It is deleted.").replace("{user}", user);
+        self.ask(text, tr("Refuse"), json!({"cmd": "web_app_join_no", "id": id}), before, cx);
+    }
+
     pub(super) fn join(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
         let join = self.settings.joins().iter().find(|a| a["id"] == *id).cloned().unwrap_or_default();
-        let no = json!({"cmd": "web_app_join_no", "id": id});
+        let (of, user) = (id.clone(), row.label.clone());
         let look = IconButton::new(format!("join-yes-{id}"), "check", format!("{}: {}", tr("Approve"), row.label))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let (open, before) = (Open::Join(join.clone()), window.focused(cx));
                 this.accounts.update(cx, |a, cx| a.show(open, before, cx));
             }));
         let refuse = IconButton::new(format!("join-no-{id}"), "close", format!("{}: {}", tr("Refuse"), row.label))
-            .on_click(cx.listener(move |this, _, _, _| this.send(no.clone())));
+            .on_click(cx.listener(move |this, _, window, cx| this.refuse_join(&of, &user, window.focused(cx), cx)));
         ListItem::new(format!("join-{id}"), row.label)
             .leading("person")
             .mark(self.find.mark(row.key))

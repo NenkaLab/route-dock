@@ -709,8 +709,9 @@ impl Controller {
             "web_app_devices" => {
                 let on = v["on"] == json!(true);
                 if on && v["keep"] == json!(true) {
-                    let all: Vec<(String, String)> =
-                        self.webapp.sessions.iter().map(|(k, s)| (k.clone(), s.key.clone())).collect();
+                    // (not one let in for a while: that ends by itself)
+                    let kept = self.webapp.sessions.iter().filter(|(_, s)| s.temp.is_none());
+                    let all: Vec<(String, String)> = kept.map(|(k, s)| (k.clone(), s.key.clone())).collect();
                     for (session, key) in all {
                         let n = self.web_clients_of(&session).first().copied();
                         self.web_device_add(&key, "", "", n);

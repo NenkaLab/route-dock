@@ -2988,6 +2988,7 @@
  "On until {when}": "Activé jusqu'à {when}",
  "Operate": "Utiliser",
  "Other devices get in only with a certificate made here. It does not work where HTTPS is inspected, and may not work in Safari on iPhone": "Les autres appareils n'entrent qu'avec un certificat créé ici. Cela ne fonctionne pas là où le HTTPS est inspecté, et peut ne pas fonctionner dans Safari sur iPhone",
+ "Refuse the request of '{user}'? It is deleted.": "Refuser la demande de '{user}' ? Elle sera supprimée.",
  "Only passkeys are taken here: add another one first": "Seules les clés d'accès sont acceptées ici : ajoutez-en d'abord une autre",
  "Passkey only": "Clé d'accès uniquement",
  "Passkeys": "Clés d'accès",

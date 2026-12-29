@@ -1564,7 +1564,7 @@ impl Controller {
         all.sort_by_key(|s| s.since);
         let row = |s: &Session| {
             json!({"id": s.id, "user": s.user, "name": s.name, "from": s.from.to_string(), "here": s.from.is_loopback(),
-                "since": s.at})
+                "since": s.at, "temp": s.temp.is_some()})
         };
         all.into_iter().map(row).collect()
     }

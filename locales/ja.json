@@ -2988,6 +2988,7 @@
  "On until {when}": "{when} までオン",
  "Operate": "操作",
  "Other devices get in only with a certificate made here. It does not work where HTTPS is inspected, and may not work in Safari on iPhone": "ほかのデバイスは、ここで作成した証明書がないと接続できません。HTTPS を検査する環境では使えず、iPhone の Safari では動作しないことがあります",
+ "Refuse the request of '{user}'? It is deleted.": "'{user}' のアカウント申請を拒否しますか？申請は削除されます。",
  "Only passkeys are taken here: add another one first": "ログインに使えるのはパスキーだけです。先に別のパスキーを追加してください",
  "Passkey only": "パスキーのみ",
  "Passkeys": "パスキー",

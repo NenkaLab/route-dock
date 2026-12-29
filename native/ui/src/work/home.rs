@@ -86,6 +86,8 @@ pub struct RoutineRow {
     pub id: String,
     pub name: String,
     pub active: bool,
+    /// its steps are being done now
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,7 +123,8 @@ impl Home {
                             name: Some(text(r, "name"))
                                 .filter(|n| !n.trim().is_empty())
                                 .unwrap_or_else(|| tr("New routine")),
-                            active: r["active"] == true || r["running"] == true,
+                            active: r["active"] == true,
+                            running: r["running"] == true,
                         })
                         .collect();
                 }
