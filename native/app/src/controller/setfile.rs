@@ -10,7 +10,7 @@ use std::io::Read;
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
 /// somebody else could name any), and whether this PC can be reached by the web
 /// app.
-const KEPT: [&str; 17] = [
+const KEPT: [&str; 18] = [
     "web_app_join",
     "web_app_join_day",
     "web_app_join_until",
@@ -28,6 +28,7 @@ const KEPT: [&str; 17] = [
     "web_app_port_own",
     "web_app_remote",
     "web_app_cards_only",
+    "port_maps",
 ];
 
 /// how many names a line of the preview lists

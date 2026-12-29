@@ -60,6 +60,11 @@ impl NetState {
         self.links.iter().map(|l| l.gateway.clone()).find(|g| !g.is_empty()).unwrap_or_default()
     }
 
+    /// the gateway of the connection this PC has as `ip`
+    pub fn gateway_of(&self, ip: std::net::Ipv4Addr) -> Option<std::net::Ipv4Addr> {
+        self.links.iter().find(|l| l.ip.parse() == Ok(ip)).and_then(|l| l.gateway.parse().ok())
+    }
+
     /// "Wired 192.168.0.23 · Wi-Fi HomeWiFi (10.0.0.5)" for the Routines page and the log
     pub fn label(&self) -> String {
         if self.links.is_empty() {

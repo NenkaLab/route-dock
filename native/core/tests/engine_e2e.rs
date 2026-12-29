@@ -2093,6 +2093,28 @@ impl Device {
         self.reaches_port(ip, 80, secs)
     }
 
+    /// the answer to an A lookup of `name` asked of a DNS server through the tunnel (over TCP)
+    fn lookup(&self, name: &str) -> std::io::Result<Vec<u8>> {
+        let mut s = TcpStream::connect(("127.0.0.1", self.1))?;
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        s.write_all(&[5, 1, 0])?;
+        s.read_exact(&mut [0u8; 2])?;
+        s.write_all(&[5, 1, 0, 1, 1, 1, 1, 1, 0, 53])?;
+        s.read_exact(&mut [0u8; 10])?;
+        let mut ask = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for part in name.split('.') {
+            ask.push(part.len() as u8);
+            ask.extend(part.as_bytes());
+        }
+        ask.extend([0, 0, 1, 0, 1]);
+        s.write_all(&[&(ask.len() as u16).to_be_bytes()[..], &ask].concat())?;
+        let mut len = [0u8; 2];
+        s.read_exact(&mut len)?;
+        let mut said = vec![0u8; u16::from_be_bytes(len).into()];
+        s.read_exact(&mut said)?;
+        Ok(said)
+    }
+
     fn reaches_port(&self, ip: &str, port: u16, secs: u64) -> bool {
         let to = match ip.parse().unwrap() {
             std::net::IpAddr::V4(a) => [&[5, 1, 0, 1][..], &a.octets(), &port.to_be_bytes()].concat(),
@@ -2218,11 +2240,24 @@ fn a_card_brings_its_clients_to_the_web_app() {
     let (vpn, proxy) = (card("card1", &ib), card("card2", &socks));
     let glob = config::validate_global(&json!({}));
     let env = env(&dir);
-    guard::set_web_app(at, &[], &[]).unwrap();
-    let ((h1, log, _), (h2, _, _)) = (Log::hooks(), Log::hooks());
+    guard::set_web_app(at, &[], &[], None).unwrap();
+    let ((h1, log, _), (h2, log2, _)) = (Log::hooks(), Log::hooks());
     let mut a = Engine::start(&vpn, &glob, &env, h1).expect("vpn");
     let mut b = Engine::start(&proxy, &glob, &env, h2).expect("proxy");
     let device = Device::connect(&dir, "phone", &ovpn::client_conf(&vpn["inbound"], &phone, "127.0.0.1"));
+    let named = |name: &str| -> bool {
+        let once = || -> std::io::Result<bool> {
+            let mut s = TcpStream::connect((lan.as_str(), port))?;
+            s.set_read_timeout(Some(Duration::from_secs(3)))?;
+            s.write_all(&[5, 1, 0])?;
+            s.read_exact(&mut [0u8; 2])?;
+            s.write_all(&[&[5, 1, 0, 3, name.len() as u8][..], name.as_bytes(), &at.to_be_bytes()].concat())?;
+            let mut rep = [0u8; 10];
+            s.read_exact(&mut rep)?;
+            Ok(rep[1] == 0 && echoes(&mut s))
+        };
+        once().unwrap_or(false)
+    };
     let through = |to: &str| -> bool {
         let once = || -> std::io::Result<bool> {
             let mut s = TcpStream::connect((lan.as_str(), port))?;
@@ -2239,13 +2274,18 @@ fn a_card_brings_its_clients_to_the_web_app() {
     };
     assert!(!through(&lan) && !device.reaches_port(&lan, at, 3), "the option is off");
     // (the running cards take it, without a restart)
-    guard::set_web_app(at, &[lan.parse().unwrap()], &[]).unwrap();
+    let (own, name) = (lan.parse().unwrap(), "web-app.invalid".to_string());
+    guard::set_web_app(at, &[own], &[name], Some(own)).unwrap();
     assert!(device.reaches_port(&lan, at, 15), "{:?}", log.0.lock().unwrap());
     assert!(through(&lan));
+    // (a name of the certificate that no DNS has)
+    assert!(named("web-app.invalid") && !named("localhost"), "{:?}", log2.0.lock().unwrap());
+    let said = device.lookup("web-app.invalid").unwrap();
+    assert!(said.ends_with(&lan.parse::<std::net::Ipv4Addr>().unwrap().octets()), "{said:?}");
     let seen = from.lock().unwrap().clone();
     assert!(seen.len() >= 2 && seen.iter().all(|ip| *ip == lan), "{seen:?}");
     assert!(!through("127.0.0.1") && !device.reaches_port("127.0.0.1", at, 0));
-    guard::set_web_app(0, &[], &[]).unwrap();
+    guard::set_web_app(0, &[], &[], None).unwrap();
     std::thread::sleep(Duration::from_millis(600));
     assert!(!through(&lan));
     drop(device);
@@ -2253,7 +2293,7 @@ fn a_card_brings_its_clients_to_the_web_app() {
     b.stop();
 
     // without "no private addresses" too, plain HTTP for this PC alone is not brought to another
-    guard::set_web_app(at, &[], &[]).unwrap();
+    guard::set_web_app(at, &[], &[], None).unwrap();
     let mut open = card("card2", &socks);
     open["overrides"]["block_private"] = json!(false);
     open["outbound"] = json!({"type": "direct"});
@@ -2261,7 +2301,7 @@ fn a_card_brings_its_clients_to_the_web_app() {
     let mut c = Engine::start(&open, &glob, &env, h).expect("open");
     assert!(through(&lan) && !through("127.0.0.1"));
     c.stop();
-    guard::set_web_app(0, &[], &[]).unwrap();
+    guard::set_web_app(0, &[], &[], None).unwrap();
 }
 
 /// A WireGuard server card answers its devices' lookups itself, whichever server they ask (its own address in new

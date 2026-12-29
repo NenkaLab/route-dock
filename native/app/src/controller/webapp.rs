@@ -390,6 +390,8 @@ pub(super) struct WebApp {
     cert: Option<CertInfo>,
     /// why other devices are not let in, though the settings say so
     shut: String,
+    /// the name other devices are told to open, when no DNS has it
+    lost: Option<String>,
     /// what the settings page was last told: (can be on, state, who is signed in)
     told: (bool, String, Vec<String>),
 }
@@ -705,7 +707,7 @@ impl Controller {
         }
         let port = self.web_app_port();
         if self.glob["web_app_secret"].as_str().unwrap_or("").is_empty() {
-            self.glob.insert("web_app_secret".into(), json!(routedock_core::util::random_hex(16)));
+            self.glob.insert("web_app_secret".into(), json!(routedock_core::util::random_id()));
             self.glob_saved();
         }
         let secret = self.glob["web_app_secret"].as_str().unwrap_or("").to_string();
@@ -776,19 +778,43 @@ impl Controller {
     pub(super) fn web_app_ways(&mut self) {
         let port = self.webapp.server.as_ref().map_or(0, |s| s.port);
         let far = self.webapp.server.as_ref().is_some_and(|s| s.open_to_others() && s.cards_only());
-        let (mut addresses, mut names) = (vec![], vec![]);
+        let (mut addresses, mut names, mut at) = (vec![], vec![], None);
         if far {
             let own = routedock_core::netinfo::interfaces().into_iter().map(|i| i.ip);
-            addresses = own
-                .chain([routedock_core::wg::local_lan_ip()])
-                .filter_map(|ip| ip.parse::<IpAddr>().ok().filter(|a| !a.is_loopback()))
-                .collect();
+            let lan = routedock_core::wg::local_lan_ip();
+            at = lan.parse::<IpAddr>().ok().filter(|a| !a.is_loopback());
+            addresses =
+                own.chain([lan]).filter_map(|ip| ip.parse::<IpAddr>().ok().filter(|a| !a.is_loopback())).collect();
             addresses.sort();
             addresses.dedup();
             let named = self.webapp.cert.iter().flat_map(|c| &c.names);
             names = named.filter(|n| *n != "localhost" && n.parse::<IpAddr>().is_err()).cloned().collect();
         }
-        self.webapp.ways_failed = routedock_core::singbox::guard::set_web_app(port, &addresses, &names).is_err();
+        self.webapp.ways_failed = routedock_core::singbox::guard::set_web_app(port, &addresses, &names, at).is_err();
+        self.web_app_name_look(far);
+    }
+
+    /// Looks up the name in the address for other devices, in the background. `cards`: they come through cards, which
+    /// know it themselves.
+    fn web_app_name_look(&mut self, cards: bool) {
+        let open = self.webapp.server.as_ref().is_some_and(|s| s.open_to_others());
+        let host = self.webapp.cert.as_ref().map(|c| far_host(&c.names, &routedock_core::wg::local_lan_ip()));
+        let Some(name) = host.filter(|h| open && !cards && h.parse::<IpAddr>().is_err()) else {
+            self.webapp.lost = None;
+            return;
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let found = std::net::ToSocketAddrs::to_socket_addrs(&(name.as_str(), 0));
+            let found = found.is_ok_and(|mut all| all.any(|a| !a.ip().is_loopback()));
+            let lost = (!found).then_some(name);
+            let _ = tx.send(Msg::Work(Box::new(move |c: &mut Controller| {
+                if c.webapp.lost != lost {
+                    c.webapp.lost = lost;
+                    c.send_settings();
+                }
+            })));
+        });
     }
 
     /// Whether HTTP/3 is up for other devices (None: they are not taken).
@@ -836,13 +862,28 @@ impl Controller {
         self.webapp.server.as_ref().map(Server::url).unwrap_or_default()
     }
 
+    pub(super) fn webapp_server(&self) -> Option<&Server> {
+        self.webapp.server.as_ref()
+    }
+
+    /// The address from the internet, while the router sends its port here.
+    fn web_app_url_out(&self) -> String {
+        let (Some(s), Some(ip)) = (&self.webapp.server, self.port_json()["ip"].as_str().map(String::from)) else {
+            return String::new();
+        };
+        format!("https://{ip}:{}/{}/", s.port, s.secret())
+    }
+
     /// The address for other devices: one the certificate is for.
     fn web_app_url_far(&self) -> String {
         let (Some(s), Some(cert)) = (self.webapp.server.as_ref().filter(|s| s.open_to_others()), &self.webapp.cert)
         else {
             return String::new();
         };
-        let host = far_host(&cert.names, &routedock_core::wg::local_lan_ip());
+        let lan = routedock_core::wg::local_lan_ip();
+        let host = far_host(&cert.names, &lan);
+        // (an address is taken whatever the certificate says: a browser warns, but gets there)
+        let host = if self.webapp.lost.as_ref() == Some(&host) { lan } else { host };
         format!("https://{}/{}/", routedock_core::net::host_port(&host, s.port.into()), s.secret())
     }
 
@@ -1608,6 +1649,7 @@ impl Controller {
         let on = self.web_app_state() == "on";
         let (url, far) = if on { (self.web_app_url(), self.web_app_url_far()) } else { Default::default() };
         let v = json!({
+            "web_app_router": self.port_json(), "web_app_url_out": self.web_app_url_out(),
             "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
             "web_app_url": url, "web_app_url_far": far,
             "web_app_remote": self.glob["web_app_remote"], "web_app_cards_only": self.glob["web_app_cards_only"],

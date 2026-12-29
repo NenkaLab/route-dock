@@ -51,6 +51,17 @@ pub(super) fn row(key: &'static str, label: &str, desc: &str, kind: Kind) -> Row
     Row { key, label: tr(label), desc, kind, enabled: true, waiting: false }
 }
 
+/// What a firewall state (`routedock_core::firewall::Access`) means for other devices.
+fn access_text(state: &str) -> String {
+    match state {
+        "open" => tr("Other devices can connect"),
+        "part" => tr("Other devices are blocked on some networks"),
+        "shut" => tr("Other devices are blocked"),
+        "purpose" => tr("Other devices are blocked, as \"Block external access\" is on"),
+        _ => tr("The firewall is off, so it blocks nothing"),
+    }
+}
+
 const PORT: Kind = Kind::Number { min: 1, max: 65535 };
 
 impl Settings {
@@ -58,6 +69,48 @@ impl Settings {
     pub fn cert_to_read(&self) -> &str {
         let files = self.value("web_ui_tls") == &json!(FILES);
         self.value("web_ui_cert_file").as_str().filter(|_| files).unwrap_or("")
+    }
+
+    /// Whether Windows Firewall lets other devices in to `at` ("web", "sub", "app", "cards"), with a button that
+    /// changes it for all of `of` ("app", "cards"). None: nothing there is open to them.
+    pub(super) fn firewall_row(&self, key: &'static str, label: &str, at: &str, of: &'static str) -> Option<Row> {
+        let told = &self.core["firewall_access"];
+        let state = told[at].as_str()?;
+        let mut r = row(key, label, "", Kind::Do(Do::Firewall { of, on: state != "open" }));
+        r.waiting = told["busy"] == json!(true);
+        r.enabled = !r.waiting && !matches!(state, "off" | "purpose");
+        r.desc = access_text(state);
+        let names = told["names"].as_str().filter(|n| at == "cards" && !n.is_empty());
+        if let Some(names) = names {
+            r.desc += &format!(": {names}");
+        }
+        if r.enabled {
+            // (a rule is for a program, not for one of its ports)
+            let all = if of == "app" {
+                "The button applies to the web app and the subscription together"
+            } else {
+                "The button applies to every card"
+            };
+            r.desc += &format!("\n{}", tr(all));
+        }
+        Some(r)
+    }
+
+    /// The web app's port on the router. None: other devices do not come to it straight.
+    fn router_row(&self) -> Option<Row> {
+        let told = self.core["values"]["web_app_router"].as_object()?;
+        let on = told["on"] == json!(true);
+        let port = told["port"].as_u64().and_then(|p| u16::try_from(p).ok())?;
+        let mut r = row("web_app_router", "Router port", "", Kind::Do(Do::RouterPort { port, on: !on }));
+        r.waiting = told.get("busy") == Some(&json!(true));
+        let text = |k: &str| told.get(k).and_then(Value::as_str);
+        r.desc = match (on, text("error"), text("ip")) {
+            (false, ..) => tr("Opens the port over UPnP, so that the web app is reached from the internet"),
+            (_, Some(e), _) => e.to_string(),
+            (_, _, Some(_)) => tr("Open to the internet. It closes when RouteDock quits"),
+            _ => tr("Asking the router…"),
+        };
+        Some(r)
     }
 
     /// The browsers signed in.
@@ -90,11 +143,6 @@ impl Settings {
                 Kind::Do(Do::WebAppOff),
             ));
         }
-        let url = told("web_app_url");
-        if !url.is_empty() {
-            let what = Kind::Address(Address::WebApp);
-            out.push(Row { desc: url, ..row("web_app_url", "Web app address", "", what) });
-        }
         let mut remote = row("web_app_remote", "Other devices", "Phones and other PCs, over HTTPS only", Kind::Switch);
         let shut = told("web_app_shut");
         if on && !shut.is_empty() && self.value("web_app_remote") == &json!(true) {
@@ -104,15 +152,28 @@ impl Settings {
         if self.value("web_app_remote") == &json!(true) {
             out.push(row(
                 "web_app_cards_only",
-                "Only through a card",
+                "Only devices connected to a card",
                 "A device must first connect to a proxy or VPN card that is running here, then open the address below. Any other is refused",
                 Kind::Switch,
             ));
         }
-        let url = told("web_app_url_far");
-        if !url.is_empty() {
-            let what = Kind::Address(Address::WebApp);
-            out.push(Row { desc: url, ..row("web_app_url_far", "Web app address for other devices", "", what) });
+        out.extend(self.firewall_row("web_app_firewall", "Windows Firewall", "web", "app"));
+        out.extend(self.router_row());
+        // (the one for other devices first: with both there, this PC's was taken for the only one)
+        let near = match self.core["values"]["web_app_remote"] == json!(true) {
+            true => "Web app address on this PC",
+            false => "Web app address",
+        };
+        let all = [
+            ("web_app_url_out", "Web app address from the internet"),
+            ("web_app_url_far", "Web app address for other devices"),
+            ("web_app_url", near),
+        ];
+        for (key, label) in all {
+            let url = told(key);
+            if !url.is_empty() {
+                out.push(Row { desc: url, ..row(key, label, "", Kind::Address(Address::WebApp)) });
+            }
         }
         out.push(row("web_app_port_own", "Change the port", "Off: 8892", Kind::Switch));
         if self.value("web_app_port_own") == &json!(true) {
@@ -168,6 +229,7 @@ impl Settings {
                 Address::Subscription,
             ));
             sub.push(row("sub_serve_port", "Port", "", PORT));
+            sub.extend(self.firewall_row("sub_serve_firewall", "Windows Firewall", "sub", "app"));
         }
         out.push(section("Subscription for other devices", sub));
         out
@@ -329,6 +391,21 @@ mod tests {
         assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
         assert_eq!(s.row(Tab::Remote, "web_app_url_far").unwrap().desc, "https://a/");
         assert!(has(&s, "web_app_cards_only"));
+        // this PC's own address comes after it, and says that it is
+        told["values"]["web_app_url"] = json!("http://127.0.0.1/");
+        told["firewall_access"] = json!({"web": "shut"});
+        told["values"]["web_app_router"] = json!({"on": true, "busy": false, "port": 8892, "error": "no router"});
+        s.read(&told);
+        let rows = s.web_app();
+        let at = |k: &str| rows.iter().position(|r| r.key == k).unwrap();
+        assert!(at("web_app_url_far") < at("web_app_url"));
+        assert_ne!(rows[at("web_app_url")].label, tr("Web app address"));
+        assert_eq!(rows[at("web_app_firewall")].kind, Kind::Do(Do::Firewall { of: "app", on: true }));
+        let router = &rows[at("web_app_router")];
+        assert_eq!(
+            (router.desc.as_str(), &router.kind),
+            ("no router", &Kind::Do(Do::RouterPort { port: 8892, on: false }))
+        );
         s.set("web_app_remote", json!(false));
         assert!(!has(&s, "web_app_cards_only"));
     }

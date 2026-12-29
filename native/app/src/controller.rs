@@ -24,6 +24,7 @@ mod applock;
 mod ctlmore;
 mod firewall;
 mod https;
+mod ports;
 mod prefabs;
 mod routines;
 mod setfile;
@@ -446,6 +447,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
         bypass_health_rev: 0,
         panel_point: Value::Null,
         fw_busy: false,
+        ports: Default::default(),
         fw: Default::default(),
         engines: None,
         update: UpdateState { next_check: Some(Instant::now() + UPDATE_FIRST), ..Default::default() },
@@ -649,6 +651,7 @@ struct Controller {
     fw_busy: bool,
     /// the firewall rules that shut other devices out
     fw: firewall::Firewall,
+    ports: ports::Ports,
     /// the About page's engines: [name, program, version] (None while they are being asked)
     engines: Option<Vec<Value>>,
     update: UpdateState,
@@ -995,7 +998,7 @@ impl Controller {
             "startup_supported": routedock_core::platform::startup_supported(),
             "startup": {"registered": startup.registered, "window": startup.window, "hidden": startup.hidden},
             "firewall": self.firewall,
-            "firewall_shut": self.firewall_json(),
+            "firewall_access": self.firewall_json(),
             "log_dir": self.log_dir().display().to_string(),
             "data_dir": self.data_dir().display().to_string(),
             "default_log_dir": self.data_dir().join("logs").display().to_string(),
@@ -3440,6 +3443,7 @@ impl Controller {
                 n["auto_restart"] = json!(b["auto_restart"] == json!(true));
                 self.shortcut_on_block(n);
                 self.firewall_on_block(&key, n);
+                self.port_on_block(&key, n);
             }
             // an IF in switch mode: its switch (the list page shows it on the block's card)
             if let Some((_, r)) = graph::find(&self.graph, &key)
@@ -4485,8 +4489,12 @@ impl Controller {
                 self.shortcut_make(n, kind, &bid);
                 return;
             }
-            "firewall.allow" => {
-                self.firewall_allow(Some(&bid));
+            "router.open" | "router.close" => {
+                self.port_map(n, Some(&bid), action == "router.open");
+                return;
+            }
+            "firewall.allow" | "firewall.forbid" => {
+                self.firewall_allow(&bid, v["action"] == "firewall.allow");
                 return;
             }
             "pc" => {
@@ -4872,6 +4880,10 @@ impl Controller {
                     self.restart_at.clear();
                     self.manager.stop_all(Duration::from_secs(10), &tr("RouteDock is quitting"));
                     self.shortcut_icons_quit(self.handing_off);
+                    // (handed over: the next copy keeps them open)
+                    if !self.handing_off {
+                        self.ports_quit();
+                    }
                     // (handed over: the next copy carries on with the system proxy as it is)
                     if self.graph["pc"]["applied"] == json!(true) && !self.handing_off {
                         self.pc_restore_backup();
@@ -5183,7 +5195,12 @@ impl Controller {
             "bypass_refresh" | "bypass_keep" | "bypass_add" | "bypass_set" | "bypass_prepare" | "bypass_remove"
             | "bypass_enable" | "bypass_auto" | "bypass_check" | "bypass_bandwidth" | "bypass_mode"
             | "bypass_qemu_get" | "bypass_qemu_cancel" | "bypass_qemu_remove" => self.bypass_command(v),
-            "firewall_allow" => self.firewall_allow(None),
+            "port_map" => self.port_map(n, None, v["on"] == json!(true)),
+            "firewall_allow" => {
+                if let Some(of @ ("app" | "cards")) = v["of"].as_str() {
+                    self.firewall_allow(of, v["on"] == json!(true));
+                }
+            }
             "home_power" => self.home_power(v["on"] == json!(true)),
             "hotkey_set" => self.hotkey_set(v),
             // the status panel's "Open RouteDock" / "Settings"
@@ -6200,6 +6217,8 @@ impl Controller {
         }
         self.net_last = Some(now);
         self.web_app_ways();
+        // (another router, or this PC has another address there)
+        self.ports_again();
         self.routines.network_changed();
         self.routines_look();
         // (the Routines page shows the network)
@@ -6231,6 +6250,7 @@ impl Controller {
         self.acme_tick();
         self.watch_network();
         self.firewall_tick();
+        self.ports_tick();
         self.routines_look();
         self.usage_minute();
 

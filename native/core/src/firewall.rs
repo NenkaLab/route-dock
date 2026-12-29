@@ -1,6 +1,6 @@
-//! Windows Firewall rules that keep other devices from a card without RouteDock having asked for it. Windows makes
-//! them when its permission prompt is closed or refused, one per program file: a new engine version is a new file,
-//! so it can happen again after an update. The rules are read without administrator rights; allowing the program
+//! Whether Windows Firewall lets other devices reach RouteDock's programs, and the rule that does. Windows makes
+//! rules that block when its permission prompt is closed or refused, one per program file: a new engine version is a
+//! new file, so it can happen again after an update. The rules are read without administrator rights; changing them
 //! asks for them (UAC).
 
 use crate::i18n::tr;
@@ -16,10 +16,13 @@ pub const DOMAIN: u8 = 1;
 pub const PRIVATE: u8 = 2;
 pub const PUBLIC: u8 = 4;
 
-/// An active rule that refuses incoming connections to a program.
+/// An active rule for incoming connections.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Block {
+pub struct Rule {
+    /// it lets them in (false: it refuses them)
+    pub allow: bool,
     pub name: String,
+    /// "" = any
     pub program: String,
     pub tcp: bool,
     pub udp: bool,
@@ -30,14 +33,22 @@ pub struct Block {
 }
 
 /// A rule as Windows keeps it ("v2.10|Action=Block|Active=TRUE|Dir=In|Protocol=6|Profile=Private|App=C:\x.exe|…"),
-/// when it blocks a program. One limited to some addresses or interfaces is no reason to say "blocked".
-pub fn parse(text: &str) -> Option<Block> {
-    let mut b = Block { name: String::new(), program: String::new(), tcp: true, udp: true, profiles: 0, ports: vec![] };
+/// when it is about programs like these. One limited to some addresses, interfaces, users or services decides nothing.
+pub fn parse(text: &str) -> Option<Rule> {
+    let mut b = Rule {
+        allow: false,
+        name: String::new(),
+        program: String::new(),
+        tcp: true,
+        udp: true,
+        profiles: 0,
+        ports: vec![],
+    };
     let (mut block, mut active, mut incoming) = (false, false, false);
     for part in text.split('|') {
         let Some((k, v)) = part.split_once('=') else { continue };
         match k {
-            "Action" => block = v.eq_ignore_ascii_case("block"),
+            "Action" => (block, b.allow) = (v.eq_ignore_ascii_case("block"), v.eq_ignore_ascii_case("allow")),
             "Active" => active = v.eq_ignore_ascii_case("true"),
             "Dir" => incoming = v.eq_ignore_ascii_case("in"),
             "Protocol" => (b.tcp, b.udp) = (v == "6", v == "17"),
@@ -55,15 +66,20 @@ pub fn parse(text: &str) -> Option<Block> {
                 let (from, to) = v.split_once('-').unwrap_or((v, v));
                 b.ports.push((from.parse().ok()?, to.parse().ok()?));
             }
-            k if ["RA4", "RA6", "LA4", "LA6", "RPort", "IF"].iter().any(|x| k.starts_with(x)) => return None,
+            k if LIMITS.iter().any(|x| k.starts_with(x)) => return None,
             _ => {}
         }
     }
     if b.profiles == 0 {
         b.profiles = DOMAIN | PRIVATE | PUBLIC;
     }
-    (block && active && incoming && !b.program.is_empty() && (b.tcp || b.udp)).then_some(b)
+    let about = !b.program.is_empty() || b.allow;
+    ((block || b.allow) && active && incoming && about && (b.tcp || b.udp)).then_some(b)
 }
+
+/// what narrows a rule to less than a program and its ports
+const LIMITS: [&str; 13] =
+    ["RA4", "RA6", "LA4", "LA6", "RPort", "IF", "Svc", "AppPkgId", "LUAuth", "LUOwn", "RUAuth", "RMauth", "Security"];
 
 /// "%ProgramFiles%\x" -> the path (an unknown variable stays)
 fn expand(path: &str) -> String {
@@ -75,15 +91,45 @@ fn expand(path: &str) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
-    pub blocks: Vec<Block>,
+    pub rules: Vec<Rule>,
     /// the kinds of the networks this PC is on, where the firewall is on
     pub profiles: u8,
+    /// of those, where what no rule speaks of is let in
+    pub open: u8,
+    /// of those, where no rule lets anything in ("Block all incoming connections")
+    pub sealed: u8,
+}
+
+/// Whether other devices get to a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// no firewall is on where this PC is
+    Off,
+    Open,
+    /// on some of the networks this PC is on
+    Part,
+    Shut,
+    /// "Block external access" is on
+    Purpose,
+}
+
+impl Access {
+    /// (as the window is told)
+    pub fn code(self) -> &'static str {
+        match self {
+            Access::Off => "off",
+            Access::Open => "open",
+            Access::Part => "part",
+            Access::Shut => "shut",
+            Access::Purpose => "purpose",
+        }
+    }
 }
 
 impl State {
     /// "Block external access" is on: other devices are kept out because the user said so
     fn on_purpose(&self) -> bool {
-        self.blocks.iter().any(|b| b.name == FW_RULE)
+        self.rules.iter().any(|b| !b.allow && b.name == FW_RULE)
     }
 
     /// The kinds of the networks this PC is on from which `program` cannot be reached on `port` (0 = none).
@@ -91,12 +137,38 @@ impl State {
         if self.on_purpose() {
             return 0;
         }
-        let of = |b: &&Block| {
-            b.program.eq_ignore_ascii_case(&program.display().to_string())
+        self.ruled(false, program, transport, port)
+    }
+
+    /// The kinds of the networks this PC is on for which a rule allows (or refuses) this.
+    fn ruled(&self, allow: bool, program: &Path, transport: &str, port: u16) -> u8 {
+        let program = program.display().to_string();
+        let of = |b: &&Rule| {
+            b.allow == allow
+                && (b.program.is_empty() || b.program.eq_ignore_ascii_case(&program))
                 && (if transport == "udp" { b.udp } else { b.tcp })
                 && (b.ports.is_empty() || b.ports.iter().any(|(from, to)| (*from..=*to).contains(&port)))
         };
-        self.blocks.iter().filter(of).fold(0, |all, b| all | b.profiles) & self.profiles
+        self.rules.iter().filter(of).fold(0, |all, b| all | b.profiles) & self.profiles
+    }
+
+    /// Whether other devices get to `program` at `port`, over each of `transports`.
+    pub fn access(&self, program: &Path, transports: &[&str], port: u16) -> Access {
+        if self.profiles == 0 {
+            return Access::Off;
+        }
+        if self.on_purpose() {
+            return Access::Purpose;
+        }
+        let of = |t: &&str| {
+            let let_in = self.ruled(true, program, t, port) | self.open;
+            let_in & !self.ruled(false, program, t, port) & !self.sealed
+        };
+        match transports.iter().fold(self.profiles, |all, t| all & of(t)) {
+            0 => Access::Shut,
+            p if p == self.profiles => Access::Open,
+            _ => Access::Part,
+        }
     }
 }
 
@@ -133,8 +205,32 @@ pub fn open_to_others(ib: &Value) -> bool {
     }
 }
 
-/// The cards other devices may connect to and cannot. `programs`: what runs a card (the official Hysteria2 core
-/// answers for an open Hysteria2 server, sing-box for the rest).
+/// what answers for a card: the official Hysteria2 core for an open Hysteria2 server, sing-box for the rest
+fn program_of<'a>(ib: &Value, sing_box: Option<&'a Path>, hysteria: Option<&'a Path>) -> Option<&'a Path> {
+    if ib["type"] == "hysteria2" { hysteria } else { sing_box }
+}
+
+fn port_of(ib: &Value) -> u16 {
+    ib["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0)
+}
+
+/// Of the cards other devices may connect to: the card's id, its program, whether they get to it.
+pub fn cards_access(
+    st: &State,
+    cards: &[Value],
+    sing_box: Option<&Path>,
+    hysteria: Option<&Path>,
+) -> Vec<(String, PathBuf, Access)> {
+    let of = |p: &Value| {
+        let ib = &p["inbound"];
+        let program = program_of(ib, sing_box, hysteria).filter(|_| open_to_others(ib))?;
+        let access = st.access(program, &crate::checks::transports(ib), port_of(ib));
+        Some((p["id"].as_str().unwrap_or("").to_string(), program.to_path_buf(), access))
+    };
+    cards.iter().filter_map(of).collect()
+}
+
+/// The cards other devices may connect to and a rule blocks.
 pub fn shut_cards(st: &State, cards: &[Value], sing_box: Option<&Path>, hysteria: Option<&Path>) -> Vec<Shut> {
     let mut out = vec![];
     for p in cards {
@@ -142,8 +238,8 @@ pub fn shut_cards(st: &State, cards: &[Value], sing_box: Option<&Path>, hysteria
         if !open_to_others(ib) {
             continue;
         }
-        let Some(program) = (if ib["type"] == "hysteria2" { hysteria } else { sing_box }) else { continue };
-        let port = ib["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+        let Some(program) = program_of(ib, sing_box, hysteria) else { continue };
+        let port = port_of(ib);
         let on = crate::checks::transports(ib).iter().fold(0, |all, t| all | st.blocked(program, t, port));
         out.extend(shut(st, p["id"].as_str().unwrap_or(""), program, on));
     }
@@ -163,27 +259,10 @@ fn shut(st: &State, id: &str, program: &Path, profiles: u8) -> Option<Shut> {
 /// For the elevated cmd.exe: the rules that block `programs` go (for that program only), then each is let in on private
 /// and public networks, as Windows' own prompt does.
 pub fn allow_commands(st: &State, programs: &[PathBuf]) -> Result<String, String> {
-    let odd = |s: &str| s.chars().any(|c| "\"%^&|<>".contains(c));
     let mut cmds = vec![];
     for p in programs {
         let path = p.display().to_string();
-        if odd(&path) {
-            return Err(tr(
-                "The program path contains special characters (\" % ^ & | < >), so the rule cannot be created. Move it to another folder",
-            ));
-        }
-        let mut names: Vec<&str> = vec![ALLOW_RULE];
-        for b in st.blocks.iter().filter(|b| b.program.eq_ignore_ascii_case(&path)) {
-            // (a name cmd.exe would read as something else is left; `allow` then says the program is still blocked)
-            if !odd(&b.name) && !names.contains(&b.name.as_str()) {
-                names.push(&b.name);
-            }
-        }
-        for n in names {
-            cmds.push(format!(
-                "netsh advfirewall firewall delete rule name=\"{n}\" dir=in program=\"{path}\" >nul 2>&1"
-            ));
-        }
+        cmds.extend(delete_commands(st, false, &path)?);
         cmds.push(format!(
             "netsh advfirewall firewall add rule name=\"{ALLOW_RULE}\" dir=in action=allow program=\"{path}\" profile=private,public enable=yes"
         ));
@@ -191,15 +270,54 @@ pub fn allow_commands(st: &State, programs: &[PathBuf]) -> Result<String, String
     Ok(cmds.join(" & "))
 }
 
+/// For the elevated cmd.exe: the rules that let `programs` in go (for those programs only).
+pub fn forbid_commands(st: &State, programs: &[PathBuf]) -> Result<String, String> {
+    let mut cmds = vec![];
+    for p in programs {
+        cmds.extend(delete_commands(st, true, &p.display().to_string())?);
+    }
+    Ok(cmds.join(" & "))
+}
+
+/// the deletion of the rules that allow (or refuse) the program at `path`, and of RouteDock's own
+fn delete_commands(st: &State, allow: bool, path: &str) -> Result<Vec<String>, String> {
+    let odd = |s: &str| s.chars().any(|c| "\"%^&|<>".contains(c));
+    if odd(path) {
+        return Err(tr(
+            "The program path contains special characters (\" % ^ & | < >), so the rule cannot be created. Move it to another folder",
+        ));
+    }
+    let mut names: Vec<&str> = vec![ALLOW_RULE];
+    for b in st.rules.iter().filter(|b| b.allow == allow && b.program.eq_ignore_ascii_case(path)) {
+        // (a name cmd.exe would read as something else is left; the check after it then says so)
+        if !odd(&b.name) && !names.contains(&b.name.as_str()) {
+            names.push(&b.name);
+        }
+    }
+    let delete = |n| format!("netsh advfirewall firewall delete rule name=\"{n}\" dir=in program=\"{path}\" >nul 2>&1");
+    Ok(names.into_iter().map(delete).collect())
+}
+
 /// Ask for administrator rights (UAC) and let `programs` in.
 pub fn allow(programs: &[PathBuf]) -> Result<String, String> {
     crate::platform::run_elevated(&allow_commands(&read(), programs)?)?;
     let now = read();
-    let left = |b: &Block| programs.iter().any(|p| b.program.eq_ignore_ascii_case(&p.display().to_string()));
-    if now.blocks.iter().any(left) {
+    let left = |b: &Rule| !b.allow && programs.iter().any(|p| b.program.eq_ignore_ascii_case(&p.display().to_string()));
+    if now.sealed != 0 || now.rules.iter().any(left) {
         return Err(tr("A rule still blocks it: remove it in Windows Defender Firewall"));
     }
     Ok(tr("Other devices can connect now"))
+}
+
+/// Ask for administrator rights (UAC) and no longer let `programs` in.
+pub fn forbid(programs: &[PathBuf]) -> Result<String, String> {
+    crate::platform::run_elevated(&forbid_commands(&read(), programs)?)?;
+    let now = read();
+    let left = |b: &Rule| b.allow && programs.iter().any(|p| b.program.eq_ignore_ascii_case(&p.display().to_string()));
+    if now.open != 0 || now.rules.iter().any(left) {
+        return Err(tr("Another rule still lets them in: remove it in Windows Defender Firewall"));
+    }
+    Ok(tr("The firewall no longer lets other devices in"))
 }
 
 /// The firewall now (nothing blocked where it cannot be read, and outside Windows). Takes a few milliseconds and runs
@@ -207,9 +325,9 @@ pub fn allow(programs: &[PathBuf]) -> Result<String, String> {
 pub fn read() -> State {
     #[cfg(windows)]
     {
-        let profiles = win::profiles();
-        let blocks = if profiles == 0 { vec![] } else { win::rules().iter().filter_map(|r| parse(r)).collect() };
-        State { blocks, profiles }
+        let (profiles, open, sealed) = win::profiles();
+        let rules = if profiles == 0 { vec![] } else { win::rules().iter().filter_map(|r| parse(r)).collect() };
+        State { rules, profiles, open, sealed }
     }
     #[cfg(not(windows))]
     State::default()
@@ -264,9 +382,10 @@ mod win {
         out
     }
 
-    /// The kinds of the networks in use whose firewall is on, from Windows' INetFwPolicy2 (called through its COM
+    /// The kinds of the networks in use whose firewall is on, and of those the ones that let in what no rule speaks
+    /// of, and the ones that let nothing in; from Windows' INetFwPolicy2 (called through its COM
     /// table: windows-sys has no COM wrappers).
-    pub fn profiles() -> u8 {
+    pub fn profiles() -> (u8, u8, u8) {
         type Raw = *mut *const usize;
         unsafe fn slot<F: Copy>(obj: Raw, n: usize) -> F {
             unsafe { std::mem::transmute_copy(&*(*obj).add(n)) }
@@ -276,7 +395,7 @@ mod win {
         unsafe {
             let init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
             let mut obj: Raw = std::ptr::null_mut();
-            let (mut now, mut on) = (0i32, 0u8);
+            let (mut now, mut on, mut open, mut sealed) = (0i32, 0u8, 0u8, 0u8);
             if CoCreateInstance(
                 &CLSID_POLICY,
                 std::ptr::null_mut(),
@@ -286,13 +405,24 @@ mod win {
             ) >= 0
                 && !obj.is_null()
             {
-                // (after IUnknown's 3 and IDispatch's 4: CurrentProfileTypes (7), FirewallEnabled of a profile (8))
+                // (after IUnknown's 3 and IDispatch's 4: CurrentProfileTypes (7); of a profile: FirewallEnabled (8),
+                // BlockAllInboundTraffic (12), DefaultInboundAction (23), where 1 is "allow")
                 if slot::<unsafe extern "system" fn(Raw, *mut i32) -> i32>(obj, 7)(obj, &mut now) >= 0 {
                     for kind in [super::DOMAIN, super::PRIVATE, super::PUBLIC] {
                         let mut enabled = 0i16;
                         let ask = slot::<unsafe extern "system" fn(Raw, i32, *mut i16) -> i32>(obj, 8);
                         if now & i32::from(kind) != 0 && ask(obj, i32::from(kind), &mut enabled) >= 0 && enabled != 0 {
                             on |= kind;
+                            let ask = slot::<unsafe extern "system" fn(Raw, i32, *mut i16) -> i32>(obj, 12);
+                            let mut all = 0i16;
+                            if ask(obj, i32::from(kind), &mut all) >= 0 && all != 0 {
+                                sealed |= kind;
+                            }
+                            let ask = slot::<unsafe extern "system" fn(Raw, i32, *mut i32) -> i32>(obj, 23);
+                            let mut action = 0i32;
+                            if ask(obj, i32::from(kind), &mut action) >= 0 && action == 1 {
+                                open |= kind;
+                            }
                         }
                     }
                 }
@@ -301,7 +431,7 @@ mod win {
             if init >= 0 {
                 CoUninitialize();
             }
-            on
+            (on, open, sealed)
         }
     }
 }
@@ -320,7 +450,7 @@ mod tests {
     }
 
     fn state(rules: &[String], profiles: u8) -> State {
-        State { blocks: rules.iter().filter_map(|r| parse(r)).collect(), profiles }
+        State { rules: rules.iter().filter_map(|r| parse(r)).collect(), profiles, ..State::default() }
     }
 
     #[test]
@@ -342,7 +472,6 @@ mod tests {
     #[test]
     fn other_rules_are_left_out() {
         for text in [
-            rule("Protocol=6").replace("Block", "Allow"),
             rule("Protocol=6").replace("TRUE", "FALSE"),
             rule("Protocol=6").replace("Dir=In", "Dir=Out"),
             rule("Protocol=1"),
@@ -392,6 +521,42 @@ mod tests {
         // a rule's name is not a way into the elevated command
         let bad = state(&[rule("Protocol=6").replace("Name=sing-box.exe", "Name=a\" & calc & \"")], PUBLIC);
         assert!(!allow_commands(&bad, &[APP.into()]).unwrap().contains("calc"));
+    }
+
+    #[test]
+    fn a_program_is_let_in_by_a_rule_only() {
+        let app = Path::new(APP);
+        let allow = |more: &str| rule(more).replace("Block", "Allow");
+        let of = |rules: &[String]| state(rules, PRIVATE | PUBLIC).access(app, &["tcp"], 443);
+        assert_eq!(state(&[], 0).access(app, &["tcp"], 443), Access::Off);
+        assert_eq!(of(&[]), Access::Shut);
+        assert_eq!(of(&[allow("Protocol=6")]), Access::Open);
+        assert_eq!(of(&[allow("Protocol=6|Profile=Private")]), Access::Part);
+        assert_eq!(of(&[allow("Protocol=6|LPort=80")]), Access::Shut);
+        assert_eq!(of(&[allow("Protocol=6|RA4=LocalSubnet")]), Access::Shut);
+        // a rule that blocks counts for more
+        assert_eq!(of(&[allow("Protocol=6"), rule("Protocol=6")]), Access::Shut);
+        // for any program, at this port; but not a service's or a store app's
+        let any = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|LPort=443|Name=https|";
+        assert_eq!(of(&[any.into()]), Access::Open);
+        assert_eq!(of(&[format!("{any}Svc=w3svc|")]), Access::Shut);
+        // every transport has to get through
+        let st = state(&[allow("Protocol=6")], PUBLIC);
+        assert_eq!(st.access(app, &["tcp", "udp"], 443), Access::Shut);
+        let open = State { open: PUBLIC, profiles: PUBLIC, ..State::default() };
+        assert_eq!(open.access(app, &["udp"], 1), Access::Open);
+        assert_eq!(State { sealed: PUBLIC, ..open }.access(app, &["udp"], 1), Access::Shut);
+        let own = rule("Protocol=6").replace("Name=sing-box.exe", &format!("Name={FW_RULE}"));
+        assert_eq!(of(&[own, allow("Protocol=6")]), Access::Purpose);
+    }
+
+    #[test]
+    fn forbidding_takes_only_what_lets_this_program_in() {
+        let other = rule("Protocol=6").replace("Block", "Allow").replace("sing-box.exe", "other.exe");
+        let st = state(&[rule("Protocol=6").replace("Block", "Allow"), other], PUBLIC);
+        let cmds = forbid_commands(&st, &[APP.into()]).unwrap();
+        assert_eq!(cmds.matches("delete rule").count(), 2, "{cmds}");
+        assert!(cmds.contains(ALLOW_RULE) && !cmds.contains("other.exe") && !cmds.contains("add rule"), "{cmds}");
     }
 
     /// the real firewall can be read without administrator rights

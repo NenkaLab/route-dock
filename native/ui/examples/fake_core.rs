@@ -1156,7 +1156,8 @@ fn fake_settings(lang: &str) -> Value {
         "text_sizes": routedock_core::config::TEXT_SIZES.map(|s| if s == 115 { format!("{s}% ({})", tr("Default")) } else { format!("{s}%") }),
         "themes": [tr("System"), tr("Light"), tr("Dark")],
         "windows": true, "startup_supported": true, "startup": {"registered": false, "window": false, "hidden": false},
-        "firewall": false, "log_dir": dir("logs"), "default_log_dir": dir("logs"),
+        "firewall": false, "firewall_access": {"web": "shut", "sub": "shut", "app": "shut", "cards": "open", "names": "", "busy": false},
+        "log_dir": dir("logs"), "default_log_dir": dir("logs"),
         "default_log_backup_dir": dir("backups/logs"), "default_settings_backup_dir": dir("backups/settings"),
         "log_backup_last": "2026-12-22", "settings_backup_last": "", "backup_busy": false,
         "log_files": {"count": 4, "bytes": 81920, "text": "4 files, 80 KB"},
@@ -1199,7 +1200,15 @@ fn fake_addresses(values: &mut Value, n: u64) {
     let on = |k: &str| values[k] == json!(true);
     let sub = format!("http://192.0.2.10:{}/{:024x}", values["sub_serve_port"], 0xfa4e_u64 * n);
     let sub = if on("sub_serve") { sub } else { String::new() };
+    let remote = on("web_app_remote");
     values["sub_serve_url"] = json!(sub);
+    if remote {
+        values["web_app"] = json!("on");
+        values["web_app_router"] = json!({"on": true, "busy": false, "port": 8892, "ip": "203.0.113.5"});
+        values["web_app_url_out"] = json!(format!("https://203.0.113.5:8892/fakeAddre{n:02}/"));
+        values["web_app_url_far"] = json!(format!("https://192.0.2.10:8892/fakeAddre{n:02}/"));
+        values["web_app_url"] = json!(format!("http://127.0.0.1:8892/fakeAddre{n:02}/"));
+    }
     values["web_ui_cert"] =
         json!(if tls == 0 { "" } else { "Self-signed · localhost, 192.0.2.10 · until 2029-03-27 (825 days)" });
 }

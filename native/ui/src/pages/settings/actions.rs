@@ -130,7 +130,16 @@ impl SettingsPage {
                 let before = window.focused(cx);
                 self.make_cert(before, cx);
             }
-            Do::AllowFirewall => self.send(json!({"cmd": "firewall_allow"})),
+            Do::Firewall { of, on } => self.send(json!({"cmd": "firewall_allow", "of": of, "on": on})),
+            Do::RouterPort { on: false, .. } => self.send(json!({"cmd": "port_map", "on": false})),
+            Do::RouterPort { port, .. } => self.ask(
+                tr("Open port {port} on the router? Anyone on the internet who knows the address then gets to the sign-in page.")
+                    .replace("{port}", &port.to_string()),
+                tr("Open port"),
+                json!({"cmd": "port_map", "on": true}),
+                window.focused(cx),
+                cx,
+            ),
             Do::Restart => self.send(json!({"cmd": "restart", "app": true})),
             Do::DeleteLogs => self.ask(
                 tr("Delete all saved log files? This cannot be undone."),

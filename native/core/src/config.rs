@@ -141,6 +141,8 @@ pub fn global_defaults() -> Map<String, Value> {
         "web_app": "off", "web_app_secret": "", "web_app_port_own": false, "web_app_port": 8892, "web_app_remote": false,
         // other devices only through a card (a proxy or a VPN of this PC)
         "web_app_cards_only": false,
+        // what the router opens a port for (controller/ports.rs): "web", ids of cards
+        "port_maps": [],
         // its sign-in page takes requests for accounts, and until when (0: until turned off); only devices let in on
         // this PC may sign in; how long one let in for a while stays (minutes)
         "web_app_join": false, "web_app_join_day": true, "web_app_join_until": 0,

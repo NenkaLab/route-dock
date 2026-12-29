@@ -29,7 +29,7 @@ impl SettingsPage {
             cx.emit(Tell(json!({"ev": "show_text", "text": copied})));
         }));
         // (a phone has no use for this PC's own address)
-        let qr = (row.key == "web_app_url_far").then(|| {
+        let qr = matches!(row.key, "web_app_url_far" | "web_app_url_out").then(|| {
             button("qr", "qr_code", "QR code").on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Tell(json!({"ev": "show_qr", "title": which.title(), "text": shown})));
             }))

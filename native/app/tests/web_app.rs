@@ -1068,6 +1068,48 @@ fn without_the_lock_only_a_notice_is_left() {
     app.end();
 }
 
+type Maps = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A router that opens every port it is asked for: those open now.
+fn router() -> Maps {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    routedock_core::portmap::set_test_router(&format!("http://{at}/d.xml"));
+    let maps = Maps::default();
+    let kept = maps.clone();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let (mut got, mut buf) = (String::new(), [0u8; 4096]);
+            while !got.contains("</s:Envelope>") && !(got.starts_with("GET") && got.contains("\r\n\r\n")) {
+                match s.read(&mut buf) {
+                    Ok(n @ 1..) => got += &String::from_utf8_lossy(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let port = got.find("<NewExternalPort>").map(|a| {
+                let end = got.find("</NewProtocol>").unwrap() + "</NewProtocol>".len();
+                got[a..end].to_string()
+            });
+            let mut all = kept.lock().unwrap();
+            let said = if got.starts_with("GET") {
+                "<service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/c</controlURL></service>"
+            } else if got.contains("#AddPortMapping") {
+                all.extend(port);
+                "<AddPortMappingResponse/>"
+            } else if got.contains("#DeletePortMapping") {
+                all.retain(|m| Some(m) != port.as_ref());
+                "<DeletePortMappingResponse/>"
+            } else if got.contains("#GetExternalIPAddress") {
+                "<GetExternalIPAddressResponse><NewExternalIPAddress>203.0.113.5</NewExternalIPAddress></GetExternalIPAddressResponse>"
+            } else {
+                "<errorCode>714</errorCode>"
+            };
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}", said.len());
+        }
+    });
+    maps
+}
+
 #[test]
 fn other_devices_need_https_and_its_certificate() {
     let lan = routedock_core::wg::local_lan_ip();
@@ -1110,10 +1152,26 @@ fn other_devices_need_https_and_its_certificate() {
     assert!(said.starts_with("HTTP/1.1 403") && said.contains("https://"), "{said}");
     assert!(get(&text(&told, "web_app_url")).contains("200 OK"));
 
-    // only through a card: this PC, where the cards' engines are, still gets an answer
+    // the router sends the port here, to a sign-in that is reached by its address
+    let maps = router();
+    assert_eq!(told["web_app_router"]["on"], false);
+    app.confirmed(json!({"cmd": "port_map", "on": true}), &USER);
+    let told = app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["web_app_url_out"] != "");
+    let out = text(&told["settings"]["values"], "web_app_url_out");
+    assert!(out.starts_with(&format!("https://203.0.113.5:{}/", app.port)), "{out}");
+    let tcp = format!("<NewExternalPort>{}</NewExternalPort><NewProtocol>TCP</NewProtocol>", app.port);
+    let open = |maps: &Maps| maps.lock().unwrap().contains(&tcp);
+    assert!(open(&maps));
+
+    // only through a card: the router's port closes; this PC, where the cards' engines are, still gets an answer
     save(&mut app, json!({"web_app_cards_only": true}), &|v| {
         v["web_app_cards_only"] == true && v["web_app_url_far"] != ""
     });
+    let until = Instant::now() + Duration::from_secs(15);
+    while open(&maps) {
+        assert!(Instant::now() < until, "still open");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(far(app.port).unwrap().starts_with("HTTP/1.1 403"));
 
     // one that cannot be read: shut, not another in its place
