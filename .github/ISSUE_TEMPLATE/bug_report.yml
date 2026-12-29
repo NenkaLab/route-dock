@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: RouteDock version
-      description: Settings → RouteDock → About, or `routedock --version`
-      placeholder: "3.13.2"
+      description: Settings → About, or `routedock --version`
+      placeholder: "5.0.1"
     validations:
       required: true
   - type: dropdown

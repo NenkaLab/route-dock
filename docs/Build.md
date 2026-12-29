@@ -1,156 +1,112 @@
 # Building RouteDock
 
-[← README](../README.md)
-
-RouteDock is written in Rust (`native/`): `routedock.exe` is the tray and the proxy core, `routedock-ui.exe` the
-window (GPUI, `native/ui`, a workspace of its own). Windows is the tried system; Linux and macOS build (the tray uses the system's own menu there)
-but are not tried on real machines yet. The last 2.x is the
-[`v2.6.0`](https://github.com/NenkaLab/route-dock/tree/v2.6.0) tag.
+RouteDock is written in Rust. `native/` holds the tray and the core, and `native/ui`, a workspace of its own, holds the window.
 
 ## Run from source
 
-Rust (the version in `native/rust-toolchain.toml` is installed by rustup on the first build) and Python 3 (for the
-engine download script only):
+You need Rust and Python 3. rustup installs the version in `native/rust-toolchain.toml` by itself.
 
 ```powershell
-python tools\fetch_singbox.py     # sing-box and Hysteria for this PC, into bin\windows-amd64 (SHA-256 checked)
+python tools\fetch_singbox.py
 cd native
 cargo build -p routedock --bin routedock
-cargo build --manifest-path ui\Cargo.toml   # the window: a debug tray starts this one
+cargo build --manifest-path ui\Cargo.toml
 .\target\debug\routedock.exe
 ```
 
-`ROUTEDOCK_HOME=<folder>` keeps the settings in another folder (handy for trying things without touching your own).
+`fetch_singbox.py` downloads sing-box and Hysteria into `bin\` and checks their SHA-256. Set `ROUTEDOCK_HOME` to a folder of its own to leave your settings alone.
+
+On Linux the window also needs these packages (Debian, Ubuntu) and a Vulkan driver:
+
+```
+pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev
+```
+
+macOS needs Xcode with the Metal compiler.
 
 ## Tests
 
+Run these in `native/`, then again in `native/ui` without `--workspace`.
+
 ```powershell
-cd native
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd ui                              # the window: the same without --workspace
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
 ```
 
-The checks done by hand before a release: [TESTING.md](../TESTING.md) (Korean).
+The checks done by hand before a release are in [TESTING.md](../TESTING.md) (Korean).
 
-## Build the app
+## Packages
 
 ```powershell
-pip install fonttools brotli       # cut the fonts for the browser, and pack its files
+pip install fonttools brotli
 python tools\build_rust.py
 ```
 
-Builds with `cargo build --release` for the system it runs on and puts the result into `dist/release-rust/`, each
-file with a `.sha256` (the same names as the 2.x packages):
+The packages go into `dist/release-rust/`, each with a `.sha256`. The version comes from `native/Cargo.toml`.
 
-| System | Program | Packages |
-| --- | --- | --- |
-| Windows | `dist/rust/RouteDock` | `RouteDock-<version>-windows-x64.zip`, `-setup.exe` (Inno Setup 6: `winget install JRSoftware.InnoSetup`) |
-| Linux | `dist/rust/RouteDock` | `RouteDock-<version>-linux-<arch>.tar.gz`, `.AppImage` (appimagetool, downloaded if missing) |
-| macOS | `dist/rust/RouteDock.app` | `RouteDock-<version>-macos-<arch>.zip`, `.dmg` (hdiutil) |
+| System | Packages | Needs |
+|---|---|---|
+| Windows | `-setup.exe`, `.zip` | Inno Setup 6 (`winget install JRSoftware.InnoSetup`) |
+| macOS | `.dmg`, `.zip` | |
+| Linux | `.AppImage`, `.tar.gz` | |
 
-The web app (the window built for a browser, the same on every system) goes into `web/` beside the programs (macOS:
-`Contents/Resources/web`). `native/ui/web/build.py` makes it in `native/ui/target/web`, and installs Rust's wasm target and
-`wasm-bindgen` on its first run; `--web-built` takes what is there. A debug build shows the folder `ROUTEDOCK_WEB` names.
+| Option | Effect |
+|---|---|
+| `--no-installer` | Skips the installer, disk image and AppImage |
+| `--web-built` | Uses the web app already in `native/ui/target/web` |
 
-`--no-installer` skips the installer / AppImage / disk image. The version is `native/Cargo.toml`'s. Linux needs the
-window's libraries to build (Debian / Ubuntu: `pkg-config libfontconfig1-dev libfreetype-dev libxkbcommon-dev
-libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev`) and a Vulkan driver to show it; the tray needs none (a StatusNotifierItem over D-Bus, written in
-Rust). macOS needs Xcode with the Metal compiler.
+`native/ui/web/build.py` builds the web app on its own. A debug build serves the folder named by `ROUTEDOCK_WEB`.
 
-The Windows installer installs for the current user (no administrator needed), over a 2.x install, and keeps the
-settings in `%APPDATA%\RouteDock`.
+## Direct line images
 
-## Cleaning the build folders
-
-```powershell
-python tools\clean_target.py --dry-run   # what would go
-python tools\clean_target.py             # delete (--days N keeps N days of this workspace's builds; 1)
-```
-
-`native/target` and `native/ui/target` grow by tens of GB: rustc's incremental cache and one `build/<crate>/<hash>/` folder per change
-of options for this workspace's own crates, which `cargo sweep` does not see. The script deletes, in every profile
-folder (`debug`, `release`, `<triple>/<profile>`), `incremental/` and the builds of `routedock`,
-`routedock-core` and `routedock-ui` older than `--days` (the newest of each always stays). Outside crates' builds stay. Stop cargo
-first (builds, tests, rust-analyzer): files in use are left and reported. The next debug build is slower once.
-
-## Direct line (VM images and checks)
+The release workflow builds these and RouteDock downloads them when needed. Building them yourself takes Docker.
 
 ```powershell
 python tools\build_bypass_image.py --arch x64 --test
 python tools\build_bypass_image.py --arch arm64
+python tools\build_qemu.py
 ```
 
-Needs Docker (arm64 runs emulated on an x64 PC). Builds the small Linux guest that lets a block go straight out
-through a network card past a VPN: `pd-agent` (`native/bypass-guest`, static musl, `--test` runs its tests first), an
-Alpine `linux-virt` kernel with a busybox initramfs and the musl build of sing-box (fetched into
-`bin/linux-<arch>-musl`) on a read-only squashfs.
+| File in `dist/bypass/` | Used by |
+|---|---|
+| `routedock-bypass-x64.zip` | Windows, Hyper-V |
+| `routedock-bypass-qemu-x64.zip` | Windows, QEMU |
+| `routedock-bypass-arm64.zip` | macOS |
+| `routedock-qemu-x64.zip` | QEMU itself |
+| `routedock-qemu-source.zip` | QEMU's source |
 
-- **x64** (Windows Hyper-V, bridged to a physical card through an External switch): a disk with GRUB on an EFI
-  partition -> `dist/bypass/routedock-bypass-x64.vhdx` and `routedock-bypass-x64.zip`. The same kernel, initramfs and
-  squashfs for QEMU, which starts the kernel itself -> `routedock-bypass-qemu-x64.zip`.
-- **arm64** (macOS Virtualization.framework on Apple Silicon, which boots Linux itself): the uncompressed kernel
-  Image, the initramfs and the squashfs -> `dist/bypass/routedock-bypass-arm64.zip`. The app bundle is signed
-  (ad hoc) with the `com.apple.security.virtualization` entitlement (`tools/build_rust.py`). Not tried on a Mac
-  yet; the guest itself boots in QEMU (`qemu-system-aarch64 -M virt`).
-- **Linux** needs no image: the helper makes a network namespace with a macvlan (Wi-Fi: ipvlan) copy of the card
-  and runs sing-box in it.
+QEMU is under the GPL v2, so a release must carry its source with the program. Before moving to a new QEMU, check its tarball against the signature on download.qemu.org.
 
-QEMU itself, for Windows PCs where Hyper-V does not work, is built from source too:
+A development build uses the images in `dist/bypass`, or the file named by `ROUTEDOCK_BYPASS_IMAGE`.
+
+To test end to end on Windows (creates and removes a VM):
 
 ```powershell
-python tools/build_qemu.py
+$env:ROUTEDOCK_BYPASS_ADAPTER = "Ethernet"; cargo run -p routedock-core --example bypass_e2e
 ```
 
-It fetches QEMU, GLib, libslirp and what they need (200 MB, into `dist/qemu/src`; the versions and hashes are at the top
-of the script) and cross-compiles them in a `debian:trixie` container (`native/qemu/build.sh`) into one static program with
-only the devices the VM has (`native/qemu/devices.mak`) -> `dist/bypass/routedock-qemu-x64.zip` (3 MB). The sources and
-the recipe -> `routedock-qemu-source.zip`: QEMU is under the GPL v2, so a release must always carry both. Before moving to
-a new QEMU, check its tarball against the signature next to it on download.qemu.org.
+Set `ROUTEDOCK_BYPASS_ENGINE` to `qemu` to test QEMU, or to `auto` to test the switch from Hyper-V. For Linux, see the top of `tools/docker_linux_bypass_check.sh`.
 
-Each file gets a `.sha256` and `manifest-<arch>.json`. The installers do not include them: the release workflow
-builds them on Linux and attaches the zips, and RouteDock downloads its own version's the first time a VM is
-prepared (checked against `SHA256SUMS.txt`). A development build finds `dist/bypass` above the program instead, or
-the file `ROUTEDOCK_BYPASS_IMAGE` names.
+## Cleaning up
 
-Inside the VM, `pd-agent` answers on vsock port 20548 (Hyper-V sockets / virtio-vsock; line JSON: `status`,
-`net` = DHCP or a fixed address, `socks_auth`, `poweroff`) and relays every stream on port 20549 to the VM's sing-box
-SOCKS5 server (127.0.0.1 only, with a random account RouteDock sets at each start), which RouteDock's sing-box uses
-with UDP over TCP. On the host, `routedock --bypass-helper` (elevated once per run: UAC, pkexec or the macOS
-password prompt) creates the VMs (or namespaces) and relays a 127.0.0.1 port to each. A Hyper-V VM starts on a fresh
-differencing disk each time; the image itself is never written. A VM needs at least 192 MB of memory (less and the
-kernel cannot unpack itself); the app offers 200 MB and up.
-
-End to end on a PC with Hyper-V (asks for UAC, creates and then removes a switch and a VM):
+`native/target` and `native/ui/target` grow by tens of GB. Stop cargo and rust-analyzer first.
 
 ```powershell
-$env:ROUTEDOCK_BYPASS_ADAPTER = "Wi-Fi"; cargo run -p routedock-core --example bypass_e2e
+python tools\clean_target.py --dry-run
+python tools\clean_target.py
 ```
 
-The same in QEMU, without UAC (needs Npcap installed, and both QEMU zips in `dist/bypass`). `auto` instead of `qemu`
-lets Hyper-V refuse first, so that QEMU takes over:
-
-```powershell
-$env:ROUTEDOCK_BYPASS_ENGINE = "qemu"; $env:ROUTEDOCK_BYPASS_ADAPTER = "Ethernet"; cargo run -p routedock-core --example bypass_e2e
-```
-
-Linux, in a privileged container (a firewall rule blocks the container's own namespace, as a VPN's kill switch
-would; the Direct line must still get out): see the top of `tools/docker_linux_bypass_check.sh`.
+This deletes incremental caches and this project's builds older than a day. `--days N` keeps more.
 
 ## Releases
 
-Set the version in `native/Cargo.toml` (`[workspace.package] version`), commit, then tag and push:
+Set the version in `native/Cargo.toml`, commit, and push a tag that matches it:
 
 ```powershell
-$v = python tools/build_rust.py --current   # the version in native/Cargo.toml
+$v = python tools/build_rust.py --current
 git tag -s "v$v" -m "RouteDock $v"
 git push origin "v$v"
 ```
 
-GitHub Actions (`.github/workflows/release.yml`) runs the tests and builds the packages on Windows, Linux and macOS,
-then publishes the GitHub Release with `SHA256SUMS.txt` (Linux and macOS are allowed to fail: not tried on real
-machines yet). The tag must match the version. "Run workflow" builds without releasing.
+`.github/workflows/release.yml` tests, builds and publishes the release with `SHA256SUMS.txt`. The release goes out even if the Linux or macOS build fails. **Run workflow** builds without releasing.
