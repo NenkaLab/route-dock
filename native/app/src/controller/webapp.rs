@@ -1540,8 +1540,9 @@ impl Controller {
                     self.send_to(n, &json!({"ev": "web_account_error", "code": e}));
                     return;
                 }
-                self.send_to(n, &json!({"ev": "web_account_done"}));
+                // (first: whoever is told may open the page at once)
                 self.web_app_look();
+                self.send_to(n, &json!({"ev": "web_account_done"}));
                 return self.send_settings();
             }
             c if CERT_CMDS.contains(&c) => {
