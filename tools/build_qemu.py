@@ -13,6 +13,8 @@ given here (QEMU's was also checked against its maintainer's signature when it w
 version). The build itself is native/qemu/build.sh.
 """
 import argparse
+import gzip
+import hashlib
 import os
 import shutil
 import subprocess
@@ -20,6 +22,7 @@ import sys
 import time
 import urllib.request
 import zipfile
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_bypass_image import OUT, ROOT, sha256, write_sha  # noqa: E402
@@ -40,7 +43,7 @@ SOURCES = {
         "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574"),
     "libslirp-v4.9.9.tar.gz": (
         "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.9/libslirp-v4.9.9.tar.gz",
-        "687025a9920bbb2ac22359b7fba0a29f445d2707d40e3177b1c4609f5cadf2e3"),
+        "f68e38c431fcf21935dff8356451dbac4e5c1a7c5c14e31f583c4ca79950484b"),
     "wrap/libffi-3.5.2.tar.gz": (
         "https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz",
         "f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc"),
@@ -73,12 +76,24 @@ SOURCES = {
         f"{MINGW}/winhvemulation.h",
         "ebcee5e64f4ab386351bbfc4312267a8bd5b6d478327ed5435aab3bdba9f9de2"),
 }
+# GitLab packs this one anew when it is asked for, not always to the same bytes: its hash is that of the tar inside
+UNPACKED = {"libslirp-v4.9.9.tar.gz"}
+
+
+def digest(name, path):
+    if name not in UNPACKED:
+        return sha256(path)
+    try:
+        with gzip.open(path) as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except (OSError, EOFError, zlib.error) as e:
+        return f"unknown ({e})"
 
 
 def fetch(src):
     for name, (url, want) in SOURCES.items():
         path = os.path.join(src, *name.split("/"))
-        if os.path.isfile(path) and sha256(path) == want:
+        if os.path.isfile(path) and digest(name, path) == want:
             continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
         print("fetching", url, flush=True)
@@ -94,7 +109,7 @@ def fetch(src):
                     raise
                 print(f"  {e}: once more", flush=True)
                 time.sleep(5)
-        got = sha256(path + ".part")
+        got = digest(name, path + ".part")
         if got != want:
             os.remove(path + ".part")
             sys.exit(f"{name}: the hash is {got}, not {want}")
