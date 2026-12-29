@@ -6,6 +6,7 @@ use routedock::{controller, ipc};
 use routedock_core::webkey::TestKey;
 use routedock_core::{pake, webaccount::Right, webkey};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -230,8 +231,11 @@ fn packed(text: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The password of `user` in this run. Passwords are made up here, never written out: code scanning takes each one that
+/// is for a leaked one.
 fn pass(user: &str) -> String {
-    format!("{user}-{}", *USER)
+    static ALL: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+    ALL.lock().unwrap().entry(user.into()).or_insert_with(|| routedock_core::util::random_hex(8)).clone()
 }
 
 fn get(url: &str) -> String {
@@ -431,12 +435,12 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
         assert_eq!(b.expect(|_| true)["ev"], "lock", "{v}");
     }
     // wrong ones are counted here alone (three on this PC would wipe the settings)
-    b.password("not it at all");
+    b.password(&pass("wrong"));
     assert_eq!(b.expect(is("lock_error"))["code"], "wrong_user");
     b.own_password();
     assert_eq!(b.expect(is("lock_error"))["code"], "wait");
     std::thread::sleep(Duration::from_millis(1100));
-    b.password("nor this one");
+    b.password(&pass("wrong again"));
     assert_eq!(b.expect(is("lock_error"))["code"], "wrong_user");
     assert_eq!(app.fails(), 0);
     std::thread::sleep(Duration::from_millis(2100));
@@ -915,14 +919,14 @@ fn a_name_is_not_given_away_nor_does_an_account_open_the_pc() {
         b.send(json!({"cmd": "hello"}));
         b.expect(is("hello"));
         b.user = user.into();
-        let (_, start) = pake::enter(user, "a guess of mine").unwrap();
+        let (_, start) = pake::enter(user, &pass("a guess")).unwrap();
         b.send(json!({"cmd": "web_enter", "user": user, "start": start}));
         let answer = b.expect(is("web_answer"))["answer"].as_str().unwrap().len();
         // (left there it was a try all the same)
         b.send(json!({"cmd": "web_enter", "user": user, "start": start}));
         let wait = b.expect(is("lock_error"))["code"].clone();
         std::thread::sleep(Duration::from_millis(4100));
-        b.password("a guess of mine");
+        b.password(&pass("a guess"));
         let mut no = b.expect(is("lock_error"));
         no["lock"]["wait"].take();
         no["wait"].take();
@@ -1615,7 +1619,7 @@ fn a_two_step_code_follows_the_password() {
     x.expect(is("lock_otp"));
     x.send(json!({"cmd": "hello", "session": token}));
     x.expect(|v| v["ev"] == "hello" && v["lock"]["user"] == "boss");
-    x.send(json!({"cmd": "web_me_password", "start": pake::choose("boss", "taken over").unwrap().1}));
+    x.send(json!({"cmd": "web_me_password", "start": pake::choose("boss", &pass("taken over")).unwrap().1}));
     x.expect(is("lock_confirm"));
     x.send(json!({"cmd": "lock_otp", "text": code(&new["secret"], 1)}));
     x.send(json!({"cmd": "lock_cancel"}));

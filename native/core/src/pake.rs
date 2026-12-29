@@ -227,7 +227,7 @@ mod tests {
         let kept = server.keep("mina", &password).unwrap();
         assert!(keepable(&kept) && !kept.contains(&password) && !keepable("AAAA") && !keepable("?"));
         assert!(enters(&server, "mina", Some(&kept), &password));
-        assert!(!enters(&server, "mina", Some(&kept), "another one"));
+        assert!(!enters(&server, "mina", Some(&kept), &crate::util::random_hex(8)));
         assert!(!enters(&server, "jun", Some(&kept), &password));
         assert!(!enters(&server, "mina", None, &password));
         assert!(!enters(&Server::new(), "mina", Some(&kept), &password));
@@ -249,7 +249,7 @@ mod tests {
     fn one_who_is_not_there_is_answered_alike() {
         let server = Server::new();
         let kept = server.keep("mina", &crate::util::random_hex(8)).unwrap();
-        let (_, start) = enter("mina", "a guess at it").unwrap();
+        let (_, start) = enter("mina", &crate::util::random_hex(8)).unwrap();
         let size = |k: Option<&str>| server.ask("mina", k, &start).unwrap().1.len();
         assert_eq!(size(Some(&kept)), size(None));
     }
