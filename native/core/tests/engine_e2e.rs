@@ -1115,6 +1115,82 @@ fn tun_card_dns_answers_pass_sing_box_check() {
     }
 }
 
+/// A TUN card's rules on the real sing-box, with a SOCKS inbound in the TUN's place (that would take the whole PC):
+/// this test is the program that is chosen or not, and the card's exit refuses everything.
+#[test]
+fn a_tun_card_takes_only_the_chosen_programs() {
+    let _serial = serial();
+    let Some(exe) = exe() else {
+        eprintln!("sing-box not found: skipped");
+        return;
+    };
+    let dir = temp_dir("tunprograms");
+    let _ = env(&dir);
+    guard::write_bans(true);
+    guard::write_web_app().unwrap();
+    let me = std::env::current_exe().unwrap();
+    let name = me.file_name().unwrap().to_string_lossy().to_uppercase();
+    let echo = echo_server();
+    let bans = guard::bans_path().to_string_lossy().to_string();
+    // (which programs, RouteDock's switch, whether this program's connection gets out beside the card)
+    let cases = [
+        ("chosen", name.clone(), true, false),
+        ("chosen", me.display().to_string(), true, false),
+        ("chosen", "other.exe".to_string(), true, true),
+        ("chosen", "other.exe".to_string(), false, true),
+        ("chosen", name.clone(), false, false),
+        ("except", name.clone(), true, true),
+        ("except", name, false, true),
+        ("except", "other.exe".to_string(), true, false),
+        ("except", "other.exe".to_string(), false, false),
+    ];
+    std::thread::scope(|s| {
+        for (k, (scope, programs, on, beside)) in cases.into_iter().enumerate() {
+            let (exe, dir, bans) = (&exe, &dir, &bans);
+            s.spawn(move || {
+                let p = card(
+                    json!({"type": "tun", "tun_scope": scope, "tun_programs": programs}),
+                    json!({"type": "block"}),
+                );
+                let cfg = Value::Object(config::resolve(&p, &config::validate_global(&json!({}))));
+                let env = singbox::compile::BuildEnv {
+                    web_app: false,
+                    bans_path: bans,
+                    api_port: free_port(),
+                    api_secret: "s",
+                    cert: None,
+                    rulesets: &[],
+                    exclude_paths: &[],
+                    app_switch: Some(on),
+                    ip_auto: None,
+                    bypass: &[],
+                };
+                let (mut conf, _) = singbox::compile::build(&p, &cfg, &env).unwrap();
+                let port = free_port();
+                let tag = conf["inbounds"][0]["tag"].clone();
+                conf["inbounds"] = json!([{"type": "socks", "tag": tag, "listen": "127.0.0.1", "listen_port": port}]);
+                conf["log"] = json!({"level": "debug", "output": dir.join(format!("{k}.log")).display().to_string()});
+                let path = dir.join(format!("{k}.json"));
+                std::fs::write(&path, conf.to_string()).unwrap();
+                let mut sb =
+                    std::process::Command::new(exe).arg("run").arg("-c").arg(&path).arg("-D").arg(dir).spawn().unwrap();
+                let until = Instant::now() + Duration::from_secs(20);
+                while TcpStream::connect(("127.0.0.1", port)).is_err() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let got = reaches(port, echo);
+                let _ = reaches(port, 53);
+                let _ = sb.kill();
+                let _ = sb.wait();
+                let log = std::fs::read_to_string(dir.join(format!("{k}.log"))).unwrap_or_default();
+                assert!(on || log.contains("=> hijack-dns"), "{scope} {programs}: {log}");
+                assert_eq!(got, beside, "{scope} {programs} {on}: {log}");
+                assert_eq!(log.contains("outbound/direct[tun-direct]: outbound connection to"), beside, "{log}");
+            });
+        }
+    });
+}
+
 /// a graph of a SOCKS card and a DNS server card, both through one DNS block (a record for nas.test, a rule that
 /// answers ads.test "no such name", the fake server for the rest), the SOCKS card going on to Direct
 fn dns_block_graph(socks: u16, dns_port: u16, server: u16) -> graph::Obj {

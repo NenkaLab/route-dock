@@ -3069,5 +3069,15 @@
  "8 characters or more": "8 文字以上",
  "30 minutes": "30 分",
  "1 hour": "1 時間",
- "4 hours": "4 時間"
+ "4 hours": "4 時間",
+ "Traffic of": "対象の通信",
+ "All programs": "すべてのプログラム",
+ "Chosen programs": "選択したプログラム",
+ "e.g. chrome.exe, C:\\Games\\game.exe. The other programs keep their own way out; only their DNS lookups go through the card": "例: chrome.exe, C:\\Games\\game.exe。他のプログラムは元の経路で通信し、DNS の問い合わせだけがカードを通ります",
+ "{n} programs": "プログラム {n} 個",
+ "Choose the programs the TUN card takes": "TUN カードが受けるプログラムを選んでください",
+ "The TUN card does not take this program: it keeps its own way out": "TUN カードが受けないプログラムなので、元の経路で通信します",
+ "All but chosen programs": "選択したプログラム以外",
+ "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "例: chrome.exe, C:\\Games\\game.exe。これらのプログラムは元の経路で通信し、DNS の問い合わせだけがカードを通ります",
+ "all but {n} programs": "プログラム {n} 個を除外"
 }

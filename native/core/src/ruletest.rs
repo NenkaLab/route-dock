@@ -28,6 +28,8 @@ pub trait Facts {
 pub enum Refused {
     NotAllowed,
     Private,
+    /// a TUN card that does not take this program
+    NotChosen,
 }
 
 /// the rule that took it (None: the card's default way), the exit block, the rules that could not be checked
@@ -285,6 +287,14 @@ pub fn judge(p: &Value, cfg: Option<&Value>, q: &Query, facts: Option<&mut dyn F
 
 fn follow(p: &Value, cfg: Option<&Value>, q: &Query, k: &mut Known) -> Outcome {
     let mut out = Outcome::default();
+    if !q.process.trim().is_empty()
+        && let Some(programs) = crate::singbox::compile::tun_programs(&p["inbound"])
+    {
+        let list: Vec<String> = programs.list.iter().map(|x| x.to_lowercase()).collect();
+        if program_verdict(&list, &q.process) == (if programs.except { Verdict::Yes } else { Verdict::No }) {
+            return Outcome { refused: Some(Refused::NotChosen), ..out };
+        }
+    }
     if let Some(cfg) = cfg {
         match refused(p, cfg, k) {
             Ok(None) => {}
@@ -363,6 +373,7 @@ pub fn told(o: &Outcome, host: &str, name_of: &dyn Fn(&str) -> String) -> Vec<St
             tr("The name could not be looked up, so the connection ends here: {error}").replace("{error}", e)
         }
         (_, Some(Refused::NotAllowed), _) => tr("The card refuses it: it is not in the allow list"),
+        (_, Some(Refused::NotChosen), _) => tr("The TUN card does not take this program: it keeps its own way out"),
         (_, Some(Refused::Private), _) => tr("The card refuses it: private addresses are blocked"),
         (.., Some(r)) => tr("Rule '{rule}' takes it → {exit}").replace("{rule}", r).replace("{exit}", &exit),
         _ => tr("No rule takes it: the default way → {exit}").replace("{exit}", &exit),
@@ -404,6 +415,21 @@ mod tests {
 
     fn q(host: &str, port: u16) -> Query {
         Query { host: host.into(), port, ..Default::default() }
+    }
+
+    #[test]
+    fn a_tun_card_says_when_it_does_not_take_the_program() {
+        let ask = |scope: &str, process: &str| {
+            let p = json!({"inbound": {"type": "tun", "tun_scope": scope, "tun_programs": "Chrome.exe"}, "exit": "o"});
+            test(&p, &Query { host: "a.test".into(), port: 443, process: process.into(), source: None }).refused
+        };
+        assert_eq!(
+            (ask("chosen", "game.exe"), ask("except", "chrome.exe")),
+            (Some(Refused::NotChosen), Some(Refused::NotChosen))
+        );
+        for (scope, process) in [("chosen", "chrome.exe"), ("except", "game.exe"), ("chosen", ""), ("except", "")] {
+            assert_eq!(ask(scope, process), None, "{scope} {process}");
+        }
     }
 
     #[test]

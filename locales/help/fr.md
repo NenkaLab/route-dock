@@ -92,12 +92,13 @@ Le grand interrupteur d'**Accueil** agit sur toutes les cartes. Éteint, les car
 | Serveur WireGuard, OpenVPN | Ajoutez un appareil, puis donnez-lui son fichier `.conf` ou `.ovpn` |
 | Redirection de port | Envoie un port vers une adresse fixe, en TCP, UDP ou les deux |
 | Serveur DNS | Répond à ce PC ou à d'autres appareils |
-| TUN | Prend le trafic de tous les programmes. Exige les droits d'administrateur |
+| TUN | Prend le trafic de tous les programmes, de ceux choisis ou de tous les autres. Exige les droits d'administrateur |
 
 - **Adresse d'écoute** : `127.0.0.1` n'accepte que ce PC, `0.0.0.0` accepte aussi les autres appareils.
 - **Détecter le nom des sites** lit le nom dans la connexion. Les règles de domaine valent ainsi pour les programmes qui se connectent par adresse IP.
 - **Port du fichier PAC** fournit un fichier de proxy automatique à `http://<adresse>:<port>/proxy.pac`.
 - Chaque carte peut avoir sa planification, sa limite mensuelle, son DNS et ses domaines autorisés.
+- Les requêtes DNS des programmes qu'une carte TUN ne prend pas passent quand même par la carte. Un VPN avec kill switch peut bloquer les nouvelles connexions vers le TUN.
 
 ## Sortie
 

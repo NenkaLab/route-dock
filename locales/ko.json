@@ -3159,5 +3159,15 @@
  "8 characters or more": "8자 이상",
  "30 minutes": "30분",
  "1 hour": "1시간",
- "4 hours": "4시간"
+ "4 hours": "4시간",
+ "Traffic of": "받을 트래픽",
+ "All programs": "모든 프로그램",
+ "Chosen programs": "선택한 프로그램",
+ "e.g. chrome.exe, C:\\Games\\game.exe. The other programs keep their own way out; only their DNS lookups go through the card": "예: chrome.exe, C:\\Games\\game.exe. 다른 프로그램은 원래 경로로 나가고, DNS 조회만 카드를 거칩니다",
+ "{n} programs": "프로그램 {n}개",
+ "Choose the programs the TUN card takes": "TUN 카드가 받을 프로그램을 고르세요",
+ "The TUN card does not take this program: it keeps its own way out": "TUN 카드가 받지 않는 프로그램이라 원래 경로로 나갑니다",
+ "All but chosen programs": "선택한 프로그램 제외",
+ "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "예: chrome.exe, C:\\Games\\game.exe. 이 프로그램들은 원래 경로로 나가고, DNS 조회만 카드를 거칩니다",
+ "all but {n} programs": "프로그램 {n}개 제외"
 }

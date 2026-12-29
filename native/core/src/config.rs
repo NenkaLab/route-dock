@@ -171,7 +171,10 @@ pub fn inbound_defaults() -> Map<String, Value> {
         "type": "socks5", "host": "127.0.0.1", "port": 30307, "auth_enabled": false, "username": "", "password": "",
         "tls_cert": "", "tls_key": "", "ss_method": "2022-blake3-aes-256-gcm", "ss_password": "", "hy2_password": "",
         "hy2_obfs_password": "", "hy2_up_mbps": 0, "hy2_down_mbps": 0, "tun_stack": "mixed",
-        "tun_strict_route": false, "tun_fakeip": false, "wg_private_key": "", "wg_address": "10.66.0.1/24",
+        "tun_strict_route": false, "tun_fakeip": false,
+        // whose traffic a TUN card takes: "all", "chosen" = `tun_programs` only (names or paths, commas
+        // between), "except" = all but those
+        "tun_scope": "all", "tun_programs": "", "wg_private_key": "", "wg_address": "10.66.0.1/24",
         "wg_peers": "", "wg_endpoint": "", "wg_mtu": 1408, "fwd_host": "", "fwd_port": 0, "fwd_network": "tcp",
         // an OpenVPN server: its certificates and its devices (JSON texts, ovpn.rs), the tunnel network
         "ovpn_network": "udp", "ovpn_address": "10.77.0.1/24", "ovpn_endpoint": "",
@@ -518,6 +521,9 @@ pub fn validate_inbound(raw: &Value) -> Map<String, Value> {
     }
     if !TUN_STACKS.contains(&ib["tun_stack"].as_str().unwrap()) {
         ib.insert("tun_stack".into(), json!("mixed"));
+    }
+    if !["all", "chosen", "except"].contains(&ib["tun_scope"].as_str().unwrap()) {
+        ib.insert("tun_scope".into(), json!("all"));
     }
     let sec = ib["srv_security"].as_str().unwrap();
     if !SERVER_SECURITY.contains(&sec) || (sec == "reality" && ib["type"] != json!("vless")) {

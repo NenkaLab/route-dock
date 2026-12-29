@@ -92,12 +92,13 @@ Der große Schalter auf **Start** gilt für alle Karten. Ist er aus, lehnen lauf
 | WireGuard-, OpenVPN-Server | Gerät hinzufügen und ihm die Datei `.conf` oder `.ovpn` geben |
 | Portweiterleitung | Leitet einen Port an eine feste Adresse weiter, über TCP, UDP oder beides |
 | DNS-Server | Antwortet diesem PC oder anderen Geräten |
-| TUN | Nimmt den Verkehr aller Programme an. Braucht Administratorrechte |
+| TUN | Nimmt den Verkehr aller, ausgewählter oder aller übrigen Programme an. Braucht Administratorrechte |
 
 - **Lauschadresse**: `127.0.0.1` nimmt nur diesen PC an, `0.0.0.0` auch andere Geräte.
 - **Seitennamen erkennen** liest den Namen aus der Verbindung. So gelten Domainregeln auch für Programme, die sich über eine IP-Adresse verbinden.
 - **PAC-Datei-Port** stellt unter `http://<Adresse>:<Port>/proxy.pac` eine Datei für die automatische Proxy-Einrichtung bereit.
 - Zeitplan, monatliches Limit, DNS und zugelassene Domains lassen sich je Karte festlegen.
+- Auch die DNS-Abfragen der Programme, die eine TUN-Karte nicht annimmt, laufen über die Karte. Ein VPN mit Kill-Switch kann neue Verbindungen ins TUN blockieren.
 
 ## Ausgang
 

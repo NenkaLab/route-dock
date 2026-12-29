@@ -233,6 +233,9 @@ struct State {
     routed: HashSet<String>,
     /// connection ids of the IP version probe (not the card's own: left out of the log and the counts)
     probes: HashSet<String>,
+    /// connections of a TUN card with chosen programs, not logged yet: only the outbound says whether the card takes
+    /// them
+    held: HashMap<String, (Level, String)>,
 }
 
 struct Shared {
@@ -762,6 +765,7 @@ impl Engine {
                 routes: VecDeque::new(),
                 routed: HashSet::new(),
                 probes: HashSet::new(),
+                held: HashMap::new(),
             }),
             stopping: AtomicBool::new(false),
             detached: AtomicBool::new(false),
@@ -1394,6 +1398,7 @@ fn handle(shared: &Shared, level: &str, cid: Option<String>, msg: &str) {
             st.targets.clear();
             st.routed.clear();
             st.probes.clear();
+            st.held.clear();
         }
         return;
     }
@@ -1404,17 +1409,37 @@ fn handle(shared: &Shared, level: &str, cid: Option<String>, msg: &str) {
     if let Some(c) = TO.captures(msg) {
         let udp = c.get(1).is_some();
         let target = c[2].to_string();
+        let (level, text) = match udp {
+            true => (Level::Udp, format!("{who} -> {target} UDP")),
+            false => (Level::Tcp, format!("{who} -> {target}")),
+        };
         {
             let mut st = shared.state.locked();
-            st.targets.insert(cid, target.clone());
+            st.targets.insert(cid.clone(), target);
+            if sbc::tun_programs(&st.proxy["inbound"]).is_some() {
+                st.held.insert(cid, (level, text));
+                return;
+            }
             st.stats.total += 1;
         }
-        if udp {
-            shared.log_conn(Level::Udp, &format!("{who} -> {target} UDP"));
-        } else {
-            shared.log_conn(Level::Tcp, &format!("{who} -> {target}"));
-        }
+        shared.log_conn(level, &text);
         return;
+    }
+    if let Some(takes) = card_takes(msg) {
+        let held = {
+            let mut st = shared.state.locked();
+            let held = st.held.remove(&cid);
+            if held.is_some() && !takes {
+                st.targets.remove(&cid);
+                st.probes.insert(cid);
+                return;
+            }
+            st.stats.total += u64::from(held.is_some());
+            held
+        };
+        if let Some((level, text)) = held {
+            shared.log_conn(level, &text);
+        }
     }
     if let Some(c) = OUT.captures(msg) {
         // the first outbound a connection names is the one the route chose (a chain's next hops follow)
@@ -1564,6 +1589,7 @@ fn poll(shared: &Shared, port: u16, secret: &str) {
         guard::tick();
         let Ok(Some(d)) = api(port, secret, "GET", "/connections") else { continue };
         let conns: Vec<Value> = d["connections"].as_array().cloned().unwrap_or_default();
+        let conns: Vec<Value> = conns.into_iter().filter(|c| route_tag(c) != sbc::TUN_DIRECT).collect();
         let (idle, is_tun) = {
             let mut st = shared.state.locked();
             let tcp = conns.iter().filter(|c| c["metadata"]["network"] == json!("tcp")).count() as u64;
@@ -1572,7 +1598,11 @@ fn poll(shared: &Shared, port: u16, secret: &str) {
             let up = d["uploadTotal"].as_u64().unwrap_or(0);
             let down = d["downloadTotal"].as_u64().unwrap_or(0);
             let (lu, ld) = st.last_totals;
-            let (du, dd) = (up.saturating_sub(lu), down.saturating_sub(ld));
+            // (the totals of a TUN card with chosen programs are also of those it does not take)
+            let (du, dd) = match sbc::tun_programs(&st.proxy["inbound"]) {
+                Some(_) => moved_since(&conns, |id| st.live.get(id).map(|e| (e.up, e.down))),
+                None => (up.saturating_sub(lu), down.saturating_sub(ld)),
+            };
             st.stats.up += du;
             st.stats.down += dd;
             st.last_totals = (up, down);
@@ -1597,6 +1627,27 @@ fn poll(shared: &Shared, port: u16, secret: &str) {
     }
 }
 
+/// Whether a line about a connection says that a TUN card with chosen programs takes it (None: not told yet).
+fn card_takes(msg: &str) -> Option<bool> {
+    if msg.starts_with(&format!("outbound/direct[{}]", sbc::TUN_DIRECT)) {
+        return Some(false);
+    }
+    (!msg.starts_with("router: ") || REJECT.is_match(msg)).then_some(true)
+}
+
+/// What these connections moved since `before` (the IP version probe's left out).
+fn moved_since(conns: &[Value], before: impl Fn(&str) -> Option<(u64, u64)>) -> (u64, u64) {
+    conns.iter().filter(|c| !is_probe(c)).fold((0, 0), |(u, d), c| {
+        let (up, down) = (c["upload"].as_u64().unwrap_or(0), c["download"].as_u64().unwrap_or(0));
+        let (pu, pd) = c["id"].as_str().and_then(&before).unwrap_or_default();
+        (u + up.saturating_sub(pu), d + down.saturating_sub(pd))
+    })
+}
+
+fn is_probe(c: &Value) -> bool {
+    c["metadata"]["type"].as_str().is_some_and(|t| t.ends_with(&format!("/{}", sbc::PROBE_TAG)))
+}
+
 /// Follow the open connections between polls: returns the TCP connections idle longer than the timeout (to
 /// close) and logs a close line for connections that are gone (amounts as of the last poll).
 fn track(st: &mut State, conns: &[Value], shared: &Shared) -> Vec<String> {
@@ -1606,7 +1657,7 @@ fn track(st: &mut State, conns: &[Value], shared: &Shared) -> Vec<String> {
     let mut idle = vec![];
     for c in conns {
         let Some(cid) = c["id"].as_str().filter(|s| !s.is_empty()) else { continue };
-        if c["metadata"]["type"].as_str().is_some_and(|t| t.ends_with(&format!("/{}", sbc::PROBE_TAG))) {
+        if is_probe(c) {
             continue;
         }
         seen.insert(cid.to_string());
@@ -1799,6 +1850,25 @@ mod tests {
         for same in ["dial tcp 1.1.1.1:81: i/o timeout", "(dial tcp 1.1.1.1:81: i/o timeout)", "(a | b)", "EOF"] {
             assert_eq!(shorten_dials(same), same);
         }
+    }
+
+    #[test]
+    fn the_outbound_says_whether_a_tun_card_takes_a_connection() {
+        let way = |tag: &str| card_takes(&format!("outbound/direct[{tag}]: outbound connection to 1.1.1.1:443"));
+        assert_eq!((way("tun-direct"), way("out0")), (Some(false), Some(true)));
+        assert_eq!(card_takes("endpoint/wireguard[out0]: outbound connection to 1.1.1.1:443"), Some(true));
+        assert_eq!(card_takes("router: sniffed protocol: tls, domain: a.test"), None);
+        assert_eq!(card_takes("router: match[4] clash_mode=kill => reject"), Some(true));
+    }
+
+    #[test]
+    fn what_connections_moved_is_since_the_last_look() {
+        let c = |id: &str, up: u64, down: u64| json!({"id": id, "upload": up, "download": down});
+        let mut probe = c("p", 9, 9);
+        probe["metadata"]["type"] = json!(format!("socks/{}", sbc::PROBE_TAG));
+        let before = |id: &str| (id == "a").then_some((5, 100));
+        assert_eq!(moved_since(&[c("a", 7, 150), c("b", 1, 2), probe], before), (3, 52));
+        assert_eq!(moved_since(&[c("a", 5, 100)], before), (0, 0));
     }
 
     #[test]
