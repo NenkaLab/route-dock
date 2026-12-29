@@ -209,6 +209,45 @@ impl Settings {
                 ..row("web_app_device", "", "", Kind::Device(text("id")))
             });
         }
+        out.extend(self.cert_rows());
+        out
+    }
+
+    pub fn certs(&self) -> &[Value] {
+        self.core["values"]["web_app_cert_list"].as_array().map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn cert_rows(&self) -> Vec<Row> {
+        let on = self.core["values"]["web_app_certs"] == json!(true);
+        let mut need = row(
+            "web_app_certs",
+            "Certificate for other devices",
+            "Other devices get in only with a certificate made here; this PC needs none at http://127.0.0.1. It does not work where HTTPS is inspected, and may not work in Safari on iPhone. HTTP/3 is off meanwhile",
+            Kind::Now(on),
+        );
+        need.enabled = on || self.certs().iter().any(|c| c["over"] != json!(true));
+        let mut out = vec![need];
+        for c in self.certs() {
+            let day = local_minute(c["until"].as_i64().unwrap_or(0));
+            let day = day.split(' ').next().unwrap_or("").to_string();
+            let said = match (c["over"] == json!(true), c["soon"] == json!(true)) {
+                (true, _) => "Has run out: make another",
+                (_, true) => "Runs out on {day}: make another",
+                _ => "Until {day}",
+            };
+            let id = c["id"].as_str().unwrap_or("").to_string();
+            out.push(Row {
+                label: c["name"].as_str().unwrap_or("").to_string(),
+                desc: tr(said).replace("{day}", &day),
+                ..row("web_app_cert", "", "", Kind::Cert(id))
+            });
+        }
+        out.push(row(
+            "web_app_cert_make",
+            "Make a certificate",
+            "A .p12 file to install on one device. It lasts a year",
+            Kind::Do(Do::MakeCert),
+        ));
         out
     }
 
@@ -293,9 +332,22 @@ mod tests {
         let rows = s.device_rows();
         assert_eq!(
             rows.iter().map(|r| r.key).collect::<Vec<_>>(),
-            ["web_app_devices", "web_app_temp", "web_app_device", "web_app_device"]
+            [
+                "web_app_devices",
+                "web_app_temp",
+                "web_app_device",
+                "web_app_device",
+                "web_app_certs",
+                "web_app_cert_make"
+            ]
         );
         assert!(rows[2].label == "Chrome" && rows[2].desc.contains("12") && rows[3].desc.contains("mina"));
         assert_eq!(Settings::device_facts(&s.devices()[1]).len(), 3);
+        assert!(!rows[4].enabled, "nobody could come in");
+        s.read(&json!({"values": {"web_app_cert_list": [
+            {"id": "c", "name": "Phone", "until": 1_700_000_000, "over": true, "soon": true},
+            {"id": "e", "name": "Tablet", "until": 1_800_000_000, "over": false, "soon": false}]}}));
+        let rows = s.cert_rows();
+        assert!(rows[0].enabled && rows[1].label == "Phone" && rows[2].desc.contains("2027"), "{}", rows[2].desc);
     }
 }

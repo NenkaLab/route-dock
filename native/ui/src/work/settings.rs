@@ -71,7 +71,7 @@ impl Tab {
             Tab::Proxy => [tr("Allowed domains"), tr("DNS"), tr("Watch exits")],
             Tab::Display => [tr("Language"), tr("Theme"), tr("Fonts")],
             Tab::System => [tr("Start at login"), tr("Updates"), tr("Hotkeys")],
-            Tab::Remote => [tr("Web app"), tr("Web dashboard"), tr("HTTPS")],
+            Tab::Remote => [tr("Web app"), tr("Web accounts"), tr("HTTPS")],
             Tab::Bypass => [tr("Add a VM"), tr("Network card"), tr("Speed limit")],
             Tab::Logs => [tr("Logs"), tr("Backup"), tr("Automatic backup")],
             Tab::Lock => [tr("When to lock"), tr("Two-step code"), tr("Admin lock")],
@@ -112,11 +112,8 @@ pub enum Kind {
     },
     /// a text, with the usual values (their names, them) to pick
     Pick(Vec<(String, &'static str)>),
-    /// a password: at least this long, and what the core is told to forget it (None: nothing to forget)
-    Secret {
-        min: usize,
-        clear: Option<&'static str>,
-    },
+    /// what is typed in and never shown again
+    Secret,
     File,
     /// an address the core made, shown with what can be done with it
     Address(remote::Address),
@@ -127,10 +124,8 @@ pub enum Kind {
     Join(String),
     /// a device that may sign in to it: its id
     Device(String),
-    /// the dashboard's key file: whether there is one
-    KeyFile {
-        set: bool,
-    },
+    /// the certificate of one: its id
+    Cert(String),
     /// a switch the core does at once (this command, `on`), not with the others
     Now(bool),
     /// in a browser: there is such a setting, and the PC has it
@@ -150,15 +145,13 @@ pub enum Do {
     AllowFirewall,
     CheckUpdate,
     ShowUpdate,
-    SignOutAll,
     GetCert,
     ReadCert,
     /// the web app that stopped by itself: its page goes too
     WebAppOff,
-    /// the web app on, and the dashboard, which has its port, off
-    WebAppInstead,
     WebAppSignOut,
     AddAccount,
+    MakeCert,
 }
 
 impl Do {
@@ -173,10 +166,10 @@ impl Do {
             Do::AllowFirewall => "Allow",
             Do::CheckUpdate => "Check now",
             Do::ShowUpdate => "Details",
-            Do::SignOutAll | Do::WebAppSignOut => "Sign out",
+            Do::WebAppSignOut => "Sign out",
             Do::AddAccount => "Add",
+            Do::MakeCert => "Make",
             Do::WebAppOff => "Turn off",
-            Do::WebAppInstead => "Turn off the dashboard",
             Do::GetCert => "Get certificate now",
             Do::ReadCert => "Read certificate",
         }
@@ -189,9 +182,9 @@ impl Do {
             Do::Restore => "history",
             Do::Restart | Do::CheckUpdate => "sync",
             Do::ShowUpdate => "info",
-            Do::SignOutAll | Do::WebAppSignOut => "logout",
-            Do::AddAccount => "add",
-            Do::WebAppOff | Do::WebAppInstead => "power_settings_new",
+            Do::WebAppSignOut => "logout",
+            Do::AddAccount | Do::MakeCert => "add",
+            Do::WebAppOff => "power_settings_new",
             Do::GetCert | Do::AllowFirewall => "shield",
             Do::ReadCert => "description",
         }
@@ -313,7 +306,6 @@ impl Settings {
         let Kind::Number { min, max } = row.kind else {
             let value = match row.kind {
                 Kind::Colour => json!(colour(text)),
-                Kind::Secret { min, .. } if !text.is_empty() && text.chars().count() < min => Value::Null,
                 _ => json!(text),
             };
             let ok = !value.is_null();
@@ -506,7 +498,7 @@ impl Settings {
     /// What a tab is about, in a browser that has none of it.
     fn on_the_pc(tab: Tab) -> Vec<Section> {
         let keys = match tab {
-            Tab::Remote => ["web_app", "web_ui", "web_ui_tls"],
+            Tab::Remote => ["web_app", "web_app_accounts", "web_ui_tls"],
             Tab::Bypass => ["vm-add", "vm-card", "vm-speed"],
             Tab::Lock => ["lock-when", "lock-otp", "lock-admin"],
             _ => return Vec::new(),
@@ -898,7 +890,7 @@ mod tests {
 
     fn from_core() -> Settings {
         let mut s = Settings::default();
-        s.read(&json!({"values": {"allowed_domains": "*", "timeout": 300, "log_mask": false, "web_ui_port": 9091},
+        s.read(&json!({"values": {"allowed_domains": "*", "timeout": 300, "log_mask": false, "web_app_port": 9091},
             "languages": ["English", "한국어"], "startup": {"registered": false}, "startup_supported": true}));
         s
     }
@@ -1013,7 +1005,7 @@ mod tests {
         s.set("timeout", json!(60));
         let v = s.save();
         assert_eq!((&v["cmd"], &v["values"]["timeout"]), (&json!("settings_save"), &json!(60)));
-        assert_eq!((&v["values"]["web_ui_port"], &v["values"]["log_mask"]), (&json!(9091), &json!(false)));
+        assert_eq!((&v["values"]["web_app_port"], &v["values"]["log_mask"]), (&json!(9091), &json!(false)));
     }
 
     #[test]

@@ -150,7 +150,7 @@ pub fn shut_cards(st: &State, cards: &[Value], sing_box: Option<&Path>, hysteria
     out
 }
 
-/// One of the app's own servers (the web dashboard, the subscription) at `port` of `program`.
+/// One of the app's own servers (the web app, the subscription) at `port` of `program`.
 pub fn shut_server(st: &State, program: &Path, port: u16) -> Option<Shut> {
     shut(st, "", program, st.blocked(program, "tcp", port))
 }

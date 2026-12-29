@@ -38,9 +38,9 @@ pub const SECRET_FIELDS: [&str; 18] = [
     "ssh_key_passphrase",
 ];
 
-/// The global settings saved encrypted: the secret paths of the dashboard's, the subscription's and the web app's addresses (who
+/// The global settings saved encrypted: the secret paths of the subscription's and the web app's addresses (who
 /// knows the address gets in)
-pub const GLOBAL_SECRET_FIELDS: [&str; 3] = ["web_ui_secret", "sub_serve_secret", "web_app_secret"];
+pub const GLOBAL_SECRET_FIELDS: [&str; 2] = ["sub_serve_secret", "web_app_secret"];
 
 /// What the field's encrypted copy is called in the file
 #[cfg(windows)]

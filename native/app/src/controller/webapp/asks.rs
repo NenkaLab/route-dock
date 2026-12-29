@@ -440,6 +440,12 @@ impl Controller {
             "node_action" if v["action"] == "toggle" => {
                 return self.web_change_told(n, &json!({"cmd": "toggle", "id": v["key"]}));
             }
+            "node_action" if v["action"] == "restart" => named("Restart '{name}'", &v["key"])?,
+            "routine_run" => {
+                let list = routedock_core::routines::load(&self.glob);
+                let r = list.iter().find(|r| r.id == text(&v["id"]))?;
+                tr("Run routine '{name}'").replace("{name}", &routedock_core::routines::title(r))
+            }
             "stop_all" => tr("Stop every card"),
             "home_power" => tr(if on { "Turn RouteDock's switch on" } else { "Turn RouteDock's switch off" }),
             "set_switch" => named(if on { "Turn switch '{name}' on" } else { "Turn switch '{name}' off" }, &v["id"])?,
@@ -589,6 +595,21 @@ impl Controller {
     fn web_approvers_told(&self, msg: &str) {
         for n in self.clients.keys().copied().filter(|n| self.web_may(*n, Right::Approve)) {
             self.web_tell(n, json!({"ev": "info", "message": msg}));
+        }
+    }
+
+    /// What came while no admin was signed in, to one who is now.
+    pub(super) fn web_missed_told(&self, n: u64) {
+        let all = &self.webapp.accounts;
+        let say = || {
+            let forgot =
+                all.list.iter().filter(|a| a.on && a.forgot > 0).map(|a| ("'{user}' forgot the password", &a.user));
+            let joins = all.joins.iter().map(|j| ("'{user}' requests an account", &j.user));
+            forgot.chain(joins).map(|(t, user)| tr(t).replace("{user}", user)).collect::<Vec<_>>().join(" · ")
+        };
+        let text = self.web_words(n).map_or_else(say, |w| w.speak(say));
+        if let Some(w) = self.web(n).filter(|_| !text.is_empty()) {
+            let _ = w.tell(json!({"ev": "info", "message": text}));
         }
     }
 

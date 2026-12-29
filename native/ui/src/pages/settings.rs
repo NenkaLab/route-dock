@@ -617,8 +617,9 @@ impl SettingsPage {
                 items.push(self.device(row, id, cx));
                 continue;
             }
-            if let Kind::KeyFile { set } = row.kind {
-                items.push(self.key_file(row, set, cx));
+            if let Kind::Cert(id) = &row.kind {
+                let id = id.clone();
+                items.push(self.cert(row, id, cx));
                 continue;
             }
             if let Kind::Folder(own) = &row.kind {
@@ -633,7 +634,7 @@ impl SettingsPage {
             let el = match &row.kind {
                 Kind::Colour => self.colours(&row, cx),
                 Kind::Pick(picks) => self.picks(&row, picks, cx),
-                Kind::Secret { clear, .. } => self.secret(&row, *clear, cx),
+                Kind::Secret => self.secret(&row, cx),
                 Kind::File => self.file(&row, cx),
                 Kind::Hotkey { which, keys, error } => self.hotkey(&row, which, keys, error, cx),
                 _ => {
@@ -895,25 +896,25 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_dashboard_password_leaves_its_box_once_saved(cx: &mut TestAppContext) {
+    fn a_token_leaves_its_box_once_saved(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
-        // (every kind of row is drawn: Let's Encrypt with a token, then files)
-        let mut core = json!({"values": {"web_ui": true, "web_ui_login": true, "web_ui_pass_set": true, "web_ui_tls": 3,
-            "web_ui_acme_challenge": 1, "web_ui_url": "http://x/", "web_ui_key_set": true, "web_ui_host": "0.0.0.0",
-            "web_ui_port": 1, "sub_serve": true, "sub_serve_url": "http://y/", "sub_serve_port": 2}});
+        // (every kind of row is drawn: files, then Let's Encrypt with a token)
+        let mut core = json!({"values": {"web_app_remote": true, "web_ui_tls": 2, "web_ui_acme_challenge": 1,
+            "sub_serve": true, "sub_serve_url": "http://y/", "sub_serve_port": 2}});
         page.update(cx, |p, cx| {
             p.core_settings(&core, cx);
             p.show(Tab::Remote, cx);
         });
         cx.run_until_parked();
-        core["values"]["web_ui_tls"] = json!(2);
+        core["values"]["web_ui_tls"] = json!(3);
+        page.update(cx, |p, cx| p.core_settings(&core, cx));
+        cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
-            p.core_settings(&core, cx);
-            let field = p.fields["web_ui_password"].0.clone();
+            let field = p.fields["web_ui_acme_cf_token"].0.clone();
             window.focus(&field.focus_handle(cx), cx);
         });
         cx.simulate_input("long enough");
-        let text = |p: &SettingsPage, cx: &gpui::App| p.fields["web_ui_password"].0.read(cx).text().to_string();
+        let text = |p: &SettingsPage, cx: &gpui::App| p.fields["web_ui_acme_cf_token"].0.read(cx).text().to_string();
         page.update_in(cx, |p, window, cx| {
             assert!(p.fields.contains_key("web_ui_cert_file") && p.fields.contains_key("web_ui_acme_cf_token"));
             // (refused, then news of something else: it stays)
@@ -933,8 +934,7 @@ mod tests {
     fn a_row_with_buttons_can_be_read(cx: &mut TestAppContext) {
         let (page, cx) = page(cx);
         page.update(cx, |p, cx| {
-            let core = json!({"values": {"web_ui": true, "web_ui_login": true, "web_ui_tls": 3, "web_ui_url": "http://x/",
-                "web_ui_key_set": true, "web_ui_host": "0.0.0.0", "web_ui_port": 1, "sub_serve": true,
+            let core = json!({"values": {"web_app_remote": true, "web_app_url_far": "https://x/", "web_ui_tls": 3, "sub_serve": true,
                 "sub_serve_url": "http://192.168.100.200:12345/a-long-secret", "sub_serve_port": 2, "log_to_file": true,
                 "log_backup": true, "log_backup_dir": "C:/Backups/RouteDock", "backup_auto": true}});
             p.core_settings(&core, cx);

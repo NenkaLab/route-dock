@@ -40,6 +40,10 @@ enum Open {
     Device(Value),
     /// only registered devices from now on: the browsers signed in are registered, or not
     Devices(usize),
+    /// a certificate for a device: its name is asked, then where the file goes
+    Cert,
+    /// it was made: the file's password, this once
+    Made(Value),
 }
 
 const USER: usize = 0;
@@ -53,14 +57,14 @@ impl Open {
             Open::New { .. } => &[USER, PASSWORD, NAME, NOTE],
             Open::Edit(_) | Open::Join(_) => &[NAME, NOTE],
             Open::Password(_) => &[PASSWORD],
-            Open::Device(_) => &[NAME],
-            Open::Devices(_) => &[],
+            Open::Device(_) | Open::Cert => &[NAME],
+            Open::Devices(_) | Open::Made(_) => &[],
         }
     }
 
     fn of(&self) -> &Value {
         match self {
-            Open::New { .. } | Open::Devices(_) => &Value::Null,
+            Open::New { .. } | Open::Devices(_) | Open::Cert | Open::Made(_) => &Value::Null,
             Open::Edit(v) | Open::Password(v) | Open::Join(v) | Open::Device(v) => v,
         }
     }
@@ -149,6 +153,7 @@ impl Accounts {
                 USER => (tr("ID"), ""),
                 PASSWORD if matches!(open, Open::Password(_)) => (tr("New password"), ""),
                 PASSWORD => (tr("Password"), ""),
+                NAME if open == Open::Cert => (tr("Name of the device"), ""),
                 NAME => (tr("Name (optional)"), "name"),
                 _ => (tr("Note (optional)"), "note"),
             };
@@ -172,13 +177,21 @@ impl Accounts {
         cx.notify();
     }
 
-    /// "web_account_done", "web_account_error".
+    /// "web_account_done", "web_account_error", "web_cert_made".
     pub fn core_event(&mut self, v: &Value, cx: &mut Context<Self>) {
+        if v["ev"] == "web_cert_made" {
+            let before = self.before.take();
+            return self.show(Open::Made(v.clone()), before, cx);
+        }
         if v["ev"] == "web_account_done" {
             return self.close(cx);
         }
         let code = v["code"].as_str().unwrap_or("");
         self.refuse(code, cx);
+        // (what the core says itself)
+        if let Some(said) = v["message"].as_str().filter(|_| code == "cert") {
+            self.error = Some(said.to_string().into());
+        }
         if self.asks() && matches!(code, "user" | "taken") {
             self.to_field = Some(USER);
         }
@@ -219,6 +232,11 @@ impl Accounts {
             self.to_field = Some(*i);
             return cx.notify();
         }
+        match open {
+            Open::Cert => return self.make_cert(cx),
+            Open::Made(_) => return self.close(cx),
+            _ => {}
+        }
         let (name, note) = (self.text(NAME, cx), self.text(NOTE, cx));
         let id = &open.of()["id"];
         let v = match &open {
@@ -232,10 +250,31 @@ impl Accounts {
                 "rights": self.rights}),
             Open::Device(_) => json!({"cmd": "web_app_device_edit", "id": id, "name": name, "on": self.on}),
             Open::Devices(_) => json!({"cmd": "web_app_devices", "on": true, "keep": self.keep}),
+            Open::Cert | Open::Made(_) => return,
         };
         if let Some(send) = &self.send {
             send(v);
         }
+    }
+
+    /// The file goes where the user says; what became of it comes back from the core.
+    fn make_cert(&mut self, cx: &mut Context<Self>) {
+        let name = self.text(NAME, cx).trim().to_string();
+        if name.is_empty() {
+            self.to_field = Some(NAME);
+            return cx.notify();
+        }
+        let file: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let start = std::env::home_dir().unwrap_or_default();
+        let path = cx.prompt_for_new_path(&start, Some(&format!("RouteDock-{file}.p12")));
+        cx.spawn(async move |this, cx| {
+            let Some(path) = path.await.ok().and_then(Result::ok).flatten() else { return };
+            let _ = this.update(cx, |this, _| {
+                let v = json!({"cmd": "web_app_cert_make", "name": name, "path": path.to_string_lossy()});
+                this.send.iter().for_each(|send| send(v.clone()));
+            });
+        })
+        .detach();
     }
 
     pub fn dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -259,12 +298,14 @@ impl Accounts {
             Open::Join(_) => (tr("Request: {user}").replace("{user}", &user), tr("Approve")),
             Open::Device(d) => (Settings::device_name(d), tr("Save")),
             Open::Devices(_) => (tr("Only registered devices"), tr("Turn on")),
+            Open::Cert => (tr("Make a certificate"), tr("Save")),
+            Open::Made(_) => (tr("The certificate was made"), tr("Close")),
         };
         let page = cx.entity().downgrade();
         let press = move |f: fn(&mut Self, &mut Context<Self>)| {
             let page = page.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                let _ = page.update(cx, |p, cx| f(p, cx));
+                let _ = page.update(cx, f);
             }
         };
         let body = self.body(&open, &c, cx);
@@ -283,7 +324,7 @@ impl Accounts {
                         d.child(div().type_style(typescale::BODY_MEDIUM).text_color(c.error).child(t))
                     }),
             )
-            .action(tr("Cancel"), press(|p, cx| p.close(cx)))
+            .when(!matches!(open, Open::Made(_)), |d| d.action(tr("Cancel"), press(|p, cx| p.close(cx))))
             .action(main, press(Self::submit));
         let layer = div()
             .absolute()
@@ -319,6 +360,10 @@ impl Accounts {
             Open::Devices(0) => {
                 tr("No browser is signed in now. Each one asks for approval the next time it opens the page")
             }
+            Open::Cert => tr(
+                "Move the file to the device and install it there. Then open the web app's address in the browser and pick the certificate",
+            ),
+            Open::Made(_) => tr("The device asks for this password when the file is installed. It is not shown again"),
             Open::Devices(_) => tr("Browsers that are not registered are signed out and ask for approval"),
             _ => String::new(),
         };
@@ -377,6 +422,17 @@ impl Accounts {
                     d.child(div().flex().flex_wrap().gap(px(8.)).children(both.into_iter().flatten()))
                 })
             })
+            .when_some(
+                if let Open::Made(v) = open { v["password"].as_str().map(String::from) } else { None },
+                |d, t| {
+                    let copied = t.clone();
+                    let copy = IconButton::new("cert-copy", "content_copy", tr("Copy")).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                    });
+                    let shown = div().type_style(typescale::TITLE_LARGE).text_color(c.on_surface).child(t);
+                    d.child(div().flex().items_center().gap(px(8.)).child(shown).child(copy))
+                },
+            )
             .when(matches!(open, Open::Devices(1..)), |d| {
                 let Open::Devices(n) = open else { return d };
                 let label = tr("Register the {n} signed in now").replace("{n}", &n.to_string());
@@ -475,6 +531,28 @@ impl SettingsPage {
     pub(super) fn devices_on(&mut self, cx: &mut Context<Self>) {
         let n = self.settings.browsers().len();
         self.accounts.update(cx, |a, cx| a.show(Open::Devices(n), None, cx));
+    }
+
+    pub(super) fn make_cert(&mut self, before: Option<FocusHandle>, cx: &mut Context<Self>) {
+        self.accounts.update(cx, |a, cx| a.show(Open::Cert, before, cx));
+    }
+
+    pub(super) fn cert(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
+        let (gone, of) = (json!({"cmd": "web_app_cert_remove", "id": id}), row.label.clone());
+        let label = format!("{}: {}", tr("Remove"), row.label);
+        let remove = IconButton::new(format!("cert-remove-{id}"), "delete", label).on_click(cx.listener(
+            move |this, _, window, cx| {
+                let text =
+                    tr("Take back the certificate of '{name}'? It stops working at once.").replace("{name}", &of);
+                this.ask(text, tr("Remove"), gone.clone(), window.focused(cx), cx);
+            },
+        ));
+        ListItem::new(format!("cert-{id}"), row.label)
+            .leading("key")
+            .mark(self.find.mark(row.key))
+            .wrap()
+            .supporting(row.desc)
+            .actions([remove])
     }
 
     pub(super) fn device(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
@@ -581,6 +659,14 @@ mod tests {
         let v = sent.borrow_mut().pop().unwrap();
         assert_eq!((&v["user"], &v["text"], &v["renew"]), (&json!("boss"), &json!("long enough"), &json!(false)));
         assert_eq!(set_of(&rights_of(&v)), Some(MANAGE));
+        // a certificate's password shows once, in the dialog that asked for it
+        let made = json!({"ev": "web_cert_made", "password": "abcd-efgh"});
+        of.update(cx, |a, cx| a.show(Open::Cert, None, cx));
+        of.update(cx, |a, cx| a.core_event(&made, cx));
+        cx.run_until_parked();
+        assert!(of.read_with(cx, |a, _| a.open == Some(Open::Made(made.clone())) && a.error.is_none()));
+        of.update(cx, |a, cx| a.show(Open::New { first: true }, None, cx));
+        cx.run_until_parked();
         // refused it stays; done it goes, and does not come again by itself
         of.update(cx, |a, cx| a.core_event(&json!({"ev": "web_account_error", "code": "taken"}), cx));
         cx.run_until_parked();

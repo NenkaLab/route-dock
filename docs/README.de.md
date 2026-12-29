@@ -38,7 +38,7 @@ Anleitung: [das Wiki](https://github.com/NenkaLab/route-dock/wiki) (Englisch, Ko
 - **Systemproxy**: eine Karte, solange sie läuft, als Windows-Systemproxy verwenden
 - **Alltagswerkzeuge**: Teilen-Links, Verbindungstests, Protokolle und Live-Statistik, aktive Verbindungen, Verbrauch über die Zeit mit Monatsgrenzen, Geschwindigkeit (Antwortzeit, Download und Upload) / IP / DNS eines Ausgangs prüfen, Notizen, Suche und Minikarte auf der Arbeitsfläche, 8 Sprachen, Tray, ein Fenster, das im Vordergrund bleiben oder durchsichtig sein kann
 - **Automatisierung**: Zeitpläne für Karten, Schalter und Gruppen; Routinen auf einer eigenen Seite (wenn ein Netzwerk, eine erreichbare Adresse, eine Uhrzeit, eine Karte oder eine andere Routine es sagen, Schritte der Reihe nach ausführen: ein Profil laden, Schalter, Karten oder RouteDock ein- und ausschalten, warten, mit „wenn“ verzweigen, benachrichtigen; und danach alles zurücknehmen); globale Tastenkürzel; eine Kommandozeile (`routedock-ctl`)
-- **Andere Geräte**: Teilen-Links und QR-Codes, eine Abo-Adresse, eine PAC-Datei und ein Web-Dashboard, um die Karten vom Handy aus zu steuern (Adresse wählbar, fester oder automatischer Port)
+- **Andere Geräte**: Teilen-Links und QR-Codes, eine Abo-Adresse, eine PAC-Datei und eine Web-App: das Fenster von RouteDock im Browser eines Handys oder anderen PCs, mit eigenem Konto und eigenen Rechten für jede Person
 - **Web-App**: das ganze RouteDock-Fenster im Browser, auf diesem PC oder per HTTPS vom Handy, angemeldet mit dem Passwort der App-Sperre
 - **Importieren und wiederverwenden**: eine ganze Clash- oder sing-box-Konfiguration wird zu Blöcken; Blöcke als
   Snippet speichern und wieder einfügen

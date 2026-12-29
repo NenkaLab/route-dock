@@ -45,7 +45,7 @@ impl Controller {
             match self.proxy(&s.id).cloned() {
                 Some(p) => self.card_log(&p, Level::Warn, &msg),
                 None if s.id.is_empty() => {
-                    self.app_log(Level::Warn, &format!("{}: {msg}", tr("Web app, web dashboard and subscription")))
+                    self.app_log(Level::Warn, &format!("{}: {msg}", tr("Web app and subscription")))
                 }
                 // (deleted meanwhile)
                 None => {}
@@ -72,7 +72,7 @@ impl Controller {
         for s in &self.fw.shut {
             let name = match self.proxy(&s.id) {
                 Some(p) => name_of(p),
-                None if s.id.is_empty() => tr("Web app, web dashboard and subscription"),
+                None if s.id.is_empty() => tr("Web app and subscription"),
                 None => continue,
             };
             if !names.contains(&name) {
@@ -122,15 +122,11 @@ impl Controller {
 
 fn look(cards: &[Value], glob: &Map<String, Value>) -> Vec<Shut> {
     use routedock_core::singbox;
-    let open =
-        |on: &str, host: &str| glob[on] == json!(true) && !singbox::is_loopback_host(glob[host].as_str().unwrap_or(""));
+    let sub =
+        glob["sub_serve"] == json!(true) && !singbox::is_loopback_host(glob["sub_serve_host"].as_str().unwrap_or(""));
     // (the app's own servers: they answer from this program)
     let mut servers: Vec<u16> =
-        [("web_ui", "web_ui_host", "web_ui_port"), ("sub_serve", "sub_serve_host", "sub_serve_port")]
-            .into_iter()
-            .filter(|(on, host, _)| open(on, host))
-            .filter_map(|(_, _, port)| glob[port].as_u64().and_then(|p| u16::try_from(p).ok()))
-            .collect();
+        glob["sub_serve_port"].as_u64().filter(|_| sub).and_then(|p| u16::try_from(p).ok()).into_iter().collect();
     // (what comes through a card starts on this PC: no firewall is in its way)
     let direct = glob["web_app_remote"] == json!(true) && glob["web_app_cards_only"] != json!(true);
     if glob["web_app"] != "off" && direct && glob["web_ui_tls"] != "off" {

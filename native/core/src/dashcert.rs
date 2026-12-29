@@ -1,4 +1,4 @@
-//! The web dashboard's certificate: where it comes from (`web_ui_tls`: off, self-signed, files the user picked, or
+//! The web app's certificate: where it comes from (`web_ui_tls`: off, self-signed, files the user picked, or
 //! Let's Encrypt), what it says (for the settings' "Read certificate"), and the TLS settings the server uses with it.
 
 use rustls::ServerConfig;
@@ -125,10 +125,9 @@ pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String),
     use rcgen::{CertificateParams, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
     let mut params = CertificateParams::new(names.to_vec()).map_err(|e| e.to_string())?;
-    params.distinguished_name.push(
-        DnType::CommonName,
-        names.first().cloned().unwrap_or_else(|| format!("{} dashboard", crate::paths::APP_ID)),
-    );
+    params
+        .distinguished_name
+        .push(DnType::CommonName, names.first().cloned().unwrap_or_else(|| crate::paths::APP_ID.to_string()));
     let now = time::OffsetDateTime::now_utc();
     params.not_before = now - time::Duration::days(1);
     params.not_after = now + time::Duration::days(days.max(1) as i64);
@@ -137,7 +136,7 @@ pub fn make_self_signed(names: &[String], days: u32) -> Result<(String, String),
     Ok((cert.pem(), key.serialize_pem()))
 }
 
-/// where the dashboard keeps a certificate of its own (`self` or `acme`)
+/// where a certificate of our own is kept (`self` or `acme`). (The names are from the web dashboard's time.)
 pub fn own_paths(dir: &Path, kind: &str) -> (PathBuf, PathBuf) {
     (dir.join(format!("dashboard-{kind}.crt")), dir.join(format!("dashboard-{kind}.key")))
 }
@@ -225,6 +224,11 @@ pub fn trusted(pem: &Pem) -> bool {
 
 /// Over TCP TLS 1.3 first and 1.2 for older clients (ECDHE and AEAD only); QUIC needs TLS 1.3 alone.
 pub fn server_config(pem: &Pem, alpn: &[&[u8]], quic: bool) -> Result<Arc<ServerConfig>, String> {
+    config_asking(pem, alpn, quic, None)
+}
+
+/// ... which asks for a device's certificate too: one of the authority of this name (`webcert`).
+pub fn config_asking(pem: &Pem, alpn: &[&[u8]], quic: bool, asks: Option<&[u8]>) -> Result<Arc<ServerConfig>, String> {
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.cert.as_bytes())
         .collect::<Result<_, _>>()
         .map_err(|e| format!("{}: {e}", crate::i18n::tr("Certificate")))?;
@@ -236,12 +240,13 @@ pub fn server_config(pem: &Pem, alpn: &[&[u8]], quic: bool) -> Result<Arc<Server
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let versions: &[&rustls::SupportedProtocolVersion] =
         if quic { &[&rustls::version::TLS13] } else { &[&rustls::version::TLS13, &rustls::version::TLS12] };
-    let mut cfg = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(versions)
-        .map_err(|e| e.to_string())?
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .map_err(|e| e.to_string())?;
+    let cfg =
+        ServerConfig::builder_with_provider(provider).with_protocol_versions(versions).map_err(|e| e.to_string())?;
+    let cfg = match asks {
+        Some(name) => cfg.with_client_cert_verifier(Arc::new(crate::webcert::Asks::new(name))),
+        None => cfg.with_no_client_auth(),
+    };
+    let mut cfg = cfg.with_single_cert(chain, key).map_err(|e| e.to_string())?;
     cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
     if quic {
         cfg.max_early_data_size = 0;

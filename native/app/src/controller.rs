@@ -20,14 +20,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod applock;
+mod ctlmore;
 mod firewall;
+mod https;
 mod prefabs;
 mod routines;
 mod setfile;
 mod shortcut;
 mod webapp;
 pub use webapp::commands as web_commands;
-mod webdash;
 mod wizard;
 
 pub const LOG_KEEP: usize = 5000;
@@ -457,8 +458,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
         usage: Default::default(),
         usage_minute: 0,
         subserve: None,
-        webui: None,
-        web: Default::default(),
+        https: Default::default(),
         webapp: Default::default(),
         net_last: None,
         net_busy: false,
@@ -501,7 +501,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
     c.load();
     c.usage = routedock_core::usage::Usage::load(&c.config_path.with_file_name("usage.json"));
     c.apply_subserve();
-    c.apply_webui();
+    c.apply_webapp();
     crate::ctl::publish(&c.config_path, port, &token);
     std::thread::Builder::new().name("controller".into()).spawn(move || c.run(rx))?;
     Ok(Handle { tx, port, token, cards, glob: shared_glob, pc, quick })
@@ -668,9 +668,7 @@ struct Controller {
     usage_minute: i64,
     /// the subscription for other devices while it is on
     subserve: Option<routedock_core::subserve::Server>,
-    webui: Option<routedock_core::webui::Server>,
-    /// the dashboard's log, results, certificate and Let's Encrypt state
-    web: webdash::WebDash,
+    https: https::Https,
     webapp: webapp::WebApp,
     /// switching by network: the network last seen (None = act on the next look), a look under way, the next one
     net_last: Option<routedock_core::netwatch::NetState>,
@@ -758,7 +756,7 @@ impl Controller {
         self.log_about("", level, message);
     }
 
-    /// The same of the web app and the web dashboard.
+    /// The same of the web app.
     fn web_note(&mut self, level: Level, message: &str) {
         self.log_about(log::WEB, level, message);
     }
@@ -787,7 +785,6 @@ impl Controller {
             );
         }
         self.broadcast_as(&entries(&e), |_, w| entries(&w.entry(&e)));
-        self.web_log(&e);
         // (the files get the addresses hidden when the user asked; the window always shows them)
         if self.file_log.is_some() || log::is_event(e.level) {
             let dir = self.log_dir();
@@ -961,7 +958,7 @@ impl Controller {
                 "dns_server": config::dns_list_text(g["dns_server"].as_str().unwrap_or(""), &g["dns_extra"]),
                 "dns_via_outbound": g["dns_via_outbound"], "watch_exits": g["watch_exits"], "watch_minutes": g["watch_minutes"],
                 "sub_serve": g["sub_serve"], "sub_serve_port": g["sub_serve_port"], "sub_serve_url": self.subserve_url(),
-                "web_ui": g["web_ui"], "web_ui_port": g["web_ui_port"], "web_ui_host": g["web_ui_host"], "web_ui_port_auto": g["web_ui_port_auto"], "web_ui_url": self.webui_url(),
+                "web_ui_gone": g["web_ui"],
                 "canvas_minimap": g["canvas_minimap"],
                 "routines": serde_json::to_value(routedock_core::routines::load(g)).unwrap_or_default(),
                 "routines_active": self.routines.active,
@@ -1015,7 +1012,7 @@ impl Controller {
             "hotkeys": self.hotkeys_json(),
         });
         if let Some(v) = out["values"].as_object_mut() {
-            v.extend(self.web_settings_values());
+            v.extend(self.https_values());
             v.extend(self.web_app_values());
         }
         out
@@ -1873,41 +1870,18 @@ impl Controller {
             self.broadcast(&msg);
             return;
         };
-        let web_host = match text("web_ui_host").trim() {
-            "" => "0.0.0.0".to_string(),
-            h => h.trim_matches(['[', ']']).to_string(),
-        };
-        // a port set by hand is the dashboard's: a card on it would take it away
-        if vals["web_ui"] == json!(true)
-            && vals["web_ui_port_auto"] != json!(true)
-            && let Some(card) = vals["web_ui_port"].as_u64().and_then(|p| self.card_on_port(p as u16))
-        {
-            let msg = json!({"ev": "error", "message": tr("Dashboard port: the card '{name}' uses port {port}").replace("{name}", &card).replace("{port}", &vals["web_ui_port"].to_string())});
-            self.broadcast(&msg);
-            return;
-        }
-        // (the web app's own port, or the dashboard's too)
         let own = vals["web_app_port_own"] == json!(true);
         let app_port = vals["web_app_port"].as_u64().filter(|_| own).map_or(webapp::PORT, |p| p as u16);
         let app_on = self.glob["web_app"] != json!("off");
-        let dash = vals["web_ui"] == json!(true) && vals["web_ui_port_auto"] != json!(true);
-        let shared = app_on && dash && vals["web_ui_port"].as_u64() == Some(u64::from(app_port));
         let others = vals["web_app_remote"] == json!(true);
         let opened = others && self.glob["web_app_remote"] != json!(true);
         let moved = app_on && (app_port != self.web_app_port() || opened);
         let why = match self.web_app_port_free(app_port, others) {
-            _ if shared && moved => Some(tr("The web dashboard is using that port")),
-            _ if shared => Some(tr("The web app is using that port")),
             Err(e) if moved => Some(e),
             _ => None,
         };
         if let Some(why) = why {
             self.broadcast(&json!({"ev": "error", "message": why}));
-            return;
-        }
-        if web_host.parse::<std::net::IpAddr>().is_err() {
-            let msg = json!({"ev": "error", "message": tr("Dashboard listens on: use an IP address of this PC, such as 0.0.0.0 (every network) or 127.0.0.1 (this PC only)")});
-            self.broadcast(&msg);
             return;
         }
         if !self.can_save {
@@ -1919,8 +1893,8 @@ impl Controller {
         };
         let codes: Vec<&str> = routedock_core::i18n::LANGUAGES.iter().map(|(c, _)| *c).collect();
         let mut g = self.glob.clone();
-        if let Err(e) = self.web_settings_save(vals, &mut g) {
-            self.broadcast(&json!({"ev": "error", "message": format!("{}: {e}", tr("Web dashboard"))}));
+        if let Err(e) = self.https_save(vals, &mut g) {
+            self.broadcast(&json!({"ev": "error", "message": format!("{}: {e}", tr("Web app"))}));
             return;
         }
         for k in [
@@ -1943,8 +1917,6 @@ impl Controller {
             "settings_backup_plain",
             "watch_exits",
             "sub_serve",
-            "web_ui",
-            "web_ui_port_auto",
             "web_app_port_own",
             "web_app_remote",
             "web_app_cards_only",
@@ -1957,9 +1929,6 @@ impl Controller {
         // (a secret for the subscription's address the first time it is turned on; kept after that)
         if vals["sub_serve"] == json!(true) && self.glob["sub_serve_secret"].as_str().unwrap_or("").is_empty() {
             g.insert("sub_serve_secret".into(), json!(routedock_core::util::random_hex(12)));
-        }
-        if vals["web_ui"] == json!(true) && self.glob["web_ui_secret"].as_str().unwrap_or("").is_empty() {
-            g.insert("web_ui_secret".into(), json!(routedock_core::util::random_hex(16)));
         }
         for k in ["log_dir", "log_backup_dir", "settings_backup_dir"] {
             g.insert(k.into(), json!(routedock_core::parse::strip(vals[k].as_str().unwrap_or(""))));
@@ -1974,7 +1943,6 @@ impl Controller {
             "settings_backup_keep",
             "watch_minutes",
             "sub_serve_port",
-            "web_ui_port",
             "web_app_port",
         ] {
             if let Some(n) = vals[k].as_i64() {
@@ -1984,7 +1952,6 @@ impl Controller {
         g.insert("allowed_domains".into(), json!(domains));
         g.insert("dns_server".into(), json!(dns_main));
         g.insert("dns_extra".into(), json!(dns_extra));
-        g.insert("web_ui_host".into(), json!(web_host));
         g.insert("language".into(), json!(pick(&codes, "language")));
         g.insert("theme".into(), json!(pick(&config::THEMES, "theme")));
         g.insert("theme_color".into(), json!(vals["theme_color"].as_str().unwrap_or("")));
@@ -2018,7 +1985,7 @@ impl Controller {
         let to_file = self.glob["log_to_file"] == json!(true);
         self.apply_file_logging(to_file);
         self.apply_subserve();
-        self.apply_webui();
+        self.apply_webapp();
         let mut pending = vec![];
         if self.glob["ui_scale"] != old["ui_scale"] {
             pending.push(tr("App scale"));
@@ -2246,13 +2213,6 @@ impl Controller {
         std::thread::spawn(move || {
             let r = routedock_core::probe::exit_check(&remote, &proxy, &glob, &format!("__exitip_{id}__"));
             let _ = tx.send(Msg::Work(Box::new(move |c: &mut Controller| {
-                let title = name.clone();
-                match r.clone() {
-                    Ok(info) => {
-                        c.web_result(true, move || format!("{title} · {}\n{}", tr("Exit IP"), exit_info_text(&info)))
-                    }
-                    Err(e) => c.web_result(false, move || format!("{title} · {}\n{e}", tr("Exit check failed"))),
-                }
                 let msg = match r {
                     Ok(info) => json!({"ev": "show_text", "title": name, "text": exit_info_text(&info)}),
                     Err(e) => json!({"ev": "warn", "message": format!("{}
@@ -2275,14 +2235,10 @@ impl Controller {
             Ok(sp) => {
                 let text = speed_text(sp);
                 self.app_log(Level::Info, &format!("{} · {name}\n{text}", tr("Speed test finished")));
-                let (title, sp2) = (name.clone(), sp.clone());
-                self.web_result(true, move || format!("{title} · {}\n{}", tr("Speed test"), speed_text(&sp2)));
                 json!({"ev": "speed_result", "target": target, "name": name, "ok": true, "result": sp.to_json(), "text": text})
             }
             Err(e) => {
                 self.app_log(Level::Fail, &format!("{} · {name}: {e}", tr("Speed test failed")));
-                let (title, e2) = (name.clone(), e.clone());
-                self.web_result(false, move || format!("{title} · {}\n{e2}", tr("Speed test failed")));
                 json!({"ev": "speed_result", "target": target, "name": name, "ok": false, "error": e})
             }
         };
@@ -3169,26 +3125,16 @@ impl Controller {
         }
     }
 
-    /// The dashboard or the subscription is on but its secret path is gone (settings of another PC cannot be
-    /// decrypted). Nothing is served without one, so a new one is made. True: one was.
+    /// The subscription is on but its secret path is gone (settings of another PC cannot be decrypted). Nothing is
+    /// served without one, so a new one is made. True: one was.
     fn renew_lost_addresses(&mut self) -> bool {
-        let mut renewed = false;
-        for (on, key, bytes, text) in [
-            ("web_ui", "web_ui_secret", 16, "Web dashboard: a new address was made; the old one no longer works"),
-            (
-                "sub_serve",
-                "sub_serve_secret",
-                12,
-                "Subscription for other devices: a new address was made; the old one no longer works",
-            ),
-        ] {
-            if self.glob[on] == json!(true) && self.glob[key].as_str().unwrap_or("").is_empty() {
-                self.glob.insert(key.into(), json!(routedock_core::util::random_hex(bytes)));
-                self.app_log(Level::Setting, &tr(text));
-                renewed = true;
-            }
+        if self.glob["sub_serve"] != json!(true) || !self.glob["sub_serve_secret"].as_str().unwrap_or("").is_empty() {
+            return false;
         }
-        renewed
+        self.glob.insert("sub_serve_secret".into(), json!(routedock_core::util::random_hex(12)));
+        let msg = tr("Subscription for other devices: a new address was made; the old one no longer works");
+        self.app_log(Level::Setting, &msg);
+        true
     }
 
     /// an address for the log, which may be a plain file: without its secret path
@@ -4514,6 +4460,14 @@ impl Controller {
                 self.toggle(&bid);
                 return;
             }
+            "restart" => {
+                let Some(p) = self.proxy(&bid).cloned() else { return };
+                self.restart_at.remove(&bid);
+                self.waiting_link.remove(&bid);
+                let _ = self.manager.stop_because(&bid, &tr("by the user"));
+                let _ = self.manager.start(&p, &self.glob);
+                return;
+            }
             "pac" => {
                 let url =
                     self.proxy(&bid).and_then(|p| routedock_core::pac::pac_url(&p["inbound"])).unwrap_or_default();
@@ -4935,7 +4889,6 @@ impl Controller {
                     routedock_core::lock::set_open(None);
                     let _ = self.usage.save(&self.config_path.with_file_name("usage.json"));
                     // (their ports are free once this has quit: the next controller opens them again)
-                    self.webui = None;
                     self.webapp = Default::default();
                     self.subserve = None;
                     let _ = done.send(());
@@ -5132,7 +5085,7 @@ impl Controller {
             "note" => self.note(v),
             c if c.starts_with("web_app") || c == "web_ask_answer" => self.web_app_set(n, c, v),
             c if c.starts_with("web_ui_") || c == "sub_serve_rotate" => {
-                self.web_command(n, c, v);
+                self.https_command(n, c, v);
             }
             "profile_save" | "profile_load" | "profile_delete" => {
                 let r = self.profile_command(cmd, v["name"].as_str().unwrap_or(""));
@@ -5950,8 +5903,10 @@ impl Controller {
             let ping = self.conn_pings.iter().map(|x| x.0).sum::<f64>() / k as f64;
             (ping, self.conn_pings.iter().map(|x| x.1).sum::<f64>() / k as f64)
         });
-        // (made again in the language of the page that shows it)
-        let counts = move || {
+        let summary = if !err.is_empty() {
+            self.app_log(Level::Fail, &tr("Connection test failed: {err}").replace("{err}", &err));
+            tr("Could not start the test: {err}").replace("{err}", &err)
+        } else {
             let mut msg =
                 tr("Succeeded {len} / {len2}").replace("{len}", &n.to_string()).replace("{len2}", &total.to_string());
             if let Some(avg) = avg {
@@ -5962,23 +5917,10 @@ impl Controller {
                     .replace("{ping}", &ms_text(ping))
                     .replace("{jitter}", &ms_text(jitter));
             }
-            msg
-        };
-        let summary = if !err.is_empty() {
-            self.app_log(Level::Fail, &tr("Connection test failed: {err}").replace("{err}", &err));
-            tr("Could not start the test: {err}").replace("{err}", &err)
-        } else {
-            let msg = counts();
             self.app_log(Level::Info, &tr("Connection test finished: {msg}").replace("{msg}", &msg));
             let clock = log::now_text();
             msg + &tr("  ·  finished at {strftime}").replace("{strftime}", clock.get(11..).unwrap_or(""))
         };
-        let e2 = err.clone();
-        self.web_result(err.is_empty(), move || {
-            let body =
-                if e2.is_empty() { counts() } else { tr("Could not start the test: {err}").replace("{err}", &e2) };
-            format!("{}\n{body}", tr("Connection test"))
-        });
         let msg = json!({"ev": "conn_done", "error": err, "summary": summary});
         self.broadcast(&msg);
     }
@@ -6285,8 +6227,6 @@ impl Controller {
             return;
         }
         self.run_schedules();
-        self.update_webui();
-        self.update_web_watched();
         self.acme_tick();
         self.watch_network();
         self.firewall_tick();
@@ -6472,7 +6412,7 @@ impl Controller {
             n["id"].as_str() == Some(x) || n["name"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(x))
         };
         let card = |c: &Controller, x: &str| c.proxies.iter().find(|p| same(p, x)).cloned();
-        if let Some(r) = self.web_ctl(&a) {
+        if let Some(r) = self.ctl_more(&a) {
             return r;
         }
         let q = self.quick.locked().clone();

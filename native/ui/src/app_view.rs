@@ -64,6 +64,8 @@ pub struct AppView {
     editor_in: Vec<EditorIn>,
     /// another page, or something on the canvas, was asked for with unsaved changes in the editor
     leaving: Option<Leaving>,
+    /// the dashboard was on before it was taken out: said once (false: on its way out)
+    dash_gone: Option<bool>,
     /// where to go once the editor's changes are saved
     after_save: Option<Goal>,
     /// a client's QR code the core asked to show: (title, text)
@@ -255,6 +257,7 @@ impl AppView {
             editor: None,
             editor_in: Vec::new(),
             leaving: None,
+            dash_gone: None,
             after_save: None,
             qr: None,
             dialog_focus: cx.focus_handle(),
@@ -319,6 +322,9 @@ impl AppView {
             p.show_routines(n, active, cx);
             p.show_vms(vms, cx);
         });
+        if !WEB && v["values"]["web_ui_gone"] == true && self.dash_gone.is_none() {
+            self.dash_gone = Some(true);
+        }
         if let Some(on) = v["values"]["close_exits"].as_bool() {
             self.close_exits = on;
         }
@@ -539,6 +545,40 @@ impl AppView {
         ))
     }
 
+    fn dash_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use routedock_core::i18n::tr;
+        let shown = self.dash_gone?;
+        let this = cx.entity().downgrade();
+        Some(ui::dialog::choice(
+            "dash-gone",
+            tr("The web dashboard is gone"),
+            tr(
+                "The web app takes its place, with an account for each person. It is off until you turn it on in Settings > Remote access.",
+            ),
+            [("Close", false), ("Open settings", true)].map(|(label, it)| (tr(label).into(), it)),
+            shown,
+            move |open, window, cx| {
+                let _ = this.update(cx, |this, cx| this.dash_told(open, window, cx));
+            },
+        ))
+    }
+
+    fn dash_told(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dash_gone != Some(true) {
+            return;
+        }
+        self.dash_gone = Some(false);
+        self.after_exit(cx, |this| this.dash_gone = None);
+        if let Some(core) = &self.core {
+            core.send(&serde_json::json!({"cmd": "web_app_told"}));
+        }
+        if open {
+            self.settings.update(cx, |p, cx| p.show(crate::work::settings::Tab::Remote, cx));
+            self.turn_to(SETTINGS_PAGE, window, cx);
+        }
+        cx.notify();
+    }
+
     /// Runs `f` once what is leaving has gone (`motion::EXIT` from now).
     fn after_exit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Self) + 'static) {
         cx.spawn(async move |this, cx| {
@@ -753,7 +793,9 @@ impl AppView {
             "about" => self.settings.update(cx, |p, cx| p.core_about(&v["about"], cx)),
             "bypass_consent" => self.settings.update(cx, |p, cx| p.vm_consent(v, cx)),
             "web_asks" => self.asks.update(cx, |a, cx| a.set(&v["list"], cx)),
-            "web_account_done" | "web_account_error" => self.settings.update(cx, |p, cx| p.account_event(v, cx)),
+            "web_account_done" | "web_account_error" | "web_cert_made" => {
+                self.settings.update(cx, |p, cx| p.account_event(v, cx))
+            }
             "web_cert" | "web_acme" => self.settings.update(cx, |p, cx| p.remote_event(v, cx)),
             "flow" => {
                 self.canvas.update(cx, |p, cx| {
@@ -1190,6 +1232,7 @@ impl Render for AppView {
         let account = if hidden { None } else { accounts.update(cx, |a, cx| a.dialog(window, cx)) };
         let me = if hidden { None } else { self.me.update(cx, |a, cx| a.dialog(window, cx)) };
         let leave = if hidden { None } else { self.leave_dialog(cx) };
+        let dash = if hidden { None } else { self.dash_dialog(cx) };
         let lock_dialog = if hidden { None } else { lock_page.update(cx, |p, cx| p.dialog(window, cx)) };
 
         // (what is at the page's lower edge, which a message goes over)
@@ -1214,6 +1257,7 @@ impl Render for AppView {
             || consent.is_some()
             || lock_dialog.is_some()
             || leave.is_some()
+            || dash.is_some()
             || me.is_some()
             || self.qr.is_some()
             || over.is_some();
@@ -1294,6 +1338,7 @@ impl Render for AppView {
             .children(profile)
             .children(routine)
             .children(leave)
+            .children(dash)
             .children(consent)
             .children(update)
             .children(welcome)

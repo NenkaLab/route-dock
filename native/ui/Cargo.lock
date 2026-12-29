@@ -5548,13 +5548,15 @@ dependencies = [
 
 [[package]]
 name = "routedock-core"
-version = "4.11.0"
+version = "5.0.0"
 dependencies = [
+ "aes",
  "argon2",
  "base64 0.22.1",
  "bip39",
  "block2 0.6.2",
  "bytes",
+ "cbc",
  "dispatch2",
  "flate2",
  "futures-util",
@@ -5596,6 +5598,7 @@ dependencies = [
  "x25519-dalek",
  "x509-parser",
  "yaml-rust2",
+ "yasna",
  "zeroize",
  "zip",
 ]

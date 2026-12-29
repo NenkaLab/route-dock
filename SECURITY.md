@@ -39,8 +39,8 @@ Please give me a reasonable time to release a fix before you talk about the prob
 
 ## Scope
 
-In scope: RouteDock itself, including `routedock`, `routedock-ui`, `routedock-ctl`, the web app, the web
-dashboard, the subscription and PAC addresses it serves, its installers, and the settings it writes.
+In scope: RouteDock itself, including `routedock`, `routedock-ui`, `routedock-ctl`, the web app, the
+subscription and PAC addresses it serves, its installers, and the settings it writes.
 
 Out of scope, please report these upstream:
 

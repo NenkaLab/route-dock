@@ -1,5 +1,5 @@
-//! Settings > Remote access: the web dashboard (its address, HTTPS, sign-in) and the subscription other devices
-//! read, as rows. What the core keeps of a password or a token is only that there is one.
+//! Settings > Remote access: the web app (its address, HTTPS, accounts, devices) and the subscription other devices
+//! read, as rows. What the core keeps of a token is only that there is one.
 
 use routedock_core::{i18n::tr, log::local_minute};
 use serde_json::{Value, json};
@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use super::{Do, Kind, Row, Section, Settings};
 
 /// The values typed in to be kept by the core and never sent back.
-pub const SECRETS: [&str; 2] = ["web_ui_password", "web_ui_acme_cf_token"];
-/// the shortest dashboard password the core takes
-pub const PASSWORD_MIN: usize = 8;
+pub const SECRETS: [&str; 1] = ["web_ui_acme_cf_token"];
 
 /// "web_ui_tls": where the certificate comes from
 const SELF_SIGNED: u64 = 1;
@@ -20,7 +18,6 @@ const LETS_ENCRYPT: u64 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Address {
     WebApp,
-    Dashboard,
     Subscription,
 }
 
@@ -31,10 +28,6 @@ impl Address {
             Address::WebApp => (
                 tr("Make a new web app address? The old one stops working at once and every browser signs in again."),
                 json!({"cmd": "web_app_rotate"}),
-            ),
-            Address::Dashboard => (
-                tr("Make a new dashboard address? The old one stops working at once and every device signs in again."),
-                json!({"cmd": "web_ui_rotate"}),
             ),
             Address::Subscription => (
                 tr(
@@ -48,7 +41,6 @@ impl Address {
     pub fn title(self) -> String {
         match self {
             Address::WebApp => tr("Web app"),
-            Address::Dashboard => tr("Web dashboard"),
             Address::Subscription => tr("Subscription for other devices"),
         }
     }
@@ -93,16 +85,6 @@ impl Settings {
                 Kind::Do(Do::WebAppOff),
             ));
         }
-        if !on && self.core["values"]["web_app_dashboard"] == json!(true) {
-            let mut busy = row(
-                "web_app_instead",
-                "The web dashboard is using that port",
-                "Turns off the dashboard and turns on the web app",
-                Kind::Do(Do::WebAppInstead),
-            );
-            busy.enabled = self.core["values"]["web_app_can"] == json!(true);
-            out.push(busy);
-        }
         let url = told("web_app_url");
         if !url.is_empty() {
             let what = Kind::Address(Address::WebApp);
@@ -127,12 +109,7 @@ impl Settings {
             let what = Kind::Address(Address::WebApp);
             out.push(Row { desc: url, ..row("web_app_url_far", "Web app address for other devices", "", what) });
         }
-        out.push(row(
-            "web_app_port_own",
-            "Change the port",
-            "Off: 8892, which the web dashboard uses too",
-            Kind::Switch,
-        ));
+        out.push(row("web_app_port_own", "Change the port", "Off: 8892", Kind::Switch));
         if self.value("web_app_port_own") == &json!(true) {
             out.push(row("web_app_port", "Web app port", "", PORT));
         }
@@ -155,11 +132,10 @@ impl Settings {
 
     pub(super) fn remote(&self) -> Vec<Section> {
         // (nothing to choose from before the core told it)
-        if !self.core["values"]["web_ui"].is_boolean() {
+        if !self.core["values"]["sub_serve"].is_boolean() {
             return Vec::new();
         }
         let on = |k: &str| self.value(k) == &json!(true);
-        let saved = |k: &str| self.core["values"][k] == json!(true);
         let told = |k: &str| self.core["values"][k].as_str().unwrap_or("").to_string();
         let section = |title: &str, rows| Section { title: tr(title), rows };
         let address = |key, label: &str, which| {
@@ -167,85 +143,11 @@ impl Settings {
             (!url.is_empty()).then(|| Row { desc: url, ..row(key, label, "", Kind::Address(which)) })
         };
 
-        let mut dash = vec![row(
-            "web_ui",
-            "Web dashboard",
-            "A page for a phone's browser: start, stop and edit cards, flip switches, pick group members and profiles, run tests and read the log. Anyone with the address can use it unless sign-in is on",
-            Kind::Switch,
-        )];
         let mut out = Vec::new();
-        if on("web_ui") {
-            dash.extend(address(
-                "web_ui_url",
-                "Dashboard address (keep it private: it controls RouteDock)",
-                Address::Dashboard,
-            ));
-            let mut auto = row(
-                "web_ui_port_auto",
-                "Automatic",
-                "Automatic: RouteDock picks a free port no card uses and keeps it while it stays free. Off: this port is kept for the dashboard, and a card on it is refused",
-                Kind::Switch,
-            );
-            auto.label = format!("{}: {}", tr("Port"), auto.label);
-            dash.push(auto);
-            if !on("web_ui_port_auto") {
-                dash.push(row("web_ui_port", "Port", "", PORT));
-            }
-            dash.push(row(
-                "web_ui_host",
-                "Dashboard listens on",
-                "The address of this PC the dashboard takes connections on: 0.0.0.0 for phones and PCs on every network, 127.0.0.1 for this PC only, or one of this PC's addresses for that network only",
-                Kind::Pick(vec![(tr("Every network"), "0.0.0.0"), (tr("This PC only"), "127.0.0.1")]),
-            ));
-            out.push(section("Web dashboard", dash));
-            out.push(section("HTTPS", self.https()));
-
-            let mut login = vec![row(
-                "web_ui_login",
-                "Sign-in",
-                "The address alone is not enough: the page asks for the password or the key file. Without \"Remember this device\" a sign-in lasts until the tab closes",
-                Kind::Switch,
-            )];
-            if on("web_ui_login") {
-                let set = saved("web_ui_pass_set");
-                login.push(row(
-                    "web_ui_password",
-                    "Password (at least 8 characters)",
-                    if set { "Saved (type a new one to replace it)" } else { "" },
-                    Kind::Secret { min: PASSWORD_MIN, clear: set.then_some("password") },
-                ));
-                login.push(row(
-                    "web_ui_remember_days",
-                    "Remember a device for (days)",
-                    "\"Remember this device\" keeps one cookie for this long. 0: never remembered",
-                    Kind::Number { min: 0, max: 365 },
-                ));
-                let set = saved("web_ui_key_set");
-                let mut key = row(
-                    "web_ui_key",
-                    "Key file",
-                    "A file you upload on the sign-in page instead of typing a password. A new one replaces the old",
-                    Kind::KeyFile { set },
-                );
-                key.desc += &format!("\n{}", tr(if set { "A key file is set" } else { "None made yet" }));
-                login.push(key);
-                login.push(row(
-                    "web_ui_sign_out",
-                    "Sign out every device",
-                    "Every browser signed in, remembered or not, must sign in again",
-                    Kind::Do(Do::SignOutAll),
-                ));
-            }
-            out.push(section("Sign-in", login));
-        } else {
-            out.push(section("Web dashboard", dash));
-        }
-
         out.push(section("Web app", self.web_app()));
         out.push(section("Web accounts", self.account_rows()));
         out.push(section("Registered devices", self.device_rows()));
-        // (one certificate for both)
-        if on("web_app_remote") && !on("web_ui") {
+        if on("web_app_remote") {
             out.push(section("HTTPS", self.https()));
         }
         let mut sub = vec![row(
@@ -272,7 +174,7 @@ impl Settings {
         let mut rows = vec![row(
             "web_ui_tls",
             "HTTPS",
-            "Encrypts the dashboard and the web app. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. With HTTPS on, browsers that can use it are sent there; HTTP/3 is used with a certificate browsers trust",
+            "Encrypts the web app. Self-signed works at once but browsers warn until you trust it; Let's Encrypt needs a domain that points at this PC. HTTP/3 is used with a certificate browsers trust",
             Kind::Choice(["Off", "Self-signed", "Certificate files", "Let's Encrypt"].map(tr).to_vec()),
         )];
         let tls = self.value("web_ui_tls").as_u64().unwrap_or(0);
@@ -281,7 +183,7 @@ impl Settings {
                 row(
                     "web_ui_cert_names",
                     "Names in the certificate",
-                    "The addresses and names you open the dashboard with, separated by commas (empty: localhost, this PC's address and its name)",
+                    "The addresses and names you open the web app with, separated by commas (empty: localhost, this PC's address and its name)",
                     Kind::Text,
                 ),
                 row("web_ui_cert_days", "Valid for (days)", "", Kind::Number { min: 1, max: 3650 }),
@@ -311,7 +213,7 @@ impl Settings {
                         "web_ui_acme_cf_token",
                         "Cloudflare API token",
                         "A token that may edit the zone's DNS (Zone.DNS: Edit). It is kept encrypted for this user account",
-                        Kind::Secret { min: 0, clear: None },
+                        Kind::Secret,
                     );
                     if self.core["values"]["web_ui_acme_cf_set"] == json!(true) {
                         token.desc = format!("{} · {}", tr("Saved (type to replace)"), token.desc);
@@ -385,9 +287,8 @@ mod tests {
     use super::{super::Tab, *};
 
     fn core() -> Value {
-        json!({"values": {"web_ui": true, "web_ui_tls": 0, "web_ui_login": true, "web_ui_port": 8892,
-            "web_ui_port_auto": false, "web_ui_host": "0.0.0.0", "web_ui_url": "http://10.0.0.2:8892/x/",
-            "web_ui_pass_set": false, "web_ui_acme_tos": true, "web_ui_acme_challenge": 0, "sub_serve": false}})
+        json!({"values": {"web_app_remote": true, "web_ui_tls": 0, "web_ui_acme_tos": true, "web_ui_acme_challenge": 0,
+            "sub_serve": false}})
     }
 
     fn from_core() -> Settings {
@@ -403,28 +304,21 @@ mod tests {
     #[test]
     fn what_is_off_has_no_rows_under_it() {
         let mut s = from_core();
-        assert!(has(&s, "web_ui_url") && has(&s, "web_ui_port") && has(&s, "web_ui_password"));
+        assert!(has(&s, "web_ui_tls") && has(&s, "web_app_cards_only"));
         assert!(!has(&s, "web_ui_cert") && !has(&s, "sub_serve_port"));
-        s.set("web_ui", json!(false));
-        assert!(!has(&s, "web_ui_tls") && !has(&s, "web_ui_login") && has(&s, "sub_serve"));
+        s.set("web_app_remote", json!(false));
+        assert!(!has(&s, "web_ui_tls") && !has(&s, "web_app_cards_only") && has(&s, "sub_serve"));
         assert!(Settings::default().sections(Tab::Remote).is_empty());
     }
 
     #[test]
-    fn the_web_app_for_others_brings_the_certificate() {
+    fn the_web_app_says_why_others_are_not_let_in() {
         let mut s = from_core();
-        s.set("web_ui", json!(false));
-        assert!(!has(&s, "web_ui_tls"));
-        s.set("web_app_remote", json!(true));
-        assert!(has(&s, "web_ui_tls") && !has(&s, "web_app_url_far"));
-        s.set("web_ui", json!(true));
-        let rows = s.sections(Tab::Remote).into_iter().flat_map(|x| x.rows);
-        assert_eq!(rows.filter(|r| r.key == "web_ui_tls").count(), 1);
+        assert!(!has(&s, "web_app_url_far"));
         let mut told = core();
         for (k, v) in [("web_app", "on"), ("web_app_shut", "no certificate"), ("web_app_url_far", "https://a/")] {
             told["values"][k] = json!(v);
         }
-        told["values"]["web_app_remote"] = json!(true);
         s.read(&told);
         s.revert();
         assert!(s.row(Tab::Remote, "web_app_remote").unwrap().desc.contains("no certificate"));
@@ -454,26 +348,25 @@ mod tests {
     }
 
     #[test]
-    fn a_password_is_kept_until_the_core_has_it() {
+    fn a_token_is_kept_until_the_core_has_it() {
+        let mut told = core();
+        (told["values"]["web_ui_tls"], told["values"]["web_ui_acme_challenge"]) = (json!(LETS_ENCRYPT), json!(1));
         let mut s = from_core();
-        let r = s.row(Tab::Remote, "web_ui_password").unwrap();
-        assert!(!s.typed(&r, "short") && s.invalid() == Some((Tab::Remote, "web_ui_password")));
-        assert!(s.save()["values"]["web_ui_password"].is_null());
-        s.read(&core());
-        assert!(s.invalid().is_some(), "half a password stays as it is");
+        s.read(&told);
+        let r = s.row(Tab::Remote, "web_ui_acme_cf_token").unwrap();
         assert!(s.typed(&r, "") && !s.changed());
-        assert!(s.typed(&r, "long enough") && s.changed());
+        assert!(s.typed(&r, "a token") && s.changed());
         // (news that is not of this save, then a save that was refused)
-        s.read(&core());
+        s.read(&told);
         assert!(s.changed());
         s.saving(true);
         s.saving(false);
-        s.read(&core());
-        assert_eq!(s.save()["values"]["web_ui_password"], "long enough");
+        s.read(&told);
+        assert_eq!(s.save()["values"]["web_ui_acme_cf_token"], "a token");
         s.saving(true);
-        s.read(&core());
-        assert!(!s.changed() && s.save()["values"]["web_ui_password"].is_null());
-        assert_eq!(s.text("web_ui_password").as_deref(), Some(""), "its box is emptied");
+        s.read(&told);
+        assert!(!s.changed() && s.save()["values"]["web_ui_acme_cf_token"].is_null());
+        assert_eq!(s.text("web_ui_acme_cf_token").as_deref(), Some(""), "its box is emptied");
     }
 
     #[test]

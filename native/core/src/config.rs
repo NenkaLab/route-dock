@@ -45,7 +45,7 @@ pub const INBOUND_TYPES: [&str; 17] = [
     "dns",
 ];
 
-/// where the web dashboard's certificate comes from (dashcert.rs)
+/// where the web app's certificate comes from (dashcert.rs)
 pub const WEB_TLS: [&str; 4] = ["off", "self", "files", "acme"];
 
 /// the ways a VLESS / VMess server card protects its traffic (VMess: no REALITY)
@@ -128,19 +128,16 @@ pub fn global_defaults() -> Map<String, Value> {
         // the Routines page (routines.rs): a JSON list
         "routines": [],
         "sub_serve": false, "sub_serve_port": 8891, "sub_serve_secret": "", "sub_serve_host": "0.0.0.0",
-        // the web dashboard for a phone's browser (webui.rs): on, its port, its secret path, its address
-        "web_ui": false, "web_ui_port": 8892, "web_ui_port_auto": false, "web_ui_secret": "", "web_ui_host": "0.0.0.0",
-        // its HTTPS (dashcert.rs): off, self (self-signed: names, days), files (a certificate and key the user picked)
+        // (true: the web dashboard was on in a version that had one, and the user was not told yet that it is gone)
+        "web_ui": false,
+        // the web app's HTTPS (dashcert.rs): off, self (self-signed: names, days), files (a certificate and key the user picked)
         // or acme (Let's Encrypt, acme.rs: domains, e-mail, http or dns check, the Cloudflare token sealed to this
         // user, the test service, renewing some days before it runs out, the terms agreed)
         "web_ui_tls": "off", "web_ui_cert_names": "", "web_ui_cert_days": 825, "web_ui_cert_file": "", "web_ui_key_file": "",
         "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": "http", "web_ui_acme_cf_token": "",
         "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true, "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false,
-        // its sign-in (webui.rs): asked for or not, the password's hash, the key file's hash, how long "Remember
-        // this device" lasts, and the remembered sessions ("token hash:expires") kept across restarts
-        "web_ui_login": false, "web_ui_pass_hash": "", "web_ui_key_hash": "", "web_ui_remember_days": 30, "web_ui_sessions": [],
         // the web app (webapp.rs): off, on, or stopped (the app lock it needs went away: only this PC turns it on again),
-        // its secret path, and its port (the dashboard's default too) unless it is given its own
+        // its secret path, and its port unless it is given its own
         "web_app": "off", "web_app_secret": "", "web_app_port_own": false, "web_app_port": 8892, "web_app_remote": false,
         // other devices only through a card (a proxy or a VPN of this PC)
         "web_app_cards_only": false,
@@ -149,7 +146,7 @@ pub fn global_defaults() -> Map<String, Value> {
         "web_app_join": false, "web_app_join_day": true, "web_app_join_until": 0,
         // passkeys: "off", "on" (or a password), "only"; every account needs a two-step code
         "web_app_passkeys": "off", "web_app_otp": false,
-        "web_app_devices": false, "web_app_temp": 60,
+        "web_app_devices": false, "web_app_temp": 60, "web_app_certs": false,
         // the last update check that got an answer, and the newer version it found ("" = none): only its number, the
         // release itself is asked for again
         "check_updates": true, "update_checked": 0, "update_found": "",
@@ -395,11 +392,7 @@ pub fn validate_global(raw: &Value) -> Map<String, Value> {
     if !["http", "dns"].contains(&s(&g, "web_ui_acme_challenge").as_str()) {
         g.insert("web_ui_acme_challenge".into(), json!("http"));
     }
-    for (k, lo, hi, def) in [
-        ("web_ui_cert_days", 1, 3650, 825),
-        ("web_ui_acme_renew_days", 1, 60, 30),
-        ("web_ui_remember_days", 0, 365, 30),
-    ] {
+    for (k, lo, hi, def) in [("web_ui_cert_days", 1, 3650, 825), ("web_ui_acme_renew_days", 1, 60, 30)] {
         g.insert(k.into(), json!(g[k].as_i64().unwrap_or(def).clamp(lo, hi)));
     }
     if !["off", "on", "stopped"].contains(&s(&g, "web_app").as_str()) {
@@ -412,10 +405,8 @@ pub fn validate_global(raw: &Value) -> Map<String, Value> {
     if !WEB_APP_TEMP.contains(&g["web_app_temp"].as_i64().unwrap_or(0)) {
         g.insert("web_app_temp".into(), defaults["web_app_temp"].clone());
     }
-    for k in ["sub_serve_host", "web_ui_host"] {
-        if s(&g, k).parse::<std::net::IpAddr>().is_err() {
-            g.insert(k.into(), json!("0.0.0.0"));
-        }
+    if s(&g, "sub_serve_host").parse::<std::net::IpAddr>().is_err() {
+        g.insert("sub_serve_host".into(), json!("0.0.0.0"));
     }
     speed_settings(&mut g, raw);
     if !LANGUAGE_CODES.contains(&s(&g, "language").as_str()) {
@@ -871,12 +862,12 @@ mod tests {
 
     #[test]
     fn secret_addresses_and_plugin_passwords_are_saved_sealed() {
-        let glob = validate_global(&json!({"web_ui_secret": "webpath123", "sub_serve_secret": "subpath123"}));
+        let glob = validate_global(&json!({"web_app_secret": "webpath123", "sub_serve_secret": "subpath123"}));
         let graph = obj(json!({"outbounds": [{"id": "o", "outbound": {"type": "shadowsocks", "host": "h.example",
             "ss_plugin": "shadow-tls", "ss_plugin_opts": "host=x.example;password=stls;version=3"}}]}));
         let plain = |t: &str| ["webpath123", "subpath123", "stls"].iter().any(|s| t.contains(s));
         let same = |l: &Loaded| {
-            assert_eq!(l.global["web_ui_secret"], "webpath123");
+            assert_eq!(l.global["web_app_secret"], "webpath123");
             assert_eq!(l.global["sub_serve_secret"], "subpath123");
             let ob = &l.graph["outbounds"][0]["outbound"];
             assert_eq!(ob["ss_plugin_opts"], "host=x.example;password=stls;version=3");
@@ -895,9 +886,9 @@ mod tests {
         // plain addresses alone are a reason to save again
         assert!(parse(&backup_text(&glob, &Map::new())).unwrap().notes.needs_save);
         // sealed on another PC: empty, and no reason to refuse the file
-        let sealed = if cfg!(windows) { "web_ui_secret_dpapi" } else { "web_ui_secret_sealed" };
+        let sealed = if cfg!(windows) { "web_app_secret_dpapi" } else { "web_app_secret_sealed" };
         let l = parse(&json!({"version": 3, "global": {sealed: "AAAA"}, "graph": {}}).to_string()).unwrap();
-        assert!(l.global["web_ui_secret"] == "" && l.notes.undecryptable.is_empty());
+        assert!(l.global["web_app_secret"] == "" && l.notes.undecryptable.is_empty());
     }
 
     #[test]

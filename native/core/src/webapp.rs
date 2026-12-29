@@ -6,6 +6,7 @@
 
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
+use crate::webcert::Known;
 use base64::Engine;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -89,6 +90,8 @@ pub struct Peer {
     pub site: Option<String>,
     /// "TLS 1.3"; "": without it
     pub tls: &'static str,
+    /// the SHA-256 of the device's certificate, where one is needed
+    pub cert: Option<String>,
     tx: mpsc::Sender<String>,
     known: Arc<AtomicBool>,
 }
@@ -188,9 +191,9 @@ struct Tls {
 }
 
 impl Tls {
-    fn new(pem: &Pem) -> Result<Tls, String> {
+    fn new(pem: &Pem, asks: Option<&[u8]>) -> Result<Tls, String> {
         let info = dashcert::info_pem(&pem.cert)?;
-        let config = dashcert::server_config(pem, &[b"h2", b"http/1.1"], false)?;
+        let config = dashcert::config_asking(pem, &[b"h2", b"http/1.1"], false, asks)?;
         Ok(Tls {
             config,
             names: info.names,
@@ -215,6 +218,8 @@ struct Via {
     from: IpAddr,
     own: bool,
     tls: &'static str,
+    /// the SHA-256 of the certificate the device showed
+    cert: Option<[u8; 32]>,
 }
 
 struct Ctx {
@@ -226,6 +231,8 @@ struct Ctx {
     others: Mutex<HashMap<IpAddr, usize>>,
     /// other devices only through a card: its engine is on this PC, so they come from an address of this PC
     cards_only: bool,
+    /// other devices need one of these certificates (None: they do not)
+    certs: Option<RwLock<Known>>,
     refused: Mutex<HashMap<IpAddr, std::time::Instant>>,
     secret: String,
     files: Files,
@@ -250,17 +257,22 @@ pub struct Server {
 }
 
 impl Server {
-    /// With `pem` it takes other devices too; `cards_only`: those that come through a card.
+    /// With `pem` it takes other devices too; `cards_only`: those that come through a card; `certs`: those that have
+    /// one of these certificates. (No HTTP/3 with them: Firefox shows none over it.)
     pub fn start(
         port: u16,
         secret: &str,
         dir: &Path,
         pem: Option<&Pem>,
         cards_only: bool,
+        certs: Option<Known>,
         on: On,
     ) -> std::io::Result<Server> {
         let files = Files::read(dir)?;
-        let tls = pem.map(Tls::new).transpose().map_err(std::io::Error::other)?;
+        let tls = pem
+            .map(|p| Tls::new(p, certs.as_ref().map(|c| &c.subject[..])))
+            .transpose()
+            .map_err(std::io::Error::other)?;
         let ip = if tls.is_some() { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
         let port = if port == 0 && tls.is_some() { crate::util::free_port_tcp_udp(ip.into())? } else { port };
         let listener = std::net::TcpListener::bind((ip, port))?;
@@ -281,16 +293,16 @@ impl Server {
             }
         };
         let (mut quic, mut h3_error) = (vec![], None);
-        if let Some(p) = pem {
+        if let Some(p) = pem.filter(|_| certs.is_none()) {
             let _in = rt.enter();
-            match crate::webui::quic_beside(p, &listener) {
+            match quic_beside(p, &listener) {
                 Ok(q) => quic.push(q),
                 Err(e) => h3_error = Some(e),
             }
             // (without it a browser that came over IPv6 stays with HTTP/2)
             if listener6.is_some()
                 && let Ok(s) = bind6(ip, port, socket2::Type::DGRAM)
-                && let Ok(q) = crate::webui::quic_endpoint(p, s.into())
+                && let Ok(q) = quic_endpoint(p, s.into())
             {
                 quic.push(q);
             }
@@ -301,6 +313,7 @@ impl Server {
             tls: RwLock::new(tls),
             others: Mutex::default(),
             cards_only,
+            certs: certs.map(RwLock::new),
             refused: Mutex::default(),
             secret: secret.into(),
             files,
@@ -358,15 +371,28 @@ impl Server {
         self.ctx.cards_only
     }
 
+    pub fn asks_certs(&self) -> bool {
+        self.ctx.certs.is_some()
+    }
+
+    /// The certificates taken from now on, on open connections too. (Whether any are asked for is decided at the
+    /// start.)
+    pub fn set_certs(&self, known: Known) {
+        if let Some(c) = &self.ctx.certs {
+            *c.write().unwrap_or_else(|e| e.into_inner()) = known;
+        }
+    }
+
     pub fn h3_on(&self) -> bool {
         self.ctx.h3
     }
 
     /// Another certificate, for connections from now on. (Whether there is one at all is decided at the start.)
     pub fn set_cert(&self, pem: &Pem) -> Result<(), String> {
-        let new = Tls::new(pem)?;
+        let subject = self.ctx.certs.as_ref().map(|c| c.read().unwrap_or_else(|e| e.into_inner()).subject.clone());
+        let new = Tls::new(pem, subject.as_deref())?;
         for q in &self.quic {
-            q.set_server_config(Some(crate::webui::quic_config(pem)?));
+            q.set_server_config(Some(quic_config(pem)?));
         }
         *self.ctx.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(new);
         Ok(())
@@ -392,6 +418,32 @@ impl Drop for Server {
             rt.shutdown_timeout(Duration::from_secs(1));
         }
     }
+}
+
+fn quic_config(pem: &Pem) -> Result<quinn::ServerConfig, String> {
+    let tls = dashcert::server_config(pem, &[b"h3"], true)?;
+    let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    let mut tr = quinn::TransportConfig::default();
+    tr.max_idle_timeout(Some(
+        Duration::from_secs(30).try_into().map_err(|e: quinn::VarIntBoundsExceeded| e.to_string())?,
+    ));
+    // (a browser opens three streams of its own beside the requests)
+    tr.max_concurrent_bidi_streams(64u32.into()).max_concurrent_uni_streams(8u32.into());
+    cfg.transport_config(Arc::new(tr));
+    Ok(cfg)
+}
+
+/// HTTP/3's side of a server: the same port over UDP. (within a tokio runtime)
+fn quic_beside(pem: &Pem, tcp: &std::net::TcpListener) -> Result<quinn::Endpoint, String> {
+    let socket = tcp.local_addr().and_then(std::net::UdpSocket::bind).map_err(|e| e.to_string())?;
+    quic_endpoint(pem, socket)
+}
+
+fn quic_endpoint(pem: &Pem, socket: std::net::UdpSocket) -> Result<quinn::Endpoint, String> {
+    let runtime = quinn::default_runtime().ok_or("no async runtime")?;
+    quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(quic_config(pem)?), socket, runtime)
+        .map_err(|e| e.to_string())
 }
 
 /// A socket for IPv6 alone, beside the one for IPv4. (On some systems it would take both.)
@@ -494,12 +546,14 @@ async fn connection(s: tokio::net::TcpStream, peer: SocketAddr, ctx: Arc<Ctx>) {
                 Some(rustls::ProtocolVersion::TLSv1_3) => "TLS 1.3",
                 _ => "TLS 1.2",
             };
-            let via = Via { way: Way::Tls, from, own, tls };
+            let shown = s.get_ref().1.peer_certificates().and_then(|c| c.first());
+            let cert = shown.and_then(|c| ring::digest::digest(&ring::digest::SHA256, c).as_ref().try_into().ok());
+            let via = Via { way: Way::Tls, from, own, tls, cert };
             let answer = move |req| answer(req, via, &ctx);
             if h2 { serve2(s, answer).await } else { serve(s, answer).await }
         }
     } else if here {
-        serve(s, move |req| answer(req, Via { way: Way::Here, from, own, tls: "" }, &ctx)).await;
+        serve(s, move |req| answer(req, Via { way: Way::Here, from, own, tls: "", cert: None }, &ctx)).await;
     } else {
         // (not sent on to https: the secret path would go out in the clear first, each time)
         serve(s, |_| {
@@ -611,7 +665,8 @@ async fn connection3(new: quinn::Incoming, ctx: Arc<Ctx>) {
         let ctx = ctx.clone();
         asked.spawn(tokio::time::timeout(ANSWER, async move {
             let Ok((req, mut to)) = req.resolve_request().await else { return };
-            let (head, body) = answer(req, Via { way: Way::Tls, from, own, tls: "TLS 1.3" }, &ctx).into_parts();
+            let (head, body) =
+                answer(req, Via { way: Way::Tls, from, own, tls: "TLS 1.3", cert: None }, &ctx).into_parts();
             if to.send_response(http::Response::from_parts(head, ())).await.is_ok() {
                 let body = http_body_util::BodyExt::collect(body).await.unwrap_or_default().to_bytes();
                 let _ = to.send_data(body).await;
@@ -749,6 +804,18 @@ fn page<B>(req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -> Answe
     if req.method() != http::Method::GET {
         return plain(405, "text/plain", "");
     }
+    // (after the secret address: to others there is nothing here)
+    if via.way == Way::Tls && !certified(&via, ctx) {
+        return match name {
+            "" => notice_page(
+                &tr("This device has no certificate"),
+                &tr(
+                    "RouteDock takes only devices with a certificate made on the PC: Settings > Remote access. Install it here, then restart the browser.",
+                ),
+            ),
+            _ => plain(if name == "ws" { 403 } else { 404 }, "text/plain", ""),
+        };
+    }
     let notice = ctx.notice.read().unwrap_or_else(|e| e.into_inner()).clone();
     if name == "ws" {
         return if notice.is_some() { plain(403, "text/plain", "") } else { upgrade(req, via, host, ctx) };
@@ -783,6 +850,13 @@ fn page<B>(req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -> Answe
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));
     }
     r
+}
+
+/// Whether the device may come in at all: it showed a certificate that is on the list, if one is needed.
+fn certified(via: &Via, ctx: &Ctx) -> bool {
+    let Some(known) = &ctx.certs else { return true };
+    let known = known.read().unwrap_or_else(|e| e.into_inner());
+    via.cert.is_some_and(|c| known.list.get(&crate::util::hex(&c)).is_some_and(|until| *until > crate::lock::now()))
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -844,12 +918,13 @@ fn upgrade<B>(mut req: http::Request<B>, via: Via, host: &str, ctx: &Arc<Ctx>) -
     let bare = host.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(host, |(h, _)| h);
     let named = trusted && !bare.starts_with('[') && bare.parse::<IpAddr>().is_err();
     let site = named.then(|| bare.to_ascii_lowercase());
+    let cert = via.cert.filter(|_| ctx.certs.is_some()).map(|c| crate::util::hex(&c));
     let (up, ctx) = (hyper::upgrade::on(&mut req), ctx.clone());
     tokio::spawn(async move {
         if let Ok(io) = up.await {
             talk(
                 io,
-                |tx, known| Peer { from: via.from, name, origin, site, own: via.own, tls: via.tls, tx, known },
+                |tx, known| Peer { from: via.from, name, origin, site, own: via.own, tls: via.tls, cert, tx, known },
                 &ctx,
             )
             .await;
@@ -994,7 +1069,8 @@ mod tests {
     fn server() -> (Server, Seen) {
         let seen = Seen::default();
         let to = seen.clone();
-        let s = Server::start(0, SECRET, &site(), None, false, Arc::new(move |e| to.lock().unwrap().push(e))).unwrap();
+        let s = Server::start(0, SECRET, &site(), None, false, None, Arc::new(move |e| to.lock().unwrap().push(e)))
+            .unwrap();
         (s, seen)
     }
 
@@ -1005,6 +1081,57 @@ mod tests {
         let mut out = vec![];
         let _ = s.read_to_end(&mut out);
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// accepts any certificate, offers `alpn`, and can be held to TLS 1.2
+    fn client(alpn: &[&[u8]], tls12_only: bool) -> Arc<rustls::ClientConfig> {
+        use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+        use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+        #[derive(Debug)]
+        struct Any(Vec<rustls::SignatureScheme>);
+        impl ServerCertVerifier for Any {
+            fn verify_server_cert(
+                &self,
+                _: &CertificateDer<'_>,
+                _: &[CertificateDer<'_>],
+                _: &ServerName<'_>,
+                _: &[u8],
+                _: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+            fn verify_tls12_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &rustls::DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn verify_tls13_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &rustls::DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                self.0.clone()
+            }
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let schemes = provider.signature_verification_algorithms.supported_schemes();
+        let versions: &[&rustls::SupportedProtocolVersion] =
+            if tls12_only { &[&rustls::version::TLS12] } else { &[&rustls::version::TLS13, &rustls::version::TLS12] };
+        let mut c = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Any(schemes)))
+            .with_no_client_auth();
+        c.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
+        Arc::new(c)
     }
 
     #[test]
@@ -1241,7 +1368,7 @@ mod tests {
         let names = ["pc.example".to_string(), "*.home.example".into()];
         let (cert, key) = dashcert::make_self_signed(&names, 60).unwrap();
         let pem = Pem { cert, key };
-        (Server::start(0, SECRET, &site(), Some(&pem), false, Arc::new(|_| {})).unwrap(), pem)
+        (Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap(), pem)
     }
 
     #[test]
@@ -1313,7 +1440,7 @@ mod tests {
         let mut own = rcgen::CertificateParams::new(vec!["pc.example".into()]).unwrap();
         own.distinguished_name.push(rcgen::DnType::CommonName, "pc.example");
         let pem = Pem { cert: own.signed_by(&key, &ca).unwrap().pem(), key: key.serialize_pem() };
-        let s = Server::start(0, SECRET, &site(), Some(&pem), false, Arc::new(|_| {})).unwrap();
+        let s = Server::start(0, SECRET, &site(), Some(&pem), false, None, Arc::new(|_| {})).unwrap();
         assert!(s.h3_on(), "{:?}", s.h3_error);
         let (own, path) = (std::net::Ipv4Addr::LOCALHOST.into(), format!("/{SECRET}/"));
         let offer = |host: &str| ask_tls(own, s.port, host, &path, "").unwrap().to_lowercase();
@@ -1323,7 +1450,7 @@ mod tests {
         assert!(no.h3_on() && !ask_tls(own, no.port, "pc.example", &path, "").unwrap().contains("alt-svc"));
 
         let picked = |alpn: &[&[u8]], old: bool| {
-            let config = crate::webui::tests::client(alpn, old);
+            let config = client(alpn, old);
             let mut c = rustls::ClientConnection::new(config, "localhost".try_into().unwrap()).unwrap();
             let mut tcp = TcpStream::connect((own, s.port)).unwrap();
             while c.is_handshaking() {
@@ -1339,7 +1466,7 @@ mod tests {
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let tls = crate::webui::tests::client(&[b"h3"], false);
+            let tls = client(&[b"h3"], false);
             let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
             let mut end = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
             end.set_default_client_config(quinn::ClientConfig::new(Arc::new(tls)));
@@ -1400,7 +1527,7 @@ mod tests {
     fn a_taken_ipv6_port_leaves_ipv4() {
         let Ok(held) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
         let port = held.local_addr().unwrap().port();
-        let Ok(s) = Server::start(port, SECRET, &site(), None, false, Arc::new(|_| {})) else { return };
+        let Ok(s) = Server::start(port, SECRET, &site(), None, false, None, Arc::new(|_| {})) else { return };
         assert!(s.v6_error.is_some());
         assert!(ask(port, &format!("/{SECRET}/"), &format!("127.0.0.1:{port}"), "").starts_with("HTTP/1.1 200"));
     }
@@ -1417,7 +1544,7 @@ mod tests {
                 to.lock().unwrap().push(from);
             }
         });
-        let s = Server::start(0, SECRET, &site(), Some(&pem), true, on).unwrap();
+        let s = Server::start(0, SECRET, &site(), Some(&pem), true, None, on).unwrap();
         // (as a card's engine comes)
         let page = ask_tls(lan, s.port, "pc.example", &format!("/{SECRET}/"), "").unwrap();
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
@@ -1437,7 +1564,7 @@ mod tests {
             }
             answer(
                 req.body(()).unwrap(),
-                Via { way: Way::Tls, from: [10, 0, 0, 1].into(), own: false, tls: "" },
+                Via { way: Way::Tls, from: [10, 0, 0, 1].into(), own: false, tls: "", cert: None },
                 &s.ctx,
             )
             .status()

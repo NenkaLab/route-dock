@@ -90,7 +90,7 @@ impl App {
         let settings = json!({
             "version": 3,
             "global": {"language": "en", "singbox_path": home.join("missing.exe").display().to_string(),
-                "sub_serve_secret": SECRETS[2], "web_ui_secret": SECRETS[3],
+                "sub_serve_secret": SECRETS[2], "web_ui_acme_cf_token": SECRETS[3],
                 "web_app_port_own": true, "web_app_port": port, "timeout": 60},
             "graph": {
                 "inbounds": [{"id": "a1", "name": "card", "inbound": {"type": "http", "host": "127.0.0.1",
@@ -195,16 +195,6 @@ impl App {
         self.rx = reader(&self.w, |r, tx| ipc::messages(r).for_each(|v| drop(tx.send(v))));
         self.pc_expect(is("hello"));
         self
-    }
-
-    /// Turns the dashboard on at `port`, kept there.
-    fn dashboard(&mut self, port: u16) {
-        let mut values = self.settings.clone();
-        (values["web_ui"], values["web_ui_port_auto"], values["web_ui_port"]) =
-            (json!(true), json!(false), json!(port));
-        values["web_ui_host"] = json!("127.0.0.1");
-        self.confirmed(json!({"cmd": "settings_save", "values": values}), &USER);
-        self.pc_expect(|v| v["settings"]["values"]["web_ui_url"].as_str().is_some_and(|u| !u.is_empty()));
     }
 
     /// What the PC's own editor holds in field `key` of block `id`.
@@ -463,7 +453,7 @@ fn a_browser_signs_in_and_does_only_what_it_may() {
         json!({"cmd": "connect", "from": "pc", "to": "a1"}),
         json!({"cmd": "ctl", "args": ["stop"]}),
         json!({"cmd": "web_app", "on": false}),
-        json!({"cmd": "web_ui_rotate"}),
+        json!({"cmd": "web_app_rotate"}),
         json!({"cmd": "lock_policy", "policy": {}}),
         json!({"cmd": "lock_disable", "kind": "password", "text": *USER}),
         json!({"cmd": "routines_save", "routines": []}),
@@ -741,33 +731,42 @@ fn lock_now_signs_the_browsers_out_too_when_asked_to() {
     app.end();
 }
 
-#[test]
-fn the_dashboard_and_the_web_app_share_a_port_one_at_a_time() {
-    let mut app = App::start("dash");
-    app.lock();
-    let port = app.port;
-    app.account("mina", &WORKS);
-    app.dashboard(port);
-    // the dashboard has it: the web app waits until told to take its place
-    app.confirmed(json!({"cmd": "web_app", "on": true}), &USER);
-    app.pc_expect(is("error"));
-    let told = app.pc_expect(is("settings"))["settings"]["values"].clone();
-    assert_eq!((&told["web_app"], &told["web_app_dashboard"]), (&json!("off"), &json!(true)));
-    app.confirmed(json!({"cmd": "web_app_instead"}), &USER);
-    let told = app.pc_expect(|v| v["settings"]["values"]["web_app"] == "on")["settings"]["values"].clone();
-    assert_eq!(told["web_ui"], false);
-    assert!(get(told["web_app_url"].as_str().unwrap()).contains("200 OK"));
+/// What a block's own menu offers in a browser.
+fn menu_of<'a>(hello: &'a Value, key: &str) -> Vec<&'a str> {
+    let node = hello["canvas"]["nodes"].as_array().unwrap().iter().find(|n| n["key"] == *key).unwrap();
+    node["menu"]["head"].as_array().unwrap().iter().filter_map(|i| i["action"].as_str()).collect()
+}
 
-    // the dashboard on a port of its own: both
-    let mut other = routedock_core::util::free_port().unwrap();
-    while other == port {
-        other = routedock_core::util::free_port().unwrap();
-    }
-    app.dashboard(other);
-    app.pc(json!({"cmd": "web_app", "on": true}));
-    for p in [port, other] {
-        assert!(TcpStream::connect(("127.0.0.1", p)).is_ok(), "{p}");
-    }
+#[test]
+fn a_browser_runs_a_routine_and_restarts_a_card() {
+    let mut app = App::start("routine");
+    app.lock();
+    let r = json!({"id": "n", "name": "Night",
+        "steps": [{"do": "profile", "name": "none there"}]});
+    app.confirmed(json!({"cmd": "routines_save", "routines": [r]}), &USER);
+    app.pc_expect(|v| v["settings"]["values"]["routines"][0]["name"] == "Night");
+    let url = app.web_on();
+    app.account("looker", &["see"]);
+
+    let mut b = Browser::open(&url);
+    let (_, hello) = b.sign_in("mina");
+    let names = &hello["settings"]["routine_names"];
+    assert_eq!((&names[0]["id"], &names[0]["name"], &names[1]), (&json!("n"), &json!("Night"), &Value::Null));
+    assert!(names[0]["steps"].is_null());
+    let menu = menu_of(&hello, "a1");
+    assert!(menu.contains(&"edit") && menu.contains(&"toggle") && !menu.contains(&"copy"), "{menu:?}");
+    // (it may run programs on the PC: confirmed each time)
+    b.send(json!({"cmd": "routine_run", "id": "n"}));
+    b.expect(is("lock_confirm"));
+    b.own_password();
+    app.pc_expect(|v| v["entries"][0]["message"].as_str().is_some_and(|m| m.contains("Night")));
+
+    let mut l = Browser::open(&url);
+    let (_, hello) = l.sign_in("looker");
+    assert!(hello["settings"]["routine_names"].is_null());
+    assert!(menu_of(&hello, "a1").is_empty());
+    l.refused(json!({"cmd": "routine_run", "id": "n"}));
+    l.refused(json!({"cmd": "node_action", "key": "a1", "action": "restart"}));
     app.end();
 }
 
@@ -832,7 +831,7 @@ fn the_settings_open_for_who_may_and_only_when_asked() {
     assert_eq!(open["settings"]["values"]["timeout"], 60);
     // one with anything it may not set is not taken at all
     for (key, value) in [
-        ("web_ui", json!(true)),
+        ("sub_serve", json!(true)),
         ("web_app_port", json!(1)),
         ("web_app_accounts", json!([])),
         ("log_dir", json!("C:/x")),
@@ -849,7 +848,7 @@ fn the_settings_open_for_who_may_and_only_when_asked() {
     b.expect(|v| v["ev"] == "settings" && v["settings"]["values"]["timeout"] == 77);
     let pc = app.pc_expect(|v| v["ev"] == "settings" && v["settings"]["values"]["timeout"] == 77);
     let now = &pc["settings"]["values"];
-    assert_eq!((&now["web_ui"], &now["web_app_port"]), (&json!(false), &json!(app.port)));
+    assert_eq!((&now["sub_serve"], &now["web_app_port"]), (&json!(false), &json!(app.port)));
     assert_eq!((&now["log_dir"], &now["run_as_admin"]), (&json!(""), &json!(false)));
     assert_eq!((&now["language"], &now["check_updates"]), (&json!(0), &json!(false)));
     // a backup now, where this PC keeps them
@@ -1251,6 +1250,10 @@ fn a_forgotten_password_is_only_a_mark() {
         app.accounts().iter().filter(|a| marks(a)).map(|a| a["user"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
     assert_eq!(forgot(&mut app), ["mina"]);
+    // an admin who comes later is told too
+    let mut late = Browser::open(&url);
+    late.sign_in("boss");
+    late.expect(|v| v["ev"] == "info" && v["message"] == "'mina' forgot the password");
     // the password is as it was, and using it takes the mark away
     b.own_password();
     b.expect(is("web_session"));
@@ -1450,14 +1453,29 @@ fn one_let_in_for_a_while_changes_nothing_by_itself() {
 
 /// A way for `Browser` to the app over HTTPS: takes one connection.
 fn through_tls(port: u16, name: &'static str, root: rustls::pki_types::CertificateDer<'static>) -> TcpStream {
+    through_tls_with(port, name, root, None)
+}
+
+type Shown = (rustls::pki_types::CertificateDer<'static>, rustls::pki_types::PrivateKeyDer<'static>);
+
+/// ... of a device that shows this certificate.
+fn through_tls_with(
+    port: u16,
+    name: &'static str,
+    root: rustls::pki_types::CertificateDer<'static>,
+    shown: Option<Shown>,
+) -> TcpStream {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(root).unwrap();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_root_certificates(roots);
+    let config = match shown {
+        Some((cert, key)) => config.with_client_auth_cert(vec![cert], key).unwrap(),
+        None => config.with_no_client_auth(),
+    };
     let mut tls = rustls::ClientConnection::new(Arc::new(config), name.try_into().unwrap()).unwrap();
     let mut far = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let door = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1465,7 +1483,8 @@ fn through_tls(port: u16, name: &'static str, root: rustls::pki_types::Certifica
     let mut near = door.accept().unwrap().0;
     std::thread::spawn(move || {
         let soon = Some(Duration::from_millis(3));
-        (near.set_read_timeout(soon).unwrap(), far.set_read_timeout(soon).unwrap());
+        near.set_read_timeout(soon).unwrap();
+        far.set_read_timeout(soon).unwrap();
         let quiet =
             |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
         let mut b = [0; 16384];
@@ -1574,7 +1593,9 @@ fn an_account_changes_its_password_and_sees_its_browsers() {
     app.lock();
     let url = app.web_on();
     let (mut b, mut other, mut boss) = (Browser::open(&url), Browser::open(&url), Browser::open(&url));
-    (b.sign_in("mina"), other.sign_in("mina"), boss.sign_in("boss"));
+    b.sign_in("mina");
+    other.sign_in("mina");
+    boss.sign_in("boss");
     b.send(json!({"cmd": "web_me"}));
     let me = b.expect(is("web_me"));
     let all = me["sessions"].as_array().unwrap();
@@ -1702,5 +1723,97 @@ fn a_passkey_signs_in_where_the_certificate_is_trusted() {
     let v = sign(&mut c, &device, &device.id);
     c.send(v);
     assert_eq!(c.expect(is("web"))["admin"], "open");
+    app.end();
+}
+
+/// What a `.p12` file holds, as `openssl` reads it.
+fn unpacked(file: &std::path::Path, password: &str) -> Option<Shown> {
+    use rustls::pki_types::pem::PemObject;
+    let out = std::process::Command::new("openssl")
+        .args(["pkcs12", "-nodes", "-passin", &format!("pass:{password}"), "-in"])
+        .arg(file)
+        .output()
+        .ok()?;
+    let cert = rustls::pki_types::CertificateDer::from_pem_slice(&out.stdout).expect("a certificate");
+    Some((cert, rustls::pki_types::PrivateKeyDer::from_pem_slice(&out.stdout).expect("its key")))
+}
+
+#[test]
+fn a_device_needs_a_certificate_made_here_when_asked_to() {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let mut app = App::start("certs");
+    app.lock();
+    let url = app.web_on();
+    let path = url.split_once("://").unwrap().1.split_once('/').unwrap().1.to_string();
+    app.set(&[("web_app_remote", json!(true)), ("web_ui_tls", json!(1)), ("web_ui_cert_names", json!("rd.example"))]);
+    let own = std::fs::read(app.home.join("certs").join("dashboard-self.crt"));
+    let own = own.or_else(|_| std::fs::read(app.home.join("dashboard-self.crt"))).expect("the certificate");
+    let root = CertificateDer::from_pem_slice(&own).unwrap();
+    let origin = format!("https://rd.example:{}", app.port);
+
+    // not before there is one: nobody could come in
+    app.confirmed(json!({"cmd": "web_app_certs", "on": true}), &USER);
+    app.pc_expect(is("web_account_error"));
+    let file = app.home.join("phone.p12");
+    app.confirmed(json!({"cmd": "web_app_cert_make", "name": "Phone", "path": file}), &USER);
+    let made = app.pc_expect(is("web_cert_made"));
+    let password = made["password"].as_str().unwrap().to_string();
+    app.does(json!({"cmd": "web_app_certs", "on": true}));
+    let list = app.values()["web_app_cert_list"].clone();
+    assert!(list[0]["name"] == "Phone" && list[0]["over"] == false && !app.values().to_string().contains(&password));
+
+    let get = |shown: Option<Shown>, what: &str| {
+        let mut s = through_tls_with(app.port, "rd.example", root.clone(), shown);
+        write!(s, "GET /{path}{what} HTTP/1.1\r\nHost: rd.example:{}\r\nConnection: close\r\n\r\n", app.port).unwrap();
+        let mut said = vec![];
+        let _ = s.read_to_end(&mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    };
+    let socket = |shown: Option<Shown>| {
+        let mut s = through_tls_with(app.port, "rd.example", root.clone(), shown);
+        write!(
+            s,
+            "GET /{path}ws HTTP/1.1\r\nHost: rd.example:{}\r\nOrigin: {origin}\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            app.port
+        )
+        .unwrap();
+        let mut b = [0; 12];
+        s.read_exact(&mut b).unwrap();
+        String::from_utf8_lossy(&b).into_owned()
+    };
+    // without one, or with one of somebody else's authority under the same name: the fixed page alone
+    let (other, theirs) = {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["Phone".to_string()]).unwrap().self_signed(&key).unwrap();
+        (cert.der().clone(), key.serialize_der())
+    };
+    let other = || Some((other.clone(), rustls::pki_types::PrivateKeyDer::try_from(theirs.clone()).unwrap()));
+    for shown in [None, other()] {
+        let page = get(shown, "");
+        assert!(page.starts_with("HTTP/1.1 503") && !page.contains("<script"), "{page}");
+    }
+    assert!(get(None, "index.html").starts_with("HTTP/1.1 404"));
+    assert!(socket(None).ends_with("403") && socket(other()).ends_with("403"));
+    // this PC needs none
+    Browser::open(&url).sign_in("mina");
+
+    let Some(shown) = unpacked(&file, &password) else { return app.end() };
+    let with = || Some((shown.0.clone(), shown.1.clone_key()));
+    assert!(get(with(), "").starts_with("HTTP/1.1 200"));
+    let at = through_tls_with(app.port, "rd.example", root.clone(), with());
+    let mut b = Browser::at(at, &origin, &path, TestKey::new());
+    b.sign_in("mina");
+    // taken back: out at once, and not in again
+    app.does(json!({"cmd": "web_app_cert_remove", "id": list[0]["id"]}));
+    b.expect(is("web_closed"));
+    let page = {
+        let mut s = through_tls_with(app.port, "rd.example", root.clone(), with());
+        write!(s, "GET /{path} HTTP/1.1\r\nHost: rd.example:{}\r\nConnection: close\r\n\r\n", app.port).unwrap();
+        let mut said = vec![];
+        let _ = s.read_to_end(&mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    };
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
     app.end();
 }

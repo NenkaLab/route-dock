@@ -3,6 +3,7 @@
 
 use crate::lock::{self, Keys};
 use crate::pake::{self, clean_user};
+use crate::webcert::{Authority, File, Issued, Known};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -147,6 +148,9 @@ pub struct Accounts {
     pub list: Vec<Account>,
     pub joins: Vec<Join>,
     pub devices: Vec<Device>,
+    /// certificates for devices, and who issues them
+    authority: Authority,
+    pub certs: Vec<Issued>,
     #[serde(skip)]
     path: PathBuf,
     /// the file is there and could not be read: it is not written over
@@ -244,6 +248,18 @@ impl Accounts {
 
     pub fn device_mut(&mut self, key: &str) -> Option<&mut Device> {
         self.devices.iter_mut().find(|d| d.key == key && !key.is_empty())
+    }
+
+    /// A certificate for the device `name`: the file for it is not kept.
+    pub fn issue(&mut self, name: &str) -> Result<File, String> {
+        let (issued, file) = self.authority.issue(name, lock::now())?;
+        self.certs.push(issued);
+        Ok(file)
+    }
+
+    pub fn known_certs(&self) -> Known {
+        let list = self.certs.iter().map(|c| (c.sha256.clone(), c.until)).collect();
+        Known { subject: self.authority.subject(), list }
     }
 
     /// Whether anybody can sign in.

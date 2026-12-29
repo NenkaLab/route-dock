@@ -5,6 +5,7 @@
 
 mod accounts;
 mod asks;
+mod certs;
 mod own;
 
 use super::*;
@@ -19,8 +20,8 @@ use std::net::IpAddr;
 
 pub(super) use accounts::COMMANDS as ACCOUNT_CMDS;
 pub(super) use asks::COMMANDS as ASK_CMDS;
+pub(super) use certs::COMMANDS as CERT_CMDS;
 
-/// the dashboard's port too: one of them at a time, unless this one is given its own
 pub(super) const PORT: u16 = 8892;
 /// browsers that have not signed in: all of them, and at one address
 const STRANGERS: usize = 32;
@@ -76,7 +77,9 @@ const FREE: [(&str, Right); 30] = [
 const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [(&str, Right); 42] = [
+const CHANGES: [(&str, Right); 43] = [
+    // (it may run programs here)
+    ("routine_run", Right::Run),
     ("web_me_password", Right::See),
     ("web_me_code", Right::See),
     ("web_me_code_off", Right::See),
@@ -131,7 +134,7 @@ fn right_of(list: &[(&str, Right)], cmd: &str) -> Option<Right> {
 }
 
 /// A block's menu: what runs, and what changes the board.
-const RUNS: [&str; 6] = ["edit", "toggle", "latency", "speed", "exit_ip", "fill"];
+const RUNS: [&str; 7] = ["edit", "toggle", "restart", "latency", "speed", "exit_ip", "fill"];
 const EDITS: [&str; 8] =
     ["duplicate", "delete", "disconnect", "cut", "wireless.repair", "relay.fold", "relay.open", "rename"];
 const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
@@ -207,7 +210,7 @@ const LOOKS: [&str; 7] =
     ["language", "theme", "theme_color", "canvas_minimap", "flow_fins", "log_font_size", "tech_terms"];
 
 /// Settings the admin sees and changes in a browser. No folders, programs, addresses, passwords, nor anything of the
-/// lock, the web app or the dashboard.
+/// lock or the web app.
 const SETTINGS: [&str; 22] = [
     "close_exits",
     "check_updates",
@@ -353,6 +356,8 @@ pub(super) struct WebApp {
     sessions: HashMap<String, Session>,
     pub(super) accounts: Accounts,
     asks: asks::Asks,
+    /// devices whose certificate was said to run out
+    certs_told: std::collections::HashSet<String>,
     /// passkeys alone may be used, and cannot
     stuck: bool,
     /// who asked for an account or a password and was not looked at in the asking window yet
@@ -393,7 +398,7 @@ const BESIDE: [&str; 3] = ["app_on", "themes", "languages"];
 const BESIDE_ADMIN: [&str; 5] =
     ["backup_busy", "log_backup_last", "settings_backup_last", "windows", "startup_supported"];
 
-fn web_settings(v: &Value, admin: bool) -> Value {
+fn web_settings(v: &Value, rights: &[Right], admin: bool) -> Value {
     let closed = !admin;
     let mut beside = BESIDE.to_vec();
     if admin {
@@ -405,6 +410,15 @@ fn web_settings(v: &Value, admin: bool) -> Value {
         keys.extend(SETTINGS);
     }
     out["values"] = pick(&v["values"], &keys);
+    let of = &v["values"];
+    let has = |k: &str, id: &Value| of[k].as_array().is_some_and(|a| a.contains(id));
+    let routines = (of["routines"].as_array().into_iter().flatten()).map(|r| {
+        json!({"id": r["id"], "name": r["name"], "active": has("routines_active", &r["id"]),
+            "running": has("routines_running", &r["id"])})
+    });
+    if rights.contains(&Right::Run) {
+        out["routine_names"] = json!(routines.collect::<Vec<_>>());
+    }
     (out["closed"], out["web"]) = (json!(closed), json!(SETTINGS));
     out
 }
@@ -462,7 +476,7 @@ impl Words {
 
 fn action_right(action: &str) -> Option<Right> {
     Some(match action {
-        "toggle" => Right::Run,
+        "toggle" | "restart" => Right::Run,
         "latency" | "speed" | "exit_ip" => Right::Test,
         a if menu_allows(a) => Right::Edit,
         _ => return None,
@@ -473,12 +487,13 @@ fn menu_allows(action: &str) -> bool {
     RUNS.contains(&action) || EDITS.contains(&action) || EDITS_OF.iter().any(|p| action.starts_with(p))
 }
 
-fn web_canvas(v: &Value) -> Value {
+fn web_canvas(v: &Value, rights: &[Right]) -> Value {
+    let may = |i: &Value| action_right(i["action"].as_str().unwrap_or("")).is_some_and(|r| rights.contains(&r));
     let mut out = v.clone();
     for n in out["nodes"].as_array_mut().into_iter().flatten() {
         for part in ["head", "sub"] {
             if let Some(items) = n["menu"][part].as_array_mut() {
-                items.retain(|i| menu_allows(i[0].as_str().or(i["key"].as_str()).unwrap_or("")));
+                items.retain(may);
             }
         }
     }
@@ -492,13 +507,13 @@ fn shown(v: &Value, rights: &[Right], admin: bool, acting: bool) -> Option<Value
         "hello" | "graph" => {
             let mut out = pick(v, &PARTS);
             if v["settings"].is_object() {
-                out["settings"] = web_settings(&v["settings"], admin);
+                out["settings"] = web_settings(&v["settings"], rights, admin);
             }
             if admin && v["about"].is_object() {
                 out["about"] = web_about(&v["about"]);
             }
             if v["canvas"].is_object() {
-                out["canvas"] = web_canvas(&v["canvas"]);
+                out["canvas"] = web_canvas(&v["canvas"], rights);
             }
             // (blocks kept for later can hold servers; they are made and used on the PC)
             for k in ["snippets", "prefabs"] {
@@ -514,7 +529,7 @@ fn shown(v: &Value, rights: &[Right], admin: bool, acting: bool) -> Option<Value
             }
             out
         }
-        "settings" => json!({"ev": "settings", "settings": web_settings(&v["settings"], admin)}),
+        "settings" => json!({"ev": "settings", "settings": web_settings(&v["settings"], rights, admin)}),
         "form" => web_form(v),
         "about" if !admin => return None,
         "about" => json!({"ev": "about", "about": web_about(&v["about"])}),
@@ -663,7 +678,7 @@ impl Controller {
         (!self.lock.enabled || !lock::enabled_in(&self.lock_dir())).then_some("lock")
     }
 
-    /// The server as the settings say. Called before the dashboard's, which gives way on the same port.
+    /// The server as the settings say.
     pub(super) fn apply_webapp(&mut self) {
         self.webapp.failed.clear();
         self.webapp.retry = None;
@@ -674,18 +689,6 @@ impl Controller {
             return;
         }
         let port = self.web_app_port();
-        if self.glob["web_ui"] == json!(true)
-            && self.glob["web_ui_port"].as_u64() == Some(u64::from(port))
-            && self.glob["web_ui_port_auto"] != json!(true)
-        {
-            self.glob.insert("web_ui".into(), json!(false));
-            self.glob_saved();
-            self.web_note(Level::Warn, &tr("The web dashboard was turned off: the web app uses its port"));
-        }
-        // (also one turned off just now: it lets go of the port here, not after)
-        if self.webui.as_ref().is_some_and(|s| s.port == port) {
-            self.webui = None;
-        }
         if self.glob["web_app_secret"].as_str().unwrap_or("").is_empty() {
             self.glob.insert("web_app_secret".into(), json!(routedock_core::util::random_hex(16)));
             self.glob_saved();
@@ -693,11 +696,14 @@ impl Controller {
         let secret = self.glob["web_app_secret"].as_str().unwrap_or("").to_string();
         let pem = self.web_app_cert();
         let cards_only = self.glob["web_app_cards_only"] == json!(true);
+        // (nothing to show one over without HTTPS)
+        let certs = self.web_certs_known().filter(|_| pem.is_some());
         let same = |s: &Server| {
             s.port == port
                 && s.secret() == secret
                 && s.open_to_others() == pem.is_some()
                 && s.cards_only() == cards_only
+                && s.asks_certs() == certs.is_some()
         };
         if !self.webapp.server.as_ref().is_some_and(same) {
             self.web_app_sign_out_all();
@@ -714,7 +720,7 @@ impl Controller {
                     })),
                 });
             });
-            match Server::start(port, &secret, &web_folder(), pem.as_ref(), cards_only, on) {
+            match Server::start(port, &secret, &web_folder(), pem.as_ref(), cards_only, certs, on) {
                 Ok(s) => {
                     s.set_robots(self.config_path.with_file_name("robots.txt"));
                     if let Some(e) = &s.v6_error {
@@ -775,7 +781,7 @@ impl Controller {
         self.webapp.server.as_ref().filter(|s| s.open_to_others()).map(|s| s.h3_on())
     }
 
-    /// The certificate for other devices, the dashboard's too (None: this PC only). When it cannot be read they are
+    /// The certificate for other devices (None: this PC only). When it cannot be read they are
     /// shut out: a self-signed one in its place would teach to click through the warning that tells of an attack.
     fn web_app_cert(&mut self) -> Option<Pem> {
         let before = std::mem::take(&mut self.webapp.shut);
@@ -836,12 +842,10 @@ impl Controller {
             return;
         }
         let lacks = self.web_app_lacks();
-        if self.web_app_state() == "on" {
-            if lacks.is_some() {
-                self.glob.insert("web_app".into(), json!("stopped"));
-                self.glob_saved();
-                self.web_note(Level::Warn, &tr("The web app stopped: the app lock was turned off"));
-            }
+        if self.web_app_state() == "on" && lacks.is_some() {
+            self.glob.insert("web_app".into(), json!("stopped"));
+            self.glob_saved();
+            self.web_note(Level::Warn, &tr("The web app stopped: the app lock was turned off"));
         }
         if self.web_app_state() == "stopped" {
             self.web_app_close_all();
@@ -866,6 +870,7 @@ impl Controller {
         } else if let Some(s) = &self.webapp.server {
             s.set_notice(None);
         }
+        self.web_certs_look();
         // (a certificate that ran out, or another: nobody gets in by a password instead)
         let stuck = self.webapp.server.is_some()
             && self.web_app_state() == "on"
@@ -905,7 +910,7 @@ impl Controller {
             if routedock_core::webapp::port_taken(self.web_app_port(), others) {
                 self.webapp.retry = Some(Instant::now() + PORT_AGAIN);
             } else {
-                self.apply_webui();
+                self.apply_webapp();
                 self.send_settings();
             }
         }
@@ -1153,6 +1158,7 @@ impl Controller {
         let _ = w.tell(hello);
         if rights.contains(&Right::Approve) {
             self.web_asks_to(n);
+            self.web_missed_told(n);
         }
     }
 
@@ -1455,25 +1461,28 @@ impl Controller {
         self.webapp.server.as_ref().map_or("", Server::build)
     }
 
-    /// The settings page of this PC's window: "web_app" {on}, "web_app_instead" (of the dashboard), a new address,
+    /// The settings page of this PC's window: "web_app" {on}, a new address,
     /// everybody signed out.
     pub(super) fn web_app_set(&mut self, n: u64, cmd: &str, v: &Value) {
         match cmd {
-            "web_app" | "web_app_instead" => {
-                if v["on"] == json!(false) && cmd == "web_app" {
+            "web_app" => {
+                if v["on"] == json!(false) {
                     self.glob.insert("web_app".into(), json!("off"));
-                } else if let Err(e) = self.web_app_can(cmd == "web_app_instead") {
+                } else if let Err(e) = self.web_app_can() {
                     self.send_to(n, &json!({"ev": "error", "message": e}));
                     return self.send_settings();
                 } else {
-                    if cmd == "web_app_instead" {
-                        self.glob.insert("web_ui".into(), json!(false));
-                    }
                     self.glob.insert("web_app".into(), json!("on"));
                 }
                 self.glob_saved();
                 let on = self.web_app_state() == "on";
                 self.web_note(Level::Setting, &tr(if on { "Web app turned on" } else { "Web app turned off" }));
+            }
+            // (the user was told that the dashboard is gone)
+            "web_app_told" => {
+                self.glob.insert("web_ui".into(), json!(false));
+                self.glob_saved();
+                return self.send_settings();
             }
             "web_app_rotate" => {
                 self.glob.insert("web_app_secret".into(), json!(""));
@@ -1496,6 +1505,12 @@ impl Controller {
                 self.web_app_look();
                 return self.send_settings();
             }
+            c if CERT_CMDS.contains(&c) => {
+                let told = self.web_certs_set(c, v);
+                let told = told.unwrap_or_else(|e| json!({"ev": "web_account_error", "code": "cert", "message": e}));
+                self.send_to(n, &told);
+                return self.send_settings();
+            }
             c if ASK_CMDS.contains(&c) => {
                 match self.web_asks_set(c, v) {
                     Ok(()) => self.send_to(n, &json!({"ev": "web_account_done"})),
@@ -1507,25 +1522,21 @@ impl Controller {
             }
             _ => return,
         }
-        self.apply_webui();
+        self.apply_webapp();
         self.send_settings();
     }
 
     /// Why it cannot be turned on now.
-    fn web_app_can(&self, instead: bool) -> Result<(), String> {
+    fn web_app_can(&self) -> Result<(), String> {
         let port = self.web_app_port();
         if let Some(what) = self.web_app_lacks() {
             return Err(web_app_needs(what));
-        }
-        if !instead && self.webui.as_ref().is_some_and(|s| s.port == port) {
-            return Err(tr("The web dashboard is using that port"));
         }
         self.web_app_port_free(port, self.glob["web_app_remote"] == json!(true))
     }
 
     pub(super) fn web_app_port_free(&self, port: u16, others: bool) -> Result<(), String> {
-        let ours = self.webapp.server.as_ref().is_some_and(|s| s.port == port)
-            || self.webui.as_ref().is_some_and(|s| s.port == port);
+        let ours = self.webapp.server.as_ref().is_some_and(|s| s.port == port);
         if let Some(card) = self.card_on_port(port) {
             let msg = tr("The card '{name}' uses port {port}");
             return Err(msg.replace("{name}", &card).replace("{port}", &port.to_string()));
@@ -1549,8 +1560,6 @@ impl Controller {
     /// What this PC's settings page shows of it.
     pub(super) fn web_app_values(&self) -> Map<String, Value> {
         let lacks = self.web_app_lacks();
-        let port = self.web_app_port();
-        let busy = self.webapp.server.is_none() && self.webui.as_ref().is_some_and(|s| s.port == port);
         let note = match (self.web_app_state(), lacks) {
             ("stopped", None) => tr("Stopped, as the app lock was turned off. Turn it on again to use it"),
             (_, Some(what)) => web_app_needs(what),
@@ -1560,7 +1569,7 @@ impl Controller {
         let (url, far) = if on { (self.web_app_url(), self.web_app_url_far()) } else { Default::default() };
         let v = json!({
             "web_app": self.web_app_state(), "web_app_can": lacks.is_none(), "web_app_note": note,
-            "web_app_url": url, "web_app_url_far": far, "web_app_dashboard": busy,
+            "web_app_url": url, "web_app_url_far": far,
             "web_app_remote": self.glob["web_app_remote"], "web_app_cards_only": self.glob["web_app_cards_only"],
             "web_app_shut": self.webapp.shut, "web_app_accounts": self.web_accounts_json(),
             "web_app_first": self.webapp.accounts.error.is_none() && !self.webapp.accounts.any(),
@@ -1571,6 +1580,7 @@ impl Controller {
             "web_app_passkeys_can": self.web_passkeys_can(), "web_app_passkeys_admin": self.web_passkeys_admin(),
             "web_app_devices": self.glob["web_app_devices"], "web_app_device_list": self.web_devices_json(),
             "web_app_temp": config::WEB_APP_TEMP.iter().position(|m| self.glob["web_app_temp"] == json!(m)).unwrap_or(1),
+            "web_app_certs": self.glob["web_app_certs"], "web_app_cert_list": self.web_certs_json(),
             "web_app_asks": self.web_window_asks(),
             "web_app_browsers": self.web_app_browsers(),
             "web_app_port_own": self.glob["web_app_port_own"], "web_app_port": self.glob["web_app_port"],
@@ -1677,7 +1687,8 @@ mod tests {
     #[test]
     fn settings_only_for_the_admin_and_never_all() {
         let v = json!({"ev": "settings", "settings": {"app_on": true, "data_dir": "C:\\x", "values": {
-            "theme": 1, "timeout": 60, "web_ui_url": "http://secret", "sub_serve_url": "x", "log_dir": "C:\\x"}}});
+            "theme": 1, "timeout": 60, "web_ui_url": "http://secret", "sub_serve_url": "x", "log_dir": "C:\\x",
+            "routines": [{"id": "n", "name": "Night", "steps": [{"do": "program", "path": "C:\\x"}]}]}}});
         let about = json!({"ev": "about", "about": {"version": "1", "app_dir": "C:\\x", "engines": [["e", "C:\\x\\e.exe", "2"], ["f", null, null]]}});
         assert!(shown(&about, ALL, false, true).is_none());
         assert_eq!(
@@ -1685,11 +1696,16 @@ mod tests {
             json!({"version": "1", "engines": [["e", "", "2"], ["f", null, null]]})
         );
         let plain = shown(&v, ALL, false, false).unwrap();
-        assert_eq!(plain["settings"], json!({"app_on": true, "values": {"theme": 1}, "closed": true, "web": SETTINGS}));
+        assert_eq!(
+            plain["settings"],
+            json!({"app_on": true, "values": {"theme": 1}, "routine_names": plain["settings"]["routine_names"], "closed": true, "web": SETTINGS})
+        );
+        let names = plain["settings"]["routine_names"].clone();
+        assert!(names[0]["name"] == "Night" && names[0]["steps"].is_null());
         let admin = shown(&v, ALL, true, false).unwrap();
         assert_eq!(
             admin["settings"],
-            json!({"app_on": true, "values": {"theme": 1, "timeout": 60}, "closed": false, "web": SETTINGS})
+            json!({"app_on": true, "values": {"theme": 1, "timeout": 60}, "routine_names": names, "closed": false, "web": SETTINGS})
         );
     }
 

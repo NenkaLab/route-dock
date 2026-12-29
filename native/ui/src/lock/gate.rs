@@ -87,15 +87,19 @@ impl LockGate {
 
     /// "lock", "lock_confirm", "lock_otp" and "lock_error" from the core.
     pub fn core_event(&mut self, v: &Value, cx: &mut Context<Self>) {
-        let state = LockState::parse(&v["lock"], Place::Window);
-        let (locked, enabled) = (state.locked, state.enabled);
-        self.enabled = enabled;
-        self.form.update(cx, |f, cx| f.set_state(state, cx));
-        if locked && !self.locked() {
-            self.open(Asks::Unlock, cx);
-        } else if !locked && self.locked() {
-            self.leave(cx);
+        // (an answer without the lock's state says nothing about it: the door stays as it is)
+        let state = v["lock"].is_object().then(|| LockState::parse(&v["lock"], Place::Window));
+        if let Some(state) = state {
+            let (locked, enabled) = (state.locked, state.enabled);
+            self.enabled = enabled;
+            self.form.update(cx, |f, cx| f.set_state(state, cx));
+            if locked && !self.locked() {
+                self.open(Asks::Unlock, cx);
+            } else if !locked && self.locked() {
+                self.leave(cx);
+            }
         }
+        let (locked, enabled) = (self.locked(), self.enabled);
         let open = self.asks.is_some() && !self.leaving;
         if self.door.update(cx, |d, cx| d.core_event(v, cx)) {
             return cx.notify();
@@ -326,6 +330,16 @@ mod tests {
     fn after(cx: &mut VisualTestContext, t: Duration) {
         cx.executor().advance_clock(t);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_answer_without_the_lock_s_state_opens_nothing(cx: &mut TestAppContext) {
+        let (gate, _, _, cx) = open(cx);
+        tell(&gate, json!({"ev": "lock", "lock": lock(true, 0)}), cx);
+        for what in ["forgot", "join"] {
+            tell(&gate, json!({"ev": "lock_told", "what": what}), cx);
+            assert!(gate.read_with(cx, |g, _| g.locked() && !g.can_lock()));
+        }
     }
 
     #[gpui::test]

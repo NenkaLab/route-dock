@@ -1,4 +1,4 @@
-//! The rows only Remote access has: an address with its buttons, a password's box, a file's box, the key file.
+//! The rows only Remote access has: an address with its buttons, a token's box, a file's box.
 
 use std::path::PathBuf;
 
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{SettingsPage, Tell, actions::one_path};
 use crate::{
-    ui::{Button, ButtonStyle, FilterChip, IconButton, ListItem, RowAction, field},
+    ui::{FilterChip, IconButton, ListItem, field},
     work::settings::{Row, remote::Address},
 };
 
@@ -29,7 +29,7 @@ impl SettingsPage {
             cx.emit(Tell(json!({"ev": "show_text", "text": copied})));
         }));
         // (a phone has no use for this PC's own address)
-        let qr = (which == Address::Dashboard || row.key == "web_app_url_far").then(|| {
+        let qr = (row.key == "web_app_url_far").then(|| {
             button("qr", "qr_code", "QR code").on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(Tell(json!({"ev": "show_qr", "title": which.title(), "text": shown})));
             }))
@@ -55,51 +55,15 @@ impl SettingsPage {
         ])
     }
 
-    /// The key file: one is made (saved where the user says), or the one there is stops working.
-    pub(super) fn key_file(&self, row: Row, set: bool, cx: &Context<Self>) -> ListItem {
-        let make = Button::new("make-key", tr("Make key file")).style(ButtonStyle::Tonal).icon("key").on_click(
-            cx.listener(|_, _, _, cx| {
-                let start = std::env::home_dir().unwrap_or_default();
-                let path = cx.prompt_for_new_path(&start, Some("routedock-dashboard.key"));
-                cx.spawn(async move |this, cx| {
-                    let Some(path) = path.await.ok().and_then(Result::ok).flatten() else { return };
-                    let _ = this.update(cx, |this, _| {
-                        this.send(json!({"cmd": "web_ui_key_make", "path": path.to_string_lossy()}));
-                    });
-                })
-                .detach();
-            }),
-        );
-        let clear = set.then(|| self.clear_button("key", &row.label, cx));
-        ListItem::new(format!("set-{}", row.key), row.label)
-            .mark(self.find.mark(row.key))
-            .wrap()
-            .supporting(row.desc)
-            .actions([Some(RowAction::from(make)), clear.map(RowAction::from)].into_iter().flatten())
-    }
-
-    /// Takes the password or the key file (`what`) away, once asked.
-    fn clear_button(&self, what: &'static str, label: &str, cx: &Context<Self>) -> IconButton {
-        let label = label.to_string();
-        IconButton::new(format!("clear-{what}"), "delete", format!("{}: {label}", tr("Remove"))).on_click(cx.listener(
-            move |this, _, window, cx| {
-                let command = json!({"cmd": "web_ui_auth_clear", "what": what});
-                this.ask(format!("{label}: {}?", tr("Remove")), tr("Remove"), command, window.focused(cx), cx);
-            },
-        ))
-    }
-
-    /// A box for something never shown again; with a button that takes away what is saved.
-    pub(super) fn secret(&mut self, row: &Row, clear: Option<&'static str>, cx: &mut Context<Self>) -> AnyElement {
+    /// A box for something never shown again.
+    pub(super) fn secret(&mut self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let field = self.field(row, cx);
-        let wrong = self.settings.value(row.key).is_null() && self.settings.edited(row.key);
-        let help = if wrong { tr("The dashboard password needs at least 8 characters") } else { row.desc.clone() };
         field.update(cx, |f, _| {
             f.set_secret(true);
             f.set_label(row.label.clone());
-            f.set_supporting(Some(SharedString::from(help)).filter(|h| !h.is_empty()), wrong);
+            f.set_supporting(Some(SharedString::from(row.desc.clone())).filter(|h| !h.is_empty()), false);
         });
-        beside(field, clear.map(|what| self.clear_button(what, &row.label, cx)))
+        field.into_any_element()
     }
 
     /// A file's path, typed or chosen.

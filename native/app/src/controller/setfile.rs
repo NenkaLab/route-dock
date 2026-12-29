@@ -8,19 +8,20 @@ use routedock_core::setfile::{self, Content, Counts, Error, Meta, Named, Payload
 use std::io::Read;
 
 /// Settings that stay as they are here, whatever the file says: programs RouteDock would start (a file from
-/// somebody else could name any), who is signed in to this PC's dashboard, and whether this PC can be reached by the web
+/// somebody else could name any), and whether this PC can be reached by the web
 /// app.
-const KEPT: [&str; 16] = [
+const KEPT: [&str; 17] = [
     "web_app_join",
     "web_app_join_day",
     "web_app_join_until",
     "web_app_devices",
+    "web_app_certs",
     "web_app_temp",
     "web_app_passkeys",
     "web_app_otp",
     "singbox_path",
     "hysteria_path",
-    "web_ui_sessions",
+    "web_ui",
     "web_app",
     "web_app_secret",
     "web_app_port",
@@ -191,7 +192,6 @@ fn cautions(global: &Map<String, Value>, graph: &Map<String, Value>, unknown: &[
         );
     }
     for (key, text) in [
-        ("web_ui", "The web dashboard is on, with the file's sign-in"),
         ("sub_serve", "The subscription for other devices is on"),
         ("run_as_admin", "RouteDock will run as administrator"),
     ] {

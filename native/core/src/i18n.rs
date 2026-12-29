@@ -271,7 +271,7 @@ fn again(text: &str, keys: &[String], src: &HashMap<String, String>, depth: u32)
         if !text.contains(sep) {
             continue;
         }
-        // (pieces in a row that a key makes together come first: "Web dashboard: {msg}" holds a ": ")
+        // (pieces in a row that a key makes together come first: "Firewall: {msg}" holds a ": ")
         let parts: Vec<&str> = text.split(sep).collect();
         let (mut out, mut i) = (Vec::new(), 0);
         while i < parts.len() {
@@ -328,15 +328,14 @@ mod tests {
         // (a line made of pieces, one of them a value made with another string)
         let (text, keys) = in_language("ko", || {
             let msg = tr("Started '{name}'").replace("{name}", "A");
-            let line =
-                format!("{} · B: {}", tr("Speed test failed"), tr("Web dashboard: {msg}").replace("{msg}", &msg));
+            let line = format!("{} · B: {}", tr("Speed test failed"), tr("Firewall: {msg}").replace("{msg}", &msg));
             let keys = recent_for(&line);
             (line, keys)
         });
         assert!(!keys.is_empty(), "{keys:?}");
         assert_eq!(
             in_language("en", || retranslate(&text, &keys, "ko")),
-            "Speed test failed · B: Web dashboard: Started 'A'"
+            "Speed test failed · B: Firewall: Started 'A'"
         );
     }
 

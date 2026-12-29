@@ -332,7 +332,7 @@ impl MyAccount {
         let press = move |f: fn(&mut Self, &mut Context<Self>)| {
             let this = this.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                let _ = this.update(cx, |p, cx| f(p, cx));
+                let _ = this.update(cx, f);
             }
         };
         let body = self.body(&page, cx);

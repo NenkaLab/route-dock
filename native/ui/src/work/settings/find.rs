@@ -60,10 +60,9 @@ impl Settings {
             Settings { core, ..Default::default() }
         };
         // (HTTPS has other rows for each way to get a certificate)
-        let ways = [(1, true), (2, false), (3, true)].map(|(tls, port_auto)| {
+        let ways = [1, 2, 3].map(|tls| {
             with(&|v| {
                 v.insert("web_ui_tls".into(), json!(tls));
-                v.insert("web_ui_port_auto".into(), json!(port_auto));
                 v.insert("web_ui_acme_challenge".into(), json!(1));
             })
         });
@@ -133,14 +132,14 @@ mod tests {
     #[test]
     fn a_setting_not_shown_now_leads_to_what_shows_it() {
         let mut s = Settings::default();
-        s.read(&json!({"windows": true, "values": {"log_backup": false, "log_backup_keep": 3, "web_ui": false,
-            "web_ui_port_auto": true, "web_ui_tls": 0}}));
+        s.read(&json!({"windows": true, "values": {"log_backup": false, "log_backup_keep": 3, "sub_serve": false,
+            "web_app_remote": false, "web_ui_tls": 0}}));
         let all = s.all();
         let of = |key: &str| all.iter().find(|h| h.key == key).unwrap_or_else(|| panic!("{key}"));
         assert_eq!(s.shown_for(of("log_backup_keep")), "log_backup");
         assert_eq!(s.shown_for(of("log_to_file")), "log_to_file");
-        assert_eq!(s.shown_for(of("web_ui_port")), "web_ui");
-        assert_eq!(s.shown_for(of("web_ui_acme_domain")), "web_ui");
+        assert_eq!(s.shown_for(of("sub_serve_port")), "sub_serve");
+        assert_eq!(s.shown_for(of("web_app_cards_only")), "web_app");
         assert_eq!(s.shown_for(of("vm-keep")), "vm-keep");
         // (one of each)
         let mut keys: Vec<_> = all.iter().map(|h| (h.tab as usize, &h.key)).collect();

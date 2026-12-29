@@ -30,7 +30,7 @@ Linux.
   to the block above / below. Enter edits, Shift+F10 opens the menu, F2 renames, Ctrl+D duplicates, Delete removes, Ctrl+Z / Ctrl+Y undo and redo.
 - Global hotkeys (set in Settings) turn RouteDock on or off, flip an IF switch or move a group to its next member
   without opening the window.
-- `routedock-ctl` controls cards from the command line, and the web dashboard from a phone or another browser.
+- `routedock-ctl` controls cards from the command line.
 
 **Screen readers**
 
@@ -54,6 +54,8 @@ Linux.
   summary such as `SOCKS5 127.0.0.1:1080 → Direct`.
 - **Drag and drop**: linking blocks on the canvas is done by dragging; there is no keyboard-only way to draw a
   new link yet.
+- **The web app cannot be read by a screen reader**: it draws its window as a picture in the browser. `routedock-ctl` on
+  the PC controls the cards instead.
 - **Windows high contrast mode** is not followed: the app draws its own colours from its theme.
 - **Reduced motion** is not followed: dialogs fade and grow in, and some controls animate.
 - The tray's status window (left click on the icon) has not been checked with a screen reader; the tray menu (right

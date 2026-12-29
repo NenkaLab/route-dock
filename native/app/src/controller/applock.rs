@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 77] = [
+const CHANGE_CMDS: [&str; 79] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -70,7 +70,6 @@ const CHANGE_CMDS: [&str; 77] = [
     "pc_restore",
     "sub_serve_rotate",
     "web_app",
-    "web_app_instead",
     "web_app_rotate",
     "web_app_sign_out",
     "web_app_account_add",
@@ -88,13 +87,16 @@ const CHANGE_CMDS: [&str; 77] = [
     "web_app_device_remove",
     "web_app_device_keep",
     "web_app_temp_end",
+    "web_app_certs",
+    "web_app_cert_make",
+    "web_app_cert_remove",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
 // (`ctl` checks its own: reading is allowed)
 const LOCKED_CMDS: [&str; 7] = ["open_window", "restart", "edit_close", "usage_series", "connections", "quit", "ctl"];
 
-/// `routedock-ctl` and dashboard commands that only read
+/// `routedock-ctl` commands that only read
 const CTL_READ: [&str; 3] = ["status", "profile", "profiles"];
 
 #[derive(Default)]
@@ -569,7 +571,7 @@ impl Controller {
         false
     }
 
-    /// `routedock-ctl` and the web dashboard: only reading while locked
+    /// `routedock-ctl`: only reading while locked
     pub(super) fn lock_allows_ctl(&self, args: &[&str]) -> Result<(), String> {
         // (a file opened while locked waits for the window to be unlocked)
         let read = args.first().is_some_and(|a| CTL_READ.contains(a) && args.len() == 1);
@@ -717,7 +719,7 @@ impl Controller {
         self.lock_opened(keys, vault, false);
         self.load();
         self.apply_subserve();
-        self.apply_webui();
+        self.apply_webapp();
         self.resend_hello();
         self.lock_broadcast();
     }
@@ -1029,7 +1031,7 @@ impl Controller {
             // the settings for the first time: read, the cards start, the windows start over
             self.load();
             self.apply_subserve();
-            self.apply_webui();
+            self.apply_webapp();
             self.resend_hello();
         }
         self.lock_broadcast();
@@ -1074,7 +1076,7 @@ impl Controller {
         if !was_open {
             self.load();
             self.apply_subserve();
-            self.apply_webui();
+            self.apply_webapp();
             self.resend_hello();
         }
         self.lock_broadcast();
