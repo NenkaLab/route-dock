@@ -178,7 +178,7 @@ pub fn png_full(size: u32, scale: f32) -> Vec<u8> {
     let mut pen = Pen { map, to: to.pre_concat(tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, off, off)) };
     pen.sign("ok", ground);
     pen.rect(24.0, 106.0, 116.0, 20.0, 6.0, BARS);
-    encode(size, &straight(&pen.map))
+    encode(size, size, &straight(&pen.map))
 }
 
 pub(crate) fn pixmap(size: u32, look: &str) -> tiny_skia::Pixmap {
@@ -280,16 +280,28 @@ pub fn ico(sizes: &[u32], look: &str) -> Vec<u8> {
     out
 }
 
-/// The icon as a PNG of `size` x `size` (for the Linux and macOS packages' icons)
+/// The icon as a PNG of `size` x `size` (for the packages' icons)
 pub fn png(size: u32) -> Vec<u8> {
     png_look(size, "ok")
 }
 
-fn png_look(size: u32, look: &str) -> Vec<u8> {
-    encode(size, &rgba_look(size, look))
+/// The icon in the middle of a see-through `w` x `h` picture (the Windows installer's pictures)
+pub fn png_centered(w: u32, h: u32) -> Vec<u8> {
+    let size = w.min(h) * 3 / 5;
+    let (left, top) = ((w - size) / 2, (h - size) / 2);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for (y, row) in rgba(size).chunks((size * 4) as usize).enumerate() {
+        let at = (((top + y as u32) * w + left) * 4) as usize;
+        px[at..at + row.len()].copy_from_slice(row);
+    }
+    encode(w, h, &px)
 }
 
-fn encode(size: u32, rgba: &[u8]) -> Vec<u8> {
+fn png_look(size: u32, look: &str) -> Vec<u8> {
+    encode(size, size, &rgba_look(size, look))
+}
+
+fn encode(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     use std::io::Write;
     fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -302,12 +314,12 @@ fn encode(size: u32, rgba: &[u8]) -> Vec<u8> {
     }
     // the rows, each after its filter byte (0: none)
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    for row in rgba.chunks((size * 4) as usize) {
+    for row in rgba.chunks((w * 4) as usize) {
         z.write_all(&[0]).and_then(|()| z.write_all(row)).expect("into memory");
     }
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut ihdr = size.to_be_bytes().to_vec();
-    ihdr.extend_from_slice(&size.to_be_bytes());
+    let mut ihdr = w.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&h.to_be_bytes());
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &z.finish().expect("into memory"));
@@ -324,6 +336,16 @@ mod tests {
         assert_eq!(&p[12..16], b"IHDR");
         assert_eq!(u32::from_be_bytes(p[16..20].try_into().unwrap()), 16);
         assert!(p.ends_with(&[0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]));
+    }
+
+    #[test]
+    fn png_centered_has_the_asked_size() {
+        // (the last size: an odd rest on both sides)
+        for (w, h) in [(58, 58), (202, 386), (77, 30)] {
+            let p = super::png_centered(w, h);
+            assert_eq!(u32::from_be_bytes(p[16..20].try_into().unwrap()), w);
+            assert_eq!(u32::from_be_bytes(p[20..24].try_into().unwrap()), h);
+        }
     }
 
     #[test]
