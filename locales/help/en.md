@@ -92,12 +92,13 @@ The large switch on **Home** covers every card. When it is off, running cards re
 | WireGuard, OpenVPN server | Add a device, then hand over its `.conf` or `.ovpn` file |
 | Port forward | Sends one port to a fixed address, over TCP, UDP or both |
 | DNS server | Answers this PC or other devices |
-| TUN | Takes the traffic of every program. Needs administrator rights |
+| TUN | Takes the traffic of every program, of chosen ones, or of all but those. Needs administrator rights |
 
 - **Listen address**: `127.0.0.1` accepts this PC only, `0.0.0.0` accepts other devices too.
 - **Detect site names** reads the site name from the connection, so domain rules also work for programs that connect by IP address.
 - **PAC file port** serves an automatic proxy file at `http://<address>:<port>/proxy.pac`.
 - A card can have a schedule, a monthly limit, and its own DNS and allowed domains.
+- The DNS lookups of programs a TUN card does not take still go through the card. A VPN with a kill switch may block new connections into the TUN.
 
 ## Outbound
 

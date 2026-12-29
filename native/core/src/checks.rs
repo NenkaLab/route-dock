@@ -472,6 +472,9 @@ pub fn check_proxy(p: &Value, others: &[Value]) -> Vec<String> {
     if !tun && it != "wireguard" && !valid_listen_host(s(ib, "host")) {
         errs.push(tr("The inbound address must be an IP (e.g. 127.0.0.1, 0.0.0.0, ::)"));
     }
+    if crate::singbox::compile::tun_programs(ib).is_some_and(|p| p.list.is_empty()) {
+        errs.push(tr("Choose the programs the TUN card takes"));
+    }
     if !tun && !(1..=65535).contains(&n(ib, "port")) {
         errs.push(tr("Invalid inbound port"));
     }

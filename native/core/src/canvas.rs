@@ -229,11 +229,7 @@ fn inbound_lines(g: &Obj, b: &Obj, unlinked: bool) -> Vec<(String, i32)> {
     let t = s(&ib, "type");
     let port = ib.get("port").and_then(Value::as_i64).unwrap_or(0);
     let where_ = match t {
-        "tun" => format!(
-            "{} · {}",
-            tr("all apps"),
-            if s(&ib, "tun_stack").is_empty() { "mixed" } else { s(&ib, "tun_stack") }
-        ),
+        "tun" => crate::singbox::compile::tun_label(&Value::Object(ib.clone())),
         "wireguard" => format!("UDP {port}"),
         "openvpn" => format!("{} {port}", if s(&ib, "ovpn_network") == "tcp" { "TCP" } else { "UDP" }),
         _ => crate::net::host_port(s(&ib, "host"), port),

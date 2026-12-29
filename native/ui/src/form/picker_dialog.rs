@@ -321,13 +321,14 @@ impl Render for PickerDialog {
                 let _ = page.update(cx, |p, cx| p.done(save, cx));
             }
         };
+        let chosen = if self.picker.key.starts_with("rules.") { "Programs for this rule" } else { "Chosen programs" };
         let body = div()
             .w(px(500.))
             .max_w_full()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(title(format!("{} ({n})", tr("Programs for this rule"))))
+            .child(title(format!("{} ({n})", tr(chosen))))
             .child(div().relative().flex().flex_col().child(top).child(bar("pick-chosen", &chosen_scroll)))
             .child(title(tr("Running programs")))
             .child(self.search.clone())

@@ -621,6 +621,29 @@ pub fn inbound_form(g: &Obj, glob: &Map<String, Value>, node: &Value) -> Vec<Fie
     b.add("port", "Port", "", Kind::Int { min: 1, max: 65535 }, it != "tun");
     b.push(field("port.check", "Check availability", "", Kind::Button, json!(null), it != "tun"));
     b.add(
+        "tun_scope",
+        "Traffic of",
+        "",
+        choice(&[
+            ("all", tr("All programs")),
+            ("chosen", tr("Chosen programs")),
+            ("except", tr("All but chosen programs")),
+        ]),
+        it == "tun",
+    )
+    .rerender = true;
+    b.add(
+        "tun_programs",
+        "Programs",
+        if ib["tun_scope"] == json!("except") {
+            "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card"
+        } else {
+            "e.g. chrome.exe, C:\\Games\\game.exe. The other programs keep their own way out; only their DNS lookups go through the card"
+        },
+        Kind::TextWith(vec![("ui.pick.inbound.tun_programs".into(), tr("Choose..."))]),
+        it == "tun" && (ib["tun_scope"] == json!("chosen") || ib["tun_scope"] == json!("except")),
+    );
+    b.add(
         "tun_stack",
         "Network stack",
         "How sing-box handles the captured packets. Try another one if some apps misbehave",

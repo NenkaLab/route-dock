@@ -3102,5 +3102,15 @@
  "8 characters or more": "8 caracteres o más",
  "30 minutes": "30 minutos",
  "1 hour": "1 hora",
- "4 hours": "4 horas"
+ "4 hours": "4 horas",
+ "Traffic of": "Tráfico de",
+ "All programs": "Todos los programas",
+ "Chosen programs": "Programas elegidos",
+ "e.g. chrome.exe, C:\\Games\\game.exe. The other programs keep their own way out; only their DNS lookups go through the card": "p. ej. chrome.exe, C:\\Games\\game.exe. Los demás programas conservan su propia salida; solo sus consultas DNS pasan por la tarjeta",
+ "{n} programs": "{n} programas",
+ "Choose the programs the TUN card takes": "Elige los programas que recibe la tarjeta TUN",
+ "The TUN card does not take this program: it keeps its own way out": "La tarjeta TUN no recibe este programa: conserva su propia salida",
+ "All but chosen programs": "Todos menos los elegidos",
+ "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "p. ej. chrome.exe, C:\\Games\\game.exe. Estos programas conservan su propia salida; solo sus consultas DNS pasan por la tarjeta",
+ "all but {n} programs": "todos menos {n} programas"
 }

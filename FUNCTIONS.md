@@ -47,7 +47,7 @@
 | OpenVPN 서버 | UDP 또는 TCP, 기기별 인증서와 `.ovpn`. 기기의 IPv6는 기본으로 거부 |
 | 포트 포워딩 | TCP, UDP, 둘 다 |
 | DNS 서버 | UDP·TCP, 기본 포트 53 |
-| TUN | 스택 mixed / system / gvisor, 엄격한 라우팅, Fake-IP DNS. 관리자 권한 필요 |
+| TUN | 모든 프로그램, 선택한 프로그램만, 선택한 프로그램 제외, 스택 mixed / system / gvisor, 엄격한 라우팅, Fake-IP DNS. 관리자 권한 필요 |
 
 - VMess, VLESS, Trojan, TUIC, AnyTLS 서버는 WebSocket과 gRPC 전송을 지원하지 않습니다.
 - 인증서를 지정하지 않으면 자체 서명 인증서를 만들고, 공유 링크에는 인증서 확인을 끄는 값이 들어갑니다.

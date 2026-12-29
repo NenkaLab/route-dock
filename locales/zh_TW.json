@@ -3102,5 +3102,15 @@
  "8 characters or more": "至少 8 個字元",
  "30 minutes": "30 分鐘",
  "1 hour": "1 小時",
- "4 hours": "4 小時"
+ "4 hours": "4 小時",
+ "Traffic of": "接收的流量",
+ "All programs": "所有程式",
+ "Chosen programs": "選擇的程式",
+ "e.g. chrome.exe, C:\\Games\\game.exe. The other programs keep their own way out; only their DNS lookups go through the card": "例如 chrome.exe, C:\\Games\\game.exe。其他程式仍走原來的出口，只有 DNS 查詢經過卡片",
+ "{n} programs": "{n} 個程式",
+ "Choose the programs the TUN card takes": "請選擇 TUN 卡片接收的程式",
+ "The TUN card does not take this program: it keeps its own way out": "TUN 卡片不接收此程式：它仍走原來的出口",
+ "All but chosen programs": "排除選擇的程式",
+ "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "例如 chrome.exe, C:\\Games\\game.exe。這些程式仍走原來的出口，只有 DNS 查詢經過卡片",
+ "all but {n} programs": "排除 {n} 個程式"
 }

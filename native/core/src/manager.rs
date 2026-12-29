@@ -439,7 +439,7 @@ fn summary_of(proxy: &Value, kind_: Kind) -> String {
     let kind = crate::edit::inbound_label(t);
     let port = ib["port"].as_i64().unwrap_or(0);
     let where_ = match t {
-        "tun" => format!("{} · {}", tr("all apps"), ib["tun_stack"].as_str().unwrap_or("mixed")),
+        "tun" => singbox::compile::tun_label(ib),
         "wireguard" => format!("UDP {port}"),
         "openvpn" => format!("{} {port}", crate::ovpn::network(ib).to_uppercase()),
         _ => host_port(ib["host"].as_str().unwrap_or(""), port),

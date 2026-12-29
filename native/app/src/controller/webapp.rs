@@ -180,8 +180,8 @@ const SENT: [(&str, Right); 35] = [
 
 /// Fields of the editor a browser does not have: files of this PC.
 const FILES: [&str; 2] = ["tls_cert", "tls_key"];
-/// Conditions of a rule that may name files of this PC: such a one is only looked at.
-const MAY_NAME_FILES: [&str; 2] = ["rule_list", "process_name"];
+/// Fields that may name files of this PC: such a one is only looked at.
+const MAY_NAME_FILES: [&str; 3] = ["rule_list", "process_name", "tun_programs"];
 /// The editor's buttons that need this PC's screen or give out a device's keys.
 const EDITOR_NOT: [&str; 6] = ["ui.", "wgdev.conf.", "wgdev.qr.", "wgdev.save.", "ovdev.conf.", "ovdev.save."];
 

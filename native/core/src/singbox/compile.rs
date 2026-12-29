@@ -1177,6 +1177,45 @@ fn program_regex(entry: &str) -> String {
     out
 }
 
+/// The programs a TUN card takes, or all but which it takes.
+pub struct TunPrograms {
+    pub list: Vec<String>,
+    pub except: bool,
+}
+
+impl TunPrograms {
+    /// the condition that a connection is of a program the card takes, or of one it does not
+    fn rule(&self, takes: bool) -> Value {
+        let list: Vec<String> = self.list.iter().map(|p| program_regex(p)).collect();
+        match takes == self.except {
+            true => json!({"process_path_regex": list, "invert": true}),
+            false => json!({"process_path_regex": list}),
+        }
+    }
+}
+
+/// which programs a TUN card takes (None: all)
+pub fn tun_programs(ib: &Value) -> Option<TunPrograms> {
+    let except = ib["tun_scope"] == json!("except");
+    if ib["type"] != json!("tun") || !(except || ib["tun_scope"] == json!("chosen")) {
+        return None;
+    }
+    let list = split(ib["tun_programs"].as_str().unwrap_or(""));
+    (!except || !list.is_empty()).then_some(TunPrograms { list, except })
+}
+
+/// what a TUN card's traffic is, as the canvas and the log say it
+pub fn tun_label(ib: &Value) -> String {
+    let who = match tun_programs(ib) {
+        Some(p) => {
+            tr(if p.except { "all but {n} programs" } else { "{n} programs" }).replace("{n}", &p.list.len().to_string())
+        }
+        None => tr("all apps"),
+    };
+    let stack = ib["tun_stack"].as_str().filter(|s| !s.is_empty()).unwrap_or("mixed");
+    format!("{who} · {stack}")
+}
+
 /// conditions of every router rule on the way (all must match)
 pub fn route_rule(conds: &[Value]) -> R<Value> {
     if conds.len() == 1 {
@@ -1799,6 +1838,14 @@ pub fn route(
         if !exclude_paths.is_empty() {
             add(json!({"process_path": exclude_paths, "action": "route", "outbound": TUN_DIRECT}), None);
         }
+        if let Some(programs) = tun_programs(ib) {
+            // (a TUN takes every program's traffic. The names were answered above: Windows asks for them itself, so
+            // whose lookup it is cannot be told)
+            let mut others = programs.rule(false);
+            others["action"] = json!("route");
+            others["outbound"] = json!(TUN_DIRECT);
+            add(others, None);
+        }
     }
     add(json!({"action": "route-options", "udp_timeout": format!("{}s", text_of(get(cfg, "timeout")?))}), None);
     add(json!({"rule_set": BANS_TAG, "action": "reject"}), Some(Reason::Banned));
@@ -2060,9 +2107,21 @@ pub fn build(proxy: &Value, cfg: &Value, env: &BuildEnv) -> R<(Value, Vec<Option
         // (sing-box only takes the modes its rules name: "on" needs a rule of its own, which changes nothing)
         let timeout = format!("{}s", text_of(get(cfg, "timeout")?));
         rules.insert(0, json!({"clash_mode": APP_ON, "action": "route-options", "udp_timeout": timeout}));
-        rules.insert(0, json!({"clash_mode": APP_OFF, "action": "reject"}));
+        let mut off = json!({"clash_mode": APP_OFF, "action": "reject"});
+        if let Some(programs) = tun_programs(&proxy["inbound"]) {
+            // (the switch stops the card, not the programs it does not take)
+            // ("invert" is about a whole rule: the two conditions stay apart)
+            off = json!({"type": "logical", "mode": "and", "action": "reject",
+                "rules": [{"clash_mode": APP_OFF}, programs.rule(true)]});
+        }
+        rules.insert(0, off);
         reasons.insert(0, None);
         reasons.insert(0, Some(Reason::Off));
+        if tun_programs(&proxy["inbound"]).is_some() {
+            // (Windows asks for the names of the programs the card does not take, too)
+            rules.insert(0, json!({"clash_mode": APP_OFF, "port": 53, "action": "hijack-dns"}));
+            reasons.insert(0, None);
+        }
     }
     if let Some(ia) = ip_auto {
         // the measuring probe: each account goes out its exit, nothing else (first, before every other rule)
@@ -2450,6 +2509,51 @@ mod tests {
         let (c, _) = cfg(&g).unwrap();
         assert_eq!(c["route"]["rules"][1], json!({"action": "sniff"}), "IPv6 goes on to the card's rules");
         assert_ne!(c["dns"]["strategy"], json!("ipv4_only"));
+    }
+
+    #[test]
+    fn a_tun_card_with_chosen_programs_leaves_the_others_alone() {
+        let build = |scope: &str| {
+            let ib = crate::config::validate_inbound(&json!({"type": "tun", "tun_scope": scope,
+                "tun_programs": r"Chrome.exe; C:\Games\game.exe"}));
+            let p = json!({"id": "t", "inbound": ib, "outbound": {"type": "direct"}, "routes": []});
+            let cfg = Value::Object(crate::config::resolve(&p, &crate::config::global_defaults()));
+            let env = BuildEnv {
+                web_app: false,
+                bans_path: "bans.json",
+                api_port: 1,
+                api_secret: "s",
+                cert: None,
+                rulesets: &[],
+                exclude_paths: &[],
+                app_switch: Some(true),
+                bypass: &[],
+                ip_auto: None,
+            };
+            let (c, reasons) = build(&p, &cfg, &env).unwrap();
+            let rules = c["route"]["rules"].as_array().unwrap().clone();
+            assert_eq!(rules.len(), reasons.len());
+            (tun_label(&p["inbound"]), rules)
+        };
+        let (label, rules) = build("chosen");
+        assert_eq!(label, format!("{} · mixed", tr("{n} programs").replace("{n}", "2")));
+        let programs = json!([program_regex("Chrome.exe"), program_regex(r"C:\Games\game.exe")]);
+        let theirs = json!({"process_path_regex": programs});
+        let names = json!({"clash_mode": APP_OFF, "port": 53, "action": "hijack-dns"});
+        assert_eq!((&rules[0], &rules[1]["rules"]), (&names, &json!([{"clash_mode": APP_OFF}, theirs])));
+        let others = json!({"process_path_regex": programs, "invert": true, "action": "route", "outbound": TUN_DIRECT});
+        let at = rules.iter().position(|r| *r == others).unwrap();
+        assert!(rules[..at].iter().any(|r| r["action"] == json!("hijack-dns")));
+        assert!(rules[at..].iter().any(|r| r["rule_set"] == json!(BANS_TAG)), "before what the card refuses");
+        let (label, rules) = build("except");
+        assert_eq!(label, format!("{} · mixed", tr("all but {n} programs").replace("{n}", "2")));
+        assert_eq!(rules[1]["rules"][1], json!({"process_path_regex": programs, "invert": true}));
+        let theirs = json!({"process_path_regex": programs, "action": "route", "outbound": TUN_DIRECT});
+        assert!(rules.contains(&theirs));
+        assert!(tun_programs(&json!({"type": "tun", "tun_scope": "except", "tun_programs": ""})).is_none());
+        let (label, rules) = build("all");
+        assert_eq!(label, format!("{} · mixed", tr("all apps")));
+        assert!(rules.iter().all(|r| r.get("process_path_regex").is_none()));
     }
 
     #[test]

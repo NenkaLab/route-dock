@@ -5548,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "routedock-core"
-version = "5.1.0"
+version = "5.2.0"
 dependencies = [
  "aes",
  "argon2",
