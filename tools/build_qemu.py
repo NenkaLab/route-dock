@@ -1,6 +1,8 @@
 """Build QEMU for the Direct line on Windows, from source. Needs Docker.
 
     python tools/build_qemu.py [--sources]     (--sources: only fetch and check the sources)
+    python tools/build_qemu.py --prebuilt      the same two files, as built once and published (PREBUILT)
+    python tools/build_qemu.py --check         whether PREBUILT was built from what is here now
 
   -> dist/bypass/routedock-qemu-x64.zip      qemu-system-x86_64.exe (one static program with only what the VM needs),
                                              its firmware (share/) and the licenses
@@ -8,12 +10,15 @@
                                              them, and the build script
 
 QEMU is under the GPL v2: who gets the program must be able to get its source from the same place, so a release always
-carries both. The sources are kept in dist/qemu/src and fetched only when they are not there; each must have the hash
-given here (QEMU's was also checked against its maintainer's signature when it was put here: do the same with a new
-version). The build itself is native/qemu/build.sh.
+carries both. A release takes them as they were built once: with a build of its own, each of twelve downloads from other
+people's servers could stop it. After a change here or in native/qemu, run the QEMU workflow and put what it prints in
+PREBUILT.
+
+The sources are kept in dist/qemu/src and fetched only when they are not there; each must have the hash given here
+(QEMU's was also checked against its maintainer's signature when it was put here: do the same with a new version). The
+build itself is native/qemu/build.sh.
 """
 import argparse
-import gzip
 import hashlib
 import os
 import shutil
@@ -22,7 +27,6 @@ import sys
 import time
 import urllib.request
 import zipfile
-import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_bypass_image import OUT, ROOT, sha256, write_sha  # noqa: E402
@@ -41,9 +45,10 @@ SOURCES = {
     "glib-2.90.3.tar.xz": (
         "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz",
         "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574"),
+    # (kept here: GitLab packs it anew when it is asked for, and not always the same)
     "libslirp-v4.9.9.tar.gz": (
-        "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.9/libslirp-v4.9.9.tar.gz",
-        "f68e38c431fcf21935dff8356451dbac4e5c1a7c5c14e31f583c4ca79950484b"),
+        None,
+        "687025a9920bbb2ac22359b7fba0a29f445d2707d40e3177b1c4609f5cadf2e3"),
     "wrap/libffi-3.5.2.tar.gz": (
         "https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz",
         "f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc"),
@@ -76,50 +81,92 @@ SOURCES = {
         f"{MINGW}/winhvemulation.h",
         "ebcee5e64f4ab386351bbfc4312267a8bd5b6d478327ed5435aab3bdba9f9de2"),
 }
-# GitLab packs this one anew when it is asked for, not always to the same bytes: its hash is that of the tar inside
-UNPACKED = {"libslirp-v4.9.9.tar.gz"}
+RELEASES = "https://github.com/NenkaLab/route-dock/releases/download"
+PROGRAM, SOURCE = "routedock-qemu-x64.zip", "routedock-qemu-source.zip"
+# the release that has them, what they were built from (`recipe`), and their SHA-256
+PREBUILT = {
+    "tag": "v5.0.2",
+    "recipe": "d916edf9bd21ff0dd35eee8dc4b733fa07f8dfb8c50eb9eb80cb949e271724da",
+    PROGRAM: "58fa8c3dd95d3786f857da387f07dc809634f5085beec1db288ecaf2df12f317",
+    SOURCE: "2b2f1d0c36259a257be5d37445eb068e17a8f0619789e26b32ea47b6a7dfebff",
+}
 
 
-def digest(name, path):
-    if name not in UNPACKED:
-        return sha256(path)
-    try:
-        with gzip.open(path) as f:
-            return hashlib.file_digest(f, "sha256").hexdigest()
-    except (OSError, EOFError, zlib.error) as e:
-        return f"unknown ({e})"
+def recipe_files():
+    return sorted(f for f in os.listdir(RECIPE) if os.path.isfile(os.path.join(RECIPE, f)))
+
+
+def recipe():
+    """The hash of all that decides what is built."""
+    h = hashlib.sha256(IMAGE.encode())
+    for name, (_, want) in sorted(SOURCES.items()):
+        h.update(f"\n{name} {want}".encode())
+    for f in recipe_files():
+        with open(os.path.join(RECIPE, f), "rb") as r:
+            h.update(f"\n{f}\n".encode() + r.read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()
+
+
+def check():
+    if recipe() != PREBUILT["recipe"]:
+        sys.exit(f"QEMU's build changed since {PREBUILT['tag']}: run the QEMU workflow and update PREBUILT")
+
+
+def prebuilt():
+    check()
+    os.makedirs(OUT, exist_ok=True)
+    for name in (PROGRAM, SOURCE):
+        path = os.path.join(OUT, name)
+        if not os.path.isfile(path) or sha256(path) != PREBUILT[name]:
+            download(name, f"{RELEASES}/{PREBUILT['tag']}/{name}", path, PREBUILT[name])
+        print(f"{name}: {write_sha(path)}")
+
+
+def download(name, url, path, want):
+    print("fetching", url, flush=True)
+    # (some of these hosts refuse Python's own name)
+    req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+    for left in (2, 1, 0):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r, open(path + ".part", "wb") as f:
+                shutil.copyfileobj(r, f)
+            break
+        except OSError as e:
+            if not left:
+                raise
+            print(f"  {e}: once more", flush=True)
+            time.sleep(5)
+    got = sha256(path + ".part")
+    if got != want:
+        os.remove(path + ".part")
+        sys.exit(f"{name}: the hash is {got}, not {want}")
+    os.replace(path + ".part", path)
 
 
 def fetch(src):
     for name, (url, want) in SOURCES.items():
         path = os.path.join(src, *name.split("/"))
-        if os.path.isfile(path) and digest(name, path) == want:
+        if os.path.isfile(path) and sha256(path) == want:
             continue
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        print("fetching", url, flush=True)
-        # (some of these hosts refuse Python's own name)
-        req = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
-        for left in (2, 1, 0):
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r, open(path + ".part", "wb") as f:
-                    shutil.copyfileobj(r, f)
-                break
-            except OSError as e:
-                if not left:
-                    raise
-                print(f"  {e}: once more", flush=True)
-                time.sleep(5)
-        got = digest(name, path + ".part")
-        if got != want:
-            os.remove(path + ".part")
-            sys.exit(f"{name}: the hash is {got}, not {want}")
-        os.replace(path + ".part", path)
+        if url:
+            download(name, url, path, want)
+            continue
+        shutil.copyfile(os.path.join(RECIPE, "src", name), path)
+        if sha256(path) != want:
+            sys.exit(f"{name}: not the file whose hash is given here")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sources", action="store_true", help="only fetch and check the sources")
+    ap.add_argument("--prebuilt", action="store_true", help="fetch the published build instead")
+    ap.add_argument("--check", action="store_true", help="only check that the published build is up to date")
     a = ap.parse_args()
+    if a.check:
+        return check()
+    if a.prebuilt:
+        return prebuilt()
     src, out = os.path.join(WORK, "src"), os.path.join(WORK, "out")
     fetch(src)
     if a.sources:
@@ -139,7 +186,7 @@ def main():
     if foreign:
         sys.exit(f"the program needs libraries that are not in the zip: {', '.join(foreign)}")
 
-    program = os.path.join(OUT, "routedock-qemu-x64.zip")
+    program = os.path.join(OUT, PROGRAM)
     with zipfile.ZipFile(program, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(os.path.join(out, "qemu-system-x86_64.exe"), "qemu-system-x86_64.exe")
         for f in sorted(os.listdir(os.path.join(out, "share"))):
@@ -147,15 +194,16 @@ def main():
         for f in sorted(os.listdir(os.path.join(out, "licenses"))):
             z.write(os.path.join(out, "licenses", f), f"licenses/{f}")
         z.write(os.path.join(RECIPE, "README.txt"), "README.txt")
-    source = os.path.join(OUT, "routedock-qemu-source.zip")
+    source = os.path.join(OUT, SOURCE)
     # (archives already: stored as they are)
     with zipfile.ZipFile(source, "w", zipfile.ZIP_STORED) as z:
         for name in SOURCES:
             z.write(os.path.join(src, *name.split("/")), f"src/{name}")
-        for f in sorted(os.listdir(RECIPE)):
+        for f in recipe_files():
             z.write(os.path.join(RECIPE, f), f)
     for p in (program, source):
         print(f"{os.path.basename(p)}: {os.path.getsize(p) / 1e6:.1f} MB, {write_sha(p)}")
+    print(f"recipe: {recipe()}")
 
 
 if __name__ == "__main__":

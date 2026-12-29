@@ -1,0 +1,37 @@
+name: QEMU
+
+# Builds QEMU for Windows and its source (tools/build_qemu.py) and publishes them as a prerelease of their own, which
+# the app does not take for an update. Run it after a change to QEMU's version or build, then put the tag and the hashes
+# from its summary in PREBUILT: the releases of RouteDock take the files from there.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  qemu:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Build
+        shell: bash
+        run: python tools/build_qemu.py | tee build.log
+
+      - name: Publish
+        shell: bash
+        run: |
+          version="$(python -c 'import sys; sys.path.insert(0, "tools"); import build_qemu; print(build_qemu.QEMU)')"
+          tag="qemu-${version}-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" dist/bypass/routedock-qemu-x64.zip dist/bypass/routedock-qemu-source.zip \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "QEMU ${version} for RouteDock" \
+            --notes "QEMU for the Direct line on Windows, and its source (GPL v2). RouteDock downloads it when needed."
+          { echo "tag: $tag"; tail -n 3 build.log; } >> "$GITHUB_STEP_SUMMARY"
