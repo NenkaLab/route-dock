@@ -10,7 +10,7 @@ use gpui::{
 use routedock_core::i18n::tr;
 use serde_json::{Value, json};
 
-use super::{BlockMenu, CanvasPage, act};
+use super::{BlockMenu, CanvasPage, act, live::Doing};
 use crate::{
     canvas::{
         geom::P,
@@ -20,7 +20,8 @@ use crate::{
     ui::{StyledExt, chip::FilterChip, focus_ring, icon::Icon, menu::MenuEntry, motion},
 };
 
-const COLORS: [u32; 9] = [0x4f8ef7, 0xe8912d, 0x57ab5a, 0xe26ba5, 0x39c5bb, 0xb76de0, 0xd9b92f, 0xe5534b, 0x7c6cf2];
+pub(super) const COLORS: [u32; 9] =
+    [0x4f8ef7, 0xe8912d, 0x57ab5a, 0xe26ba5, 0x39c5bb, 0xb76de0, 0xd9b92f, 0xe5534b, 0x7c6cf2];
 /// how long one that left is still seen; a finger only comes to press, so its place stays a little
 const FADE: f32 = 0.2;
 const FADE_TOUCH: f32 = 0.9;
@@ -33,12 +34,13 @@ const MARK: f32 = 18.0;
 const POINTER: f32 = 24.0;
 
 #[derive(Debug)]
-struct Person {
-    id: u64,
-    name: String,
+pub(super) struct Person {
+    pub id: u64,
+    pub name: String,
     pc: bool,
     held: bool,
-    color: Hsla,
+    pub color: Hsla,
+    pub doing: Doing,
     way: Player,
     /// when the pointer left (`People::now`)
     left: Option<f64>,
@@ -56,7 +58,12 @@ impl Person {
         if still { self.way.end() } else { self.way.at() }
     }
 
-    fn on_color(&self) -> Hsla {
+    /// Where its pointer was last.
+    pub fn place(&self) -> Option<P> {
+        self.way.end()
+    }
+
+    pub fn on_color(&self) -> Hsla {
         let (dark, light) = (gpui::black(), gpui::white());
         if contrast_ratio(self.color, dark) > contrast_ratio(self.color, light) { dark } else { light }
     }
@@ -64,7 +71,7 @@ impl Person {
 
 #[derive(Default)]
 pub(super) struct People {
-    others: Vec<Person>,
+    pub others: Vec<Person>,
     /// this is the PC's window: it may hold them off and put them out
     may: bool,
     /// what the core was told last: whether the canvas is open here
@@ -107,9 +114,13 @@ impl CanvasPage {
             self.send(json!({"cmd": "pointer", "canvas": false}));
             self.send(json!({"cmd": "pointer", "canvas": true, "k": null}));
             self.people.told = false;
+            self.doing_anew();
         } else {
             self.send(json!({"cmd": "pointer", "canvas": false}));
             (self.people.others, self.people.follow) = (vec![], None);
+            self.chat.open = false;
+            self.atlas = None;
+            self.aim_moving();
         }
     }
 
@@ -117,6 +128,9 @@ impl CanvasPage {
     pub fn people_again(&mut self) {
         self.people.here = None;
         self.people.others.clear();
+        // (somebody else may have signed in here)
+        self.chat = Default::default();
+        self.aim_moving();
     }
 
     pub(super) fn pointer_out(&mut self, cx: &mut Context<Self>) {
@@ -141,7 +155,7 @@ impl CanvasPage {
     }
 
     /// The time by which pointers are told and shown (the executor's: a test turns it on).
-    fn now(&mut self, cx: &Context<Self>) -> f64 {
+    pub(super) fn now(&mut self, cx: &Context<Self>) -> f64 {
         let now = cx.background_executor().now();
         now.duration_since(*self.people.start.get_or_insert(now)).as_secs_f64()
     }
@@ -179,7 +193,7 @@ impl CanvasPage {
         }
     }
 
-    fn told_to_somebody(&self) -> bool {
+    pub(super) fn told_to_somebody(&self) -> bool {
         self.people.here == Some(true) && !self.people.others.is_empty()
     }
 
@@ -253,6 +267,8 @@ impl CanvasPage {
             .filter_map(|p| {
                 let id = p["id"].as_u64()?;
                 let was = old.iter().position(|o| o.id == id).map(|i| old.swap_remove(i));
+                let (left, touch) = was.as_ref().map_or((None, false), |w| (w.left, w.touch));
+                let (way, doing) = was.map(|w| (w.way, w.doing)).unwrap_or_default();
                 let color = COLORS[p["color"].as_u64().unwrap_or(0) as usize % COLORS.len()];
                 let pc = p["pc"] == true;
                 let name = p["name"].as_str().filter(|n| !n.is_empty()).map(String::from);
@@ -262,13 +278,18 @@ impl CanvasPage {
                     pc,
                     held: p["held"] == true,
                     color: gpui::rgb(color).into(),
-                    left: was.as_ref().and_then(|w| w.left),
-                    touch: was.as_ref().is_some_and(|w| w.touch),
-                    way: was.map(|w| w.way).unwrap_or_default(),
+                    doing,
+                    way,
+                    left,
+                    touch,
                 })
             })
             .collect();
         self.people.may = v["may"] == true;
+        // (what those who left were at)
+        let typed: Vec<String> = old.into_iter().filter_map(|p| p.doing.text).map(|t| t.0).collect();
+        self.show_texts(typed, cx);
+        self.aim_moving();
         let here = |id: &u64| self.people.others.iter().any(|p| p.id == *id);
         (self.people.follow, self.people.over) =
             (self.people.follow.filter(|id| here(id)), self.people.over.filter(|id| here(id)));
@@ -304,7 +325,7 @@ impl CanvasPage {
             p.touch = v["touch"] == true;
             p.way.hear(now, sent / 1000.0, &knots);
         }
-        if self.people.follow.is_some() {
+        if self.people.follow.is_some() || self.atlas.is_some() {
             cx.notify();
         }
     }
@@ -603,6 +624,16 @@ impl Pointers {
         Self { canvas, middle: None, moved: f64::NEG_INFINITY }
     }
 
+    /// A chat message came: it shows now, and is looked at again when it starts to go.
+    pub fn chat_came(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(super::chat::STAY + Duration::from_millis(20)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
     /// How much of the middle's mark shows.
     fn mark(&mut self, middle: P, now: f64) -> f32 {
         if self.middle.replace(middle).is_some_and(|was| was != middle) {
@@ -615,15 +646,16 @@ impl Pointers {
 impl Render for Pointers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (c, still) = (*Theme::colors(cx), cx.reduce_motion());
-        let (moving, all, now, middle, (w, h)) = self.canvas.clone().update(cx, |p, cx| {
+        let (moving, all, now, middle, (w, h), (fading, chat)) = self.canvas.clone().update(cx, |p, cx| {
             let moving = p.step_people(cx);
             let now = p.now(cx);
             // (this view is over the dialogs too)
             let shown = if p.asks() { vec![] } else { p.pointers(&c, now, still) };
-            (moving, shown, now, p.middle(), p.size())
+            let chat = if p.asks() { (false, None) } else { p.chat_lines(&c, now, still, cx) };
+            (moving, shown, now, p.middle(), p.size(), chat)
         });
         let mark = self.mark(middle, now);
-        if moving || mark > 0.0 {
+        if moving || fading || mark > 0.0 {
             window.request_animation_frame();
         }
         let ring = (mark > 0.0).then(|| {
@@ -637,7 +669,7 @@ impl Render for Pointers {
                 .border_color(c.primary)
                 .opacity(mark)
         });
-        div().absolute().inset_0().overflow_hidden().children(ring).children(all)
+        div().absolute().inset_0().overflow_hidden().children(ring).children(chat).children(all)
     }
 }
 
@@ -761,7 +793,7 @@ pub(super) mod tests {
         page.update(cx, |p, _| p.set_minimap(true));
         cx.run_until_parked();
         page.update(cx, |p, _| p.follow(3));
-        cx.simulate_click(point(px(1000. - 30.), px(800. - 30.)), Modifiers::default());
+        cx.simulate_click(point(px(1000. - 100.), px(120.)), Modifiers::default());
         page.read_with(cx, |p, _| assert_eq!(p.people.follow, None));
         page.update(cx, |p, _| {
             p.follow(3);

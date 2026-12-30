@@ -20,6 +20,9 @@ const ICONS: &[(&str, &[u8])] = icons![
     "list",
     "select",
     "minimap",
+    "open_in_full",
+    "chat",
+    "send",
     "grid_4x4",
     // (others' pointers on the canvas: filled, as they are drawn in one colour)
     "arrow_selector_tool",

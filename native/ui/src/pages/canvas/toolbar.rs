@@ -28,7 +28,7 @@ enum Fold {
 }
 
 impl Fold {
-    /// For a canvas `width` wide (the whole toolbar and its FAB are 578, and 358 with the menu).
+    /// For a canvas `width` wide (the whole toolbar and its FAB are 578, and 358 with the menu; the zones' button takes 64 more).
     fn of(width: f32) -> Self {
         match width {
             w if w < 390.0 => Self::Narrow,
@@ -38,10 +38,16 @@ impl Fold {
     }
 }
 
-/// Whether a button in the corner has room beside the toolbar.
-pub(super) fn room_beside(width: f32) -> bool {
+/// Whether a small button in the corner has room beside the toolbar. `zones`: there are some to go to.
+pub(super) fn room_beside(width: f32, zones: bool) -> bool {
     let takes = if Fold::of(width) == Fold::Whole { 578.0 } else { 358.0 };
-    (width - takes) / 2.0 >= 48.0 + 2.0 * 8.0
+    let takes = takes + if zones && zones_beside(width) { 64.0 } else { 0.0 };
+    (width - takes) / 2.0 >= 40.0 + 16.0 + 8.0
+}
+
+/// Whether the zones' button has room left of the toolbar.
+pub(super) fn zones_beside(width: f32) -> bool {
+    width >= 358.0 + 64.0 + 2.0 * 16.0
 }
 
 impl CanvasPage {
@@ -123,35 +129,51 @@ impl CanvasPage {
                     let e = e.clone();
                     t.after_unsaved(window, cx, move |t, window, cx| {
                         let entries = t.more(cx);
-                        t.show_above(entries, &e, window, cx);
+                        t.show_above(entries, &e, Anchor::BottomRight, window, cx);
                     });
                 },
             )))
         };
-        let bar = div().id("canvas-toolbar").occlude().flex().items_center().gap(px(8.)).child(tools).child(
-            div().debug_selector(|| "canvas-add".into()).child(
-                IconButton::new("c-add", "add", tr("Add a block"))
-                    .style(IconButtonStyle::Filled)
-                    .size(crate::ui::ButtonSize::Medium)
-                    .on_click(cx.listener(|t, e: &ClickEvent, window, cx| {
-                        let e = e.clone();
-                        t.after_unsaved(window, cx, move |t, window, cx| {
-                            let entries = t.add_entries(t.add_place(), cx);
-                            t.show_above(entries, &e, window, cx);
-                        });
-                    })),
-            ),
-        );
+        let bar = div()
+            .id("canvas-toolbar")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .children(self.zones_button(true, cx))
+            .child(tools)
+            .child(
+                div().debug_selector(|| "canvas-add".into()).child(
+                    IconButton::new("c-add", "add", tr("Add a block"))
+                        .style(IconButtonStyle::Filled)
+                        .size(crate::ui::ButtonSize::Medium)
+                        .on_click(cx.listener(|t, e: &ClickEvent, window, cx| {
+                            let e = e.clone();
+                            t.after_unsaved(window, cx, move |t, window, cx| {
+                                let entries = t.add_entries(t.add_place(), cx);
+                                t.show_above(entries, &e, Anchor::BottomRight, window, cx);
+                            });
+                        })),
+                ),
+            );
         // (it comes back where the inspection's dock goes)
         let bar = motion::appear(bar, "tools-in", true, motion::From::Below(16.0));
         div().absolute().bottom(px(BELOW)).left_0().right_0().flex().justify_center().child(bar)
     }
 
-    /// A menu of a button of the toolbar's: above it, its right side by the button's.
-    fn show_above(&mut self, entries: Vec<MenuEntry>, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// A menu of a button of the toolbar's or the corner's over it: above it, the side `anchor` names by the button's.
+    pub(super) fn show_above(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        e: &ClickEvent,
+        anchor: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let bottom = self.bounds.map_or(window.viewport_size().height, |b| b.bottom());
-        let at = point(e.position().x + px(28.), bottom - px(BELOW + HEIGHT + 8.));
-        self.show_menu(entries, at, Anchor::BottomRight, window, cx);
+        let x = if anchor == Anchor::BottomLeft { px(-28.) } else { px(28.) };
+        let at = point(e.position().x + x, bottom - px(BELOW + HEIGHT + 8.));
+        self.show_menu(entries, at, anchor, window, cx);
     }
 
     fn nothing_selected(&self) -> bool {

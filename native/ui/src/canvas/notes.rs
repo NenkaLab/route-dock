@@ -17,13 +17,6 @@ pub struct Note {
     pub text: String,
 }
 
-impl Note {
-    /// where it is on the board (at its least height)
-    pub fn rect(&self) -> Rect {
-        Rect::new(self.x, self.y, NOTE_W, NOTE_H)
-    }
-}
-
 /// The notes in the core's canvas message.
 pub fn from_json(canvas: &Value) -> Vec<Note> {
     canvas["notes"]

@@ -57,12 +57,16 @@ impl CanvasPage {
         ]
     }
 
-    /// The board's shape, for the empty canvas's menu and the folded toolbar's.
+    /// The board's shape, for the folded toolbar's menu.
     pub(super) fn shape_entry(&self, page: &WeakEntity<Self>) -> MenuEntry {
+        MenuEntry::submenu(tr("Line shape"), self.shapes(page)).icon("tune")
+    }
+
+    pub(super) fn shapes(&self, page: &WeakEntity<Self>) -> Vec<MenuEntry> {
         let now = self.board.shape;
         let one = |s: Shape| {
             MenuEntry::item(tr(name(s)), act(page.clone(), move |p| p.board.shape_board(s))).checked(now == s)
         };
-        MenuEntry::submenu(tr("Line shape"), Shape::ALL.map(one).into()).icon("tune")
+        Shape::ALL.map(one).into()
     }
 }

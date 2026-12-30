@@ -14,8 +14,8 @@ RouteDock runs proxies, VPN servers and tunnels side by side. On the canvas you 
 
 ## Use the card
 
-- **Browsers and apps**: right-click the inbound block → **Copy address/link for clients**, and enter it in the app's proxy settings.
-- **The whole PC**: right-click an HTTP or SOCKS5 + HTTP inbound → **Use as the PC proxy**. The previous setting comes back when the card stops or RouteDock quits.
+- **Browsers and apps**: right-click the inbound block → **Connect clients** → **Copy address/link for clients**, and enter it in the app's proxy settings.
+- **The whole PC**: right-click an HTTP or SOCKS5 + HTTP inbound → **Connect clients** → **Use as the PC proxy**. The previous setting comes back when the card stops or RouteDock quits.
 - **Programs without a proxy setting**: use a **Port forward** inbound for one address, or a **TUN** inbound for every program.
 - **Phones and other PCs**: see the chapter Other devices.
 
@@ -49,10 +49,10 @@ The large switch on **Home** covers every card. When it is off, running cards re
 
 - **Group blocks** puts the selected blocks in a named box that folds into one block. Hold Alt while dragging to move a block into or out of the box.
 - **Pass-through** collects many lines in one box, and a **Wireless pair** links two distant blocks without a line.
-- **Note** puts text on the canvas, and **Minimap** shows the whole board in a corner.
+- **Note** puts text on the canvas, and **Minimap** shows the whole board and its zones in a corner. The button at its lower right opens a **map** over the whole canvas: scroll to zoom, drag to move, and click a zone or an empty place to go there.
 - With **Snap to grid** on, blocks, line points and notes keep to the grid as you drag them.
 - The top right shows **where the middle of the view is**: the chunk, then the place in it. Click it to go to other coordinates. A chunk is 16 × 16 grid cells with a thin + in its middle, and a hatched border marks the end of the canvas.
-- **Zone** in the canvas menu names an area. Drag to paint its chunks (hold Shift for a box), then give it a name and a colour. The zone in the middle of the view shows beside the coordinates, and with two or more zones a list button at the lower right takes you to them. Right-click inside a zone to change or delete it.
+- **Zone** in the canvas menu names an area. Drag to paint its chunks (hold Shift for a box), then give it a name and a colour. The zone in the middle of the view shows beside the coordinates, and with two or more zones a list button left of the toolbar (at the right on a small screen) takes you to them. Right-click inside a zone to change or delete it.
 
 ## Reuse blocks
 
@@ -187,7 +187,7 @@ Choose another outbound under **Through** to connect through it. Some combinatio
 
 2. Set a user name and password. Without them, anyone on the network can use the card.
 
-3. Right-click the block → **QR code for clients** or **Copy address/link for clients**, and add it on the device.
+3. Right-click the block → **Connect clients** → **QR code for clients** or **Copy address/link for clients**, and add it on the device.
 
 If the block says that Windows Firewall blocks other devices, choose **Allow in Windows Firewall** in its menu. To connect from outside, choose **Open the port on the router** in the menu (the router needs UPnP), or forward the port yourself. A card without authentication and a DNS card cannot be opened. WireGuard, Hysteria2 and TUIC use UDP.
 
@@ -214,7 +214,8 @@ The web app is RouteDock's window in a browser. It needs the app lock and a web 
 - To reach it from the internet, choose **Open port** in the **Router port** row and use the address shown. The router needs UPnP and a public address. The port closes when RouteDock quits.
 - **Certificate for other devices** shows the sign-in page only to devices with a file made here.
 - **My account** in the browser changes the password and adds a two-step code or a passkey. Passkeys need a domain and a trusted certificate.
-- People who have the canvas open see each other's pointers. Click a circle at the top left to go to that pointer, or right-click it to follow it. The PC's window can also **Lock editing** for somebody, on all devices of that account, or **Sign them out**.
+- People who have the canvas open see each other's pointers, what each has selected, and blocks, lines and notes as they are moved. Click a circle at the top left to go to that pointer, or right-click it to follow it. The PC's window can also **Lock editing** for somebody, on all devices of that account, or **Sign them out**.
+- **Chat**: with others on the canvas and no block selected, press Enter or the chat button at the lower right. Enter sends. Only those who have the canvas open get a message; it is not saved, so people who come later do not see it.
 - Saved passwords and keys are never sent to the browser.
 
 # Automation

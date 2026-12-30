@@ -14,8 +14,8 @@ RouteDock ejecuta proxies, servidores VPN y túneles en paralelo. En el lienzo u
 
 ## Usar la tarjeta
 
-- **Navegadores y apps**: clic derecho en el bloque de entrada → **Copiar dirección/enlace para clientes** y pégalo en los ajustes de proxy de la app.
-- **Todo el PC**: clic derecho en un bloque HTTP o SOCKS5 + HTTP → **Usar como proxy del PC**. El ajuste anterior vuelve cuando la tarjeta se detiene o RouteDock se cierra.
+- **Navegadores y apps**: clic derecho en el bloque de entrada → **Conectar clientes** → **Copiar dirección/enlace para clientes** y pégalo en los ajustes de proxy de la app.
+- **Todo el PC**: clic derecho en un bloque HTTP o SOCKS5 + HTTP → **Conectar clientes** → **Usar como proxy del PC**. El ajuste anterior vuelve cuando la tarjeta se detiene o RouteDock se cierra.
 - **Programas sin ajuste de proxy**: un **Reenvío de puertos** para una sola dirección, o un **TUN** para todos los programas.
 - **Teléfonos y otros PC**: consulta el capítulo «Otros dispositivos».
 
@@ -49,10 +49,10 @@ El interruptor grande de **Inicio** afecta a todas las tarjetas. Apagado, las ta
 
 - **Agrupar bloques** mete los bloques seleccionados en un marco con nombre que se pliega en un solo bloque. Mantén Alt al arrastrar para meter o sacar un bloque.
 - **Paso directo** reúne muchas líneas en una caja, y un **Par inalámbrico** une dos bloques lejanos sin línea.
-- **Nota** pone texto en el lienzo, y **Minimapa** muestra el conjunto en una esquina.
+- **Nota** pone texto en el lienzo, y **Minimapa** muestra el conjunto y sus zonas en una esquina. El botón de su parte inferior derecha abre un **mapa** sobre todo el lienzo: use la rueda para ampliar, arrastre para moverse y haga clic en una zona o un lugar vacío para ir allí.
 - Con **Ajustar a la cuadrícula**, los bloques, los puntos de las líneas y las notas se ajustan a ella al arrastrarlos.
 - Arriba a la derecha se ve **dónde está el centro de la vista**: el chunk y luego el lugar dentro de él. Haga clic para ir a otras coordenadas. Un chunk son 16 × 16 celdas de la cuadrícula con un + fino en el centro, y un borde rayado marca el final del lienzo.
-- **Zona**, en el menú del lienzo, da nombre a un área. Arrastre para pintar sus chunks (con Mayús, un rectángulo) y elija nombre y color. La zona del centro de la vista aparece junto a las coordenadas; con dos o más zonas, un botón de lista abajo a la derecha lleva a ellas. Haga clic derecho dentro de una zona para cambiarla o eliminarla.
+- **Zona**, en el menú del lienzo, da nombre a un área. Arrastre para pintar sus chunks (con Mayús, un rectángulo) y elija nombre y color. La zona del centro de la vista aparece junto a las coordenadas; con dos o más zonas, un botón de lista a la izquierda de la barra de herramientas (a la derecha en pantallas pequeñas) lleva a ellas. Haga clic derecho dentro de una zona para cambiarla o eliminarla.
 
 ## Reutilizar bloques
 
@@ -187,7 +187,7 @@ Elige otra salida en **A través de** para conectarte por ella. Algunas combinac
 
 2. Define un usuario y una contraseña. Sin ellos, cualquiera de la red puede usar la tarjeta.
 
-3. Clic derecho en el bloque → **Código QR para clientes** o **Copiar dirección/enlace para clientes**, y añádelo en el dispositivo.
+3. Clic derecho en el bloque → **Conectar clientes** → **Código QR para clientes** o **Copiar dirección/enlace para clientes**, y añádelo en el dispositivo.
 
 Si el bloque avisa de que el firewall de Windows bloquea otros dispositivos, elige **Permitir en el firewall de Windows** en su menú. Para conectarte desde fuera, elige **Abrir el puerto en el router** en el menú (el router necesita UPnP) o reenvía el puerto tú mismo. Una tarjeta sin autenticación y una tarjeta DNS no se pueden abrir. WireGuard, Hysteria2 y TUIC usan UDP.
 
@@ -214,7 +214,8 @@ La aplicación web es la ventana de RouteDock en un navegador. Necesita el bloqu
 - Para acceder desde Internet, elige **Abrir puerto** en la fila **Puerto del router** y usa la dirección mostrada. El router necesita UPnP y una dirección pública. El puerto se cierra al salir de RouteDock.
 - **Certificado para otros dispositivos** muestra la página de inicio de sesión solo a los que tienen un archivo creado aquí.
 - **Mi cuenta**, en el navegador, cambia la contraseña y añade un código en dos pasos o una llave de acceso. Las llaves de acceso necesitan un dominio y un certificado de confianza.
-- Quienes tienen abierto el lienzo ven los punteros de los demás. Haz clic en un círculo de arriba a la izquierda para ir a su puntero, o clic derecho para seguirlo. La ventana del PC también puede **Bloquear la edición**, en todos los dispositivos de esa cuenta, y **Cerrar su sesión**.
+- Quienes tienen abierto el lienzo ven los punteros de los demás, lo que tienen seleccionado y los bloques, líneas y notas mientras se mueven. Haz clic en un círculo de arriba a la izquierda para ir a su puntero, o clic derecho para seguirlo. La ventana del PC también puede **Bloquear la edición**, en todos los dispositivos de esa cuenta, y **Cerrar su sesión**.
+- **Chat**: con otras personas en el lienzo y ningún bloque seleccionado, pulse Intro o el botón de chat abajo a la derecha. Intro envía. Solo reciben un mensaje quienes tienen el lienzo abierto en ese momento; no se guarda, así que quienes lleguen después no lo ven.
 - Las contraseñas y claves guardadas nunca se envían al navegador.
 
 # Automatización

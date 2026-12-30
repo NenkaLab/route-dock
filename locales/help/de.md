@@ -14,8 +14,8 @@ RouteDock führt Proxys, VPN-Server und Tunnel nebeneinander aus. Auf der Fläch
 
 ## Die Karte benutzen
 
-- **Browser und Apps**: Rechtsklick auf den Eingangsblock → **Adresse/Link für Clients kopieren**, dann in die Proxy-Einstellungen der App eintragen.
-- **Der ganze PC**: Rechtsklick auf einen Block mit HTTP oder SOCKS5 + HTTP → **Als PC-Proxy verwenden**. Die vorherige Einstellung kehrt zurück, wenn die Karte stoppt oder RouteDock beendet wird.
+- **Browser und Apps**: Rechtsklick auf den Eingangsblock → **Clients verbinden** → **Adresse/Link für Clients kopieren**, dann in die Proxy-Einstellungen der App eintragen.
+- **Der ganze PC**: Rechtsklick auf einen Block mit HTTP oder SOCKS5 + HTTP → **Clients verbinden** → **Als PC-Proxy verwenden**. Die vorherige Einstellung kehrt zurück, wenn die Karte stoppt oder RouteDock beendet wird.
 - **Programme ohne Proxy-Einstellung**: **Portweiterleitung** für eine einzelne Adresse oder **TUN** für alle Programme.
 - **Handys und andere PCs**: siehe Kapitel „Andere Geräte“.
 
@@ -49,10 +49,10 @@ Der große Schalter auf **Start** gilt für alle Karten. Ist er aus, lehnen lauf
 
 - **Blöcke gruppieren** legt die ausgewählten Blöcke in einen benannten Rahmen, der sich zu einem Block einklappen lässt. Mit gedrückter Alt-Taste ziehen Sie Blöcke hinein oder heraus.
 - **Durchleitung** fasst viele Linien in einem Kasten zusammen, ein **Funkpaar** verbindet zwei entfernte Blöcke ohne Linie.
-- **Notiz** legt Text auf die Fläche, **Minikarte** zeigt das Ganze in einer Ecke.
+- **Notiz** legt Text auf die Fläche, **Minikarte** zeigt das Ganze mit seinen Zonen in einer Ecke. Die Schaltfläche unten rechts darin öffnet eine **Karte** über der ganzen Fläche: Mit dem Mausrad zoomen, durch Ziehen verschieben und mit einem Klick auf eine Zone oder eine freie Stelle dorthin springen.
 - Mit **Am Raster ausrichten** rasten Blöcke, Linienpunkte und Notizen beim Ziehen am Raster ein.
 - Oben rechts steht, **wo die Mitte der Ansicht liegt**: zuerst der Chunk, dann die Stelle darin. Ein Klick darauf führt zu anderen Koordinaten. Ein Chunk umfasst 16 × 16 Rasterfelder mit einem dünnen + in der Mitte, und ein schraffierter Rand zeigt das Ende der Fläche.
-- **Zone** im Menü der Fläche gibt einem Bereich einen Namen. Ziehen Sie, um seine Chunks zu malen (mit Umschalt ein Rechteck), und wählen Sie Name und Farbe. Die Zone in der Mitte der Ansicht steht neben den Koordinaten; ab zwei Zonen führt eine Listenschaltfläche unten rechts zu ihnen. Ein Rechtsklick in einer Zone ändert oder löscht sie.
+- **Zone** im Menü der Fläche gibt einem Bereich einen Namen. Ziehen Sie, um seine Chunks zu malen (mit Umschalt ein Rechteck), und wählen Sie Name und Farbe. Die Zone in der Mitte der Ansicht steht neben den Koordinaten; ab zwei Zonen führt eine Listenschaltfläche links neben der Werkzeugleiste (auf kleinen Bildschirmen rechts) zu ihnen. Ein Rechtsklick in einer Zone ändert oder löscht sie.
 
 ## Blöcke wiederverwenden
 
@@ -187,7 +187,7 @@ Wählen Sie unter **Über** einen anderen Ausgang, um durch ihn zu verbinden. Ei
 
 2. Legen Sie Benutzername und Passwort fest. Sonst kann jeder im Netzwerk die Karte benutzen.
 
-3. Rechtsklick auf den Block → **QR-Code für Clients** oder **Adresse/Link für Clients kopieren**, dann auf dem Gerät hinzufügen.
+3. Rechtsklick auf den Block → **Clients verbinden** → **QR-Code für Clients** oder **Adresse/Link für Clients kopieren**, dann auf dem Gerät hinzufügen.
 
 Meldet der Block, dass die Windows-Firewall andere Geräte blockiert, wählen Sie in seinem Menü **In der Windows-Firewall erlauben**. Für Verbindungen von außen wählen Sie im Menü **Port am Router öffnen** (der Router braucht UPnP) oder leiten Sie den Port selbst weiter. Karten ohne Authentifizierung und DNS-Karten lassen sich nicht öffnen. WireGuard, Hysteria2 und TUIC nutzen UDP.
 
@@ -214,7 +214,8 @@ Die Web-App ist das RouteDock-Fenster im Browser. Sie braucht die App-Sperre und
 - Für den Zugriff aus dem Internet wählen Sie in der Zeile **Router-Port** **Port öffnen** und nutzen die angezeigte Adresse. Der Router braucht UPnP und eine öffentliche Adresse. Der Port wird geschlossen, wenn RouteDock beendet wird.
 - **Zertifikat für andere Geräte** zeigt die Anmeldeseite nur Geräten mit einer hier erstellten Datei.
 - **Mein Konto** im Browser ändert das Passwort und fügt einen Zwei-Schritt-Code oder Passkey hinzu. Passkeys brauchen eine Domain und ein vertrauenswürdiges Zertifikat.
-- Wer die Fläche geöffnet hat, sieht die Zeiger der anderen. Ein Klick auf einen Kreis oben links führt zum Zeiger, ein Rechtsklick lässt Sie ihm folgen. Im Fenster des PCs gibt es dort auch **Bearbeiten sperren**, für alle Geräte des Kontos, und **Abmelden lassen**.
+- Wer die Fläche geöffnet hat, sieht die Zeiger der anderen, ihre Auswahl und Blöcke, Linien und Notizen, während sie bewegt werden. Ein Klick auf einen Kreis oben links führt zum Zeiger, ein Rechtsklick lässt Sie ihm folgen. Im Fenster des PCs gibt es dort auch **Bearbeiten sperren**, für alle Geräte des Kontos, und **Abmelden lassen**.
+- **Chat**: Sind andere auf der Fläche und ist kein Block ausgewählt, drücken Sie die Eingabetaste oder die Chat-Schaltfläche unten rechts. Die Eingabetaste sendet. Nur wer die Fläche gerade offen hat, bekommt eine Nachricht; sie wird nicht gespeichert, wer später kommt, sieht sie also nicht.
 - Gespeicherte Passwörter und Schlüssel werden nie an den Browser gesendet.
 
 # Automatisierung

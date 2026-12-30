@@ -1406,6 +1406,7 @@ fn serve_window(
     let mut lines = BufReader::new(stream).lines();
     // (a change that waited for its confirmation, done now)
     let mut confirmed: Option<Value> = None;
+    let mut seen: Option<u64> = None;
     loop {
         let v = match confirmed.take() {
             Some(v) => {
@@ -1416,14 +1417,22 @@ fn serve_window(
                 v
             }
             None => {
+                // (an edit of the board is done, and the board with it was sent)
+                if let Some(seq) = seen.take() {
+                    send(json!({"ev": "seen", "seq": seq}));
+                }
                 let Some(Ok(line)) = lines.next() else { break };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                seen = v["seq"].as_u64();
                 // (what is typed for the lock is not printed)
                 let mut shown = v.clone();
                 if v["cmd"].as_str().is_some_and(|c| c.starts_with("lock_")) && v["text"].is_string() {
                     shown["text"] = json!("…");
                 }
                 println!("window → core: {shown}");
+                if v["cmd"] == "chat" {
+                    send(json!({"ev": "chat", "id": 1, "name": "", "pc": true, "color": 8, "text": v["text"]}));
+                }
                 if let Some(l) = lock.as_mut()
                     && l.takes(&v, &send, &mut confirmed)
                 {
@@ -1487,6 +1496,19 @@ fn serve_window(
             if args.iter().any(|a| a == "--people") {
                 let send = send.clone();
                 let names = ["mina", "박지훈", "", "Alexandra Montgomery", "yuki", "sam", "lee"];
+                // (what some of them are at: a block, a box over the canvas, and a block dragged around)
+                let at: Vec<(String, f64, f64)> = c["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|n| {
+                        (
+                            n["key"].as_str().unwrap_or("").into(),
+                            n["x"].as_f64().unwrap_or(0.),
+                            n["y"].as_f64().unwrap_or(0.),
+                        )
+                    })
+                    .collect();
                 let list: Vec<Value> = (names.iter().enumerate())
                     .map(|(i, n)| json!({"id": i + 2, "color": i, "name": n, "pc": n.is_empty(), "held": i == 1}))
                     .collect();
@@ -1502,6 +1524,29 @@ fn serve_window(
                             break;
                         }
                         let now = start.elapsed().as_secs_f64();
+                        if i % 400 == 300 {
+                            let said = [
+                                "서버 카드 하나 옮길게요",
+                                "ok, I'll wire the router to it",
+                                "이 블록은 일부러 꺼 둔 거예요. 켜면 다른 기기의 연결이 끊기니 그대로 두세요.",
+                            ];
+                            let k = i as usize / 400 % said.len();
+                            send(
+                                json!({"ev": "chat", "id": k + 2, "name": names[k], "pc": names[k].is_empty(), "color": k,
+                                "text": said[k]}),
+                            );
+                        }
+                        if i % 12 == 0 && at.len() > 2 {
+                            let (dx, dy) = ((now * 2.0).cos() * 60.0, (now * 2.0).sin() * 60.0);
+                            let (a, b) = (&at[0], &at[2]);
+                            for (id, doing) in [
+                                (2, json!({"keys": [a.0]})),
+                                (3, json!({"keys": [b.0], "at": [[b.0, b.1 + dx, b.2 + dy]]})),
+                                (5, json!({"box": [a.1 - 60., a.2 - 60., a.1 + 300. + dx, a.2 + 260. + dy]})),
+                            ] {
+                                send(json!({"ev": "doing", "id": id, "doing": doing}));
+                            }
+                        }
                         let ms = (now * 1000.0).round();
                         for (k, way) in ways.iter_mut().enumerate() {
                             let t = now * 1.5 + k as f64;

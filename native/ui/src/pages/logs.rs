@@ -126,7 +126,7 @@ impl LogsPage {
                 self.logs.select_all();
                 None
             }
-            "c" if m.secondary(cx) => return self.copy(cx),
+            "c" | "insert" if m.secondary(cx) => return self.copy(cx),
             _ if m.secondary(cx) => return,
             "escape" => {
                 self.logs.select_none();

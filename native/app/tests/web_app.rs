@@ -344,7 +344,7 @@ impl Browser {
     }
 
     #[track_caller]
-    fn expect(&self, f: impl Fn(&Value) -> bool) -> Value {
+    fn expect(&self, mut f: impl FnMut(&Value) -> bool) -> Value {
         if let Some(v) = self.left.take().filter(|v| f(v)) {
             return v;
         }
@@ -1215,6 +1215,13 @@ impl App {
     /// The board as this PC's window has it.
     fn graph(&mut self) -> Value {
         self.h.graph()
+    }
+
+    /// A note on the canvas: its id.
+    fn does_note(&mut self) -> String {
+        self.pc(json!({"cmd": "add", "what": "note", "x": 0, "y": 0}));
+        let came = |v: &Value| v["ev"] == "graph" && v["canvas"]["notes"][0]["id"].is_string();
+        self.pc_expect(came)["canvas"]["notes"][0]["id"].as_str().unwrap().to_string()
     }
 
     fn does(&mut self, v: Value) {
@@ -2121,5 +2128,149 @@ fn pointers_are_shared_on_the_canvas_and_the_pc_holds_and_puts_out() {
     b.send(json!({"cmd": "pointer", "canvas": false}));
     app.pc_expect(many(1));
     drop(out);
+    app.end();
+}
+
+/// The canvas in what comes next that has it as `f` wants it.
+fn canvas(f: impl Fn(&Value) -> bool) -> impl Fn(&Value) -> bool {
+    move |v| v["ev"] == "graph" && f(&v["canvas"])
+}
+
+#[test]
+fn every_change_of_the_canvas_reaches_the_others_at_once() {
+    let mut app = App::start("canvas-live");
+    let id = app.does_note();
+    app.lock();
+    let url = app.web_on();
+    let mut b = Browser::open(&url);
+    b.sign_in("boss");
+    let node = |c: &Value, key: &str| c["nodes"].as_array().unwrap().iter().find(|n| n["key"] == key).cloned().unwrap();
+
+    // a browser moves a block: the PC has it, and the browser hears of its edit after the canvas with it
+    b.send(json!({"cmd": "move", "seq": 7, "blocks": [{"key": "s", "x": 640, "y": 320}]}));
+    app.pc_expect(canvas(|c| node(c, "s")["x"] == 640.0 && node(c, "s")["y"] == 320.0));
+    let mut had = false;
+    expect(&b.rx, |v| {
+        had |= canvas(|c| node(c, "s")["x"] == 640.0)(v);
+        v["ev"] == "seen" && v["seq"] == 7
+    })
+    .expect("not told that its edit was done");
+    assert!(had, "told before the canvas came");
+
+    // and the PC's changes reach the browser
+    let own = |app: &mut App, v: Value| {
+        app.pc(v);
+        if expect(&app.rx, |v| v["ev"] == "lock_confirm").is_some() {
+            app.pc(json!({"cmd": "lock_unlock", "kind": "password", "text": *USER}));
+        }
+    };
+    app.pc(json!({"cmd": "move", "blocks": [{"key": "s", "x": 100, "y": 60}]}));
+    b.expect(canvas(|c| node(c, "s")["x"] == 100.0));
+    own(
+        &mut app,
+        json!({"cmd": "line", "from": "a1", "out": 0, "to": "s", "in": 0, "shape": "straight", "points": [[5, 6]]}),
+    );
+    b.expect(canvas(|c| c.to_string().contains("[5.0,6.0]")));
+    own(&mut app, json!({"cmd": "line_shape", "shape": "straight"}));
+    b.expect(canvas(|c| c.to_string().contains("\"straight\"")));
+    own(&mut app, json!({"cmd": "note", "op": "move", "id": id, "x": 11, "y": 12}));
+    b.expect(canvas(|c| c["notes"][0]["x"] == 11.0));
+    own(&mut app, json!({"cmd": "note", "op": "text", "id": id, "text": "written"}));
+    b.expect(canvas(|c| c["notes"][0]["text"] == "written"));
+    // (a block's settings)
+    app.pc(json!({"cmd": "edit_open", "id": "s"}));
+    app.pc_expect(is("form"));
+    own(&mut app, json!({"cmd": "edit_save", "id": "s", "values": {"name": "Renamed"}}));
+    b.expect(canvas(|c| node(c, "s")["title"] == "Renamed"));
+    app.end();
+}
+
+#[test]
+fn chat_reaches_only_those_on_the_canvas_now() {
+    let mut app = App::start("chat");
+    app.lock();
+    app.account("eve", &["see"]);
+    let url = app.web_on();
+    let (mut a, mut b) = (Browser::open(&url), Browser::open(&url));
+    a.sign_in("boss");
+    b.sign_in("eve");
+    let here = json!({"cmd": "pointer", "canvas": true, "k": null});
+    let say = |text: &str| json!({"cmd": "chat", "text": text});
+    app.pc(here.clone());
+    app.pc_expect(is("people"));
+    // (not on the canvas: neither heard nor sent anything)
+    a.send(say("before"));
+    a.send(here.clone());
+    a.send(say("  one\n\u{202e}two\u{0} "));
+    let got = app.pc_expect(is("chat"));
+    assert_eq!((&got["text"], &got["pc"]), (&json!("one two"), &json!(false)));
+    assert_eq!(a.expect(is("chat"))["text"], "one two", "its sender has it too");
+    // one that comes later has none of it, and may talk though it may only look
+    b.send(here);
+    b.expect(is("people"));
+    b.send(say(&"가".repeat(300)));
+    let got = b.expect(is("chat"));
+    assert_eq!((&got["name"], got["text"].as_str().unwrap().chars().count()), (&json!("eve"), 200));
+    a.expect(is("chat"));
+    // too many at once are dropped, also after leaving and coming back
+    for i in 0..9 {
+        b.send(say(&i.to_string()));
+    }
+    b.send(json!({"cmd": "pointer", "canvas": false}));
+    b.send(json!({"cmd": "pointer", "canvas": true, "k": null}));
+    b.send(say("again"));
+    // (one browser's messages keep their order, two browsers' may cross: this is told after all of them)
+    b.send(json!({"cmd": "doing", "keys": ["s"]}));
+    let mut heard = vec![];
+    a.expect(|v| {
+        if v["ev"] == "chat" {
+            heard.push(v["text"].as_str().unwrap().to_string());
+        }
+        v["ev"] == "doing"
+    });
+    assert_eq!(heard, ["0", "1", "2", "3", "4"]);
+    app.end();
+}
+
+#[test]
+fn what_somebody_is_at_is_shared_and_only_who_may_edit_moves_anything() {
+    let mut app = App::start("doing");
+    app.lock();
+    app.account("eve", &["see"]);
+    let url = app.web_on();
+    let (mut a, mut b) = (Browser::open(&url), Browser::open(&url));
+    a.sign_in("boss");
+    b.sign_in("eve");
+    let here = json!({"cmd": "pointer", "canvas": true, "k": null});
+    app.pc(here.clone());
+    app.pc_expect(is("people"));
+    let at = json!({"cmd": "doing", "keys": ["s", 5], "links": [["a1", 0, "s", 0], ["a1"]], "box": [0, 1, 2, 3],
+        "at": [["s", 10, 20.5], ["v", 1e300, 0]], "notes": [["n", 1, 2]], "text": ["n", "typed"],
+        "lines": [{"from": "a1", "out": 0, "to": "s", "in": 0, "points": [[1, 2], [3]]}], "more": 1});
+    // (not on the canvas: nobody hears of it)
+    a.send(at.clone());
+    a.send(here.clone());
+    a.send(at.clone());
+    let said = app.pc_expect(is("doing"));
+    let boss = said["id"].clone();
+    let seen = json!({"keys": ["s"], "links": [["a1", 0, "s", 0]], "box": [0.0, 1.0, 2.0, 3.0]});
+    let mut all = seen.clone();
+    all["at"] = json!([["s", 10.0, 20.5]]);
+    all["notes"] = json!([["n", 1.0, 2.0]]);
+    all["text"] = json!(["n", "typed"]);
+    all["lines"] = json!([{"from": "a1", "out": 0, "to": "s", "in": 0, "points": [[1.0, 2.0]]}]);
+    assert_eq!(said["doing"], all);
+    // one that comes later, and may only look: it sees, and moves nothing itself
+    b.send(here.clone());
+    assert_eq!(b.expect(is("doing"))["doing"], all);
+    b.send(at.clone());
+    assert_eq!(a.expect(is("doing"))["doing"], seen);
+    app.pc_expect(is("doing"));
+    // held: what was dragged goes back
+    app.confirmed(json!({"cmd": "person_hold", "id": boss, "on": true}), &USER);
+    assert_eq!(app.pc_expect(is("doing"))["doing"], seen);
+    a.send(at);
+    a.send(json!({"cmd": "doing"}));
+    assert_eq!(app.pc_expect(is("doing"))["doing"], json!({}));
     app.end();
 }

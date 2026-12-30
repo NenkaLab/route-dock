@@ -52,7 +52,7 @@ impl Controller {
         self.webapp.accounts.get(&self.webapp.sessions.get(key)?.account)
     }
 
-    pub(super) fn web_may(&self, n: u64, right: Right) -> bool {
+    pub(in crate::controller) fn web_may(&self, n: u64, right: Right) -> bool {
         self.web_account(n).is_some_and(|a| a.on && a.rights.contains(&right))
     }
 

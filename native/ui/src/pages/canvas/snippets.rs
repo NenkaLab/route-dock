@@ -46,34 +46,43 @@ impl CanvasPage {
         rows.collect()
     }
 
-    /// The saved ones, each put on the board with its top left corner at world point `w`.
-    pub(super) fn snippets_menu(&self, w: P, cx: &Context<Self>) -> MenuEntry {
+    /// The saved ones and the prefabs, each put on the board with its top left corner at world point `w`.
+    pub(super) fn kept_menu(&self, w: P, cx: &Context<Self>) -> MenuEntry {
+        let mut rows = vec![MenuEntry::caption(tr("Snippets"))];
+        rows.extend(self.snippets_to_add(w, cx));
+        rows.extend([MenuEntry::Separator, MenuEntry::caption(tr("Prefabs"))]);
+        rows.extend(self.prefabs_to_add(w, cx));
+        MenuEntry::submenu(tr("Snippets and prefabs"), rows).icon("save")
+    }
+
+    fn snippets_to_add(&self, w: P, cx: &Context<Self>) -> Vec<MenuEntry> {
         if self.snippets.is_empty() {
-            let none = ["None saved yet", "Right-click blocks to save them"]
-                .map(|t| MenuEntry::item(tr(t), |_, _| {}).disabled(true))
-                .to_vec();
-            return MenuEntry::submenu(tr("Snippets"), none).icon("save");
+            return vec![MenuEntry::item(tr("Right-click blocks to save them"), |_, _| {}).disabled(true)];
         }
         let put = move |i: usize| json!({"cmd": "add", "what": "snippet", "type": i.to_string(), "x": w.0, "y": w.1});
-        MenuEntry::submenu(tr("Snippets"), self.snippet_rows(put, cx)).icon("save")
+        self.snippet_rows(put, cx)
     }
 
-    /// A snippet or a prefab to a file: a row for each. None: there are none.
-    pub(super) fn to_file_menu(&self, cx: &Context<Self>) -> Option<MenuEntry> {
-        let mut rows = self.snippet_rows(|i| json!({"cmd": "file_new", "kind": "snippet", "what": i}), cx);
-        let prefabs = self.prefab_rows(|id| json!({"cmd": "file_new", "kind": "prefab", "what": id}), cx);
-        if !rows.is_empty() && !prefabs.is_empty() {
-            rows.push(MenuEntry::Separator);
+    /// Saving a snippet or a prefab to a file, and deleting one: a menu of its own, away from where they are added (a
+    /// deleted one does not come back). None: there are none.
+    pub(super) fn saved_menu(&self, cx: &Context<Self>) -> Option<MenuEntry> {
+        let mut files = self.snippet_rows(|i| json!({"cmd": "file_new", "kind": "snippet", "what": i}), cx);
+        files.extend(self.prefab_rows(|id| json!({"cmd": "file_new", "kind": "prefab", "what": id}), cx));
+        let snippets = self.snippet_rows(|i| json!({"cmd": "snippet_delete", "index": i}), cx);
+        // (its copies stay, as ordinary groups)
+        let prefabs = self.prefab_rows(|id| json!({"cmd": "prefab_delete", "prefab": id}), cx);
+        if files.is_empty() {
+            return None;
         }
-        rows.extend(prefabs);
-        (!rows.is_empty()).then(|| MenuEntry::submenu(tr("Save a snippet or prefab to a file"), rows).icon("download"))
-    }
-
-    /// Deleting a saved one: a menu of its own, away from them (it cannot be undone). None: there are none.
-    pub(super) fn snippet_delete_menu(&self, cx: &Context<Self>) -> Option<MenuEntry> {
-        let rows = self.snippet_rows(|i| json!({"cmd": "snippet_delete", "index": i}), cx);
-        let rows: Vec<_> = rows.into_iter().map(|r| r.icon("delete").danger()).collect();
-        (!rows.is_empty()).then(|| MenuEntry::submenu(tr("Delete a snippet"), rows).icon("delete"))
+        let mut rows = vec![MenuEntry::caption(tr("Save to a file…"))];
+        rows.extend(files.into_iter().map(|r| r.icon("download")));
+        for (title, list) in [("Delete a snippet", snippets), ("Delete a prefab", prefabs)] {
+            if !list.is_empty() {
+                rows.extend([MenuEntry::Separator, MenuEntry::caption(tr(title))]);
+                rows.extend(list.into_iter().map(|r| r.icon("delete").danger()));
+            }
+        }
+        Some(MenuEntry::submenu(tr("Manage snippets and prefabs"), rows).icon("settings"))
     }
 }
 
@@ -93,11 +102,11 @@ mod tests {
             p.board.select_all();
             assert_eq!(p.snippet_keys(), ["a", "b"]);
 
-            assert!(p.snippet_delete_menu(cx).is_none(), "nothing to delete");
+            assert!(p.saved_menu(cx).is_none(), "nothing to delete");
             p.core_snippets(&json!(["a + b"]));
             p.core_snippets(&Value::Null);
             assert_eq!(p.snippets, ["a + b"]);
-            assert!(p.snippet_delete_menu(cx).is_some());
+            assert!(p.saved_menu(cx).is_some());
         });
     }
 }

@@ -20,8 +20,8 @@ use crate::{
     },
     theme::{ColorRoles, Theme, color::Custom, shape, typescale},
     ui::{
-        Button, ButtonGroup, ButtonStyle, IconButton, StyledExt, TextField, elevation, icon_button::IconButtonStyle,
-        menu::MenuEntry, motion, text_field::TextChanged,
+        Button, ButtonGroup, ButtonSize, ButtonStyle, IconButton, StyledExt, TextField, elevation,
+        icon_button::IconButtonStyle, menu::MenuEntry, motion, text_field::TextChanged,
     },
 };
 
@@ -72,7 +72,7 @@ impl CanvasPage {
         self.zoning.as_ref().is_some_and(|z| z.stroke.is_some())
     }
 
-    fn zone_color(&self, z: &Zone, c: &ColorRoles, tints: &HashMap<u32, Custom>) -> Hsla {
+    pub(super) fn zone_color(&self, z: &Zone, c: &ColorRoles, tints: &HashMap<u32, Custom>) -> Hsla {
         z.color.and_then(|k| tints.get(&k)).map_or(c.outline, |t| t.accent)
     }
 
@@ -194,7 +194,7 @@ impl CanvasPage {
         let used = |rgb: u32| self.zones.list.iter().filter(|z| z.color == Some(rgb)).count();
         // (the first of the least used; gray says "none")
         let color = PALETTE[..PALETTE.len() - 1].iter().map(|p| p.0).min_by_key(|&rgb| used(rgb));
-        let zone = Zone { id, name: name(n), color, chunks: Chunks::new() };
+        let zone = Zone { id, name: name(n), color, kept: color.map(css).unwrap_or_default(), chunks: Chunks::new() };
         self.open_zoning(zone, window, cx);
         if self.zones.at(of(w)).is_none() {
             self.start_stroke(w);
@@ -250,7 +250,7 @@ impl CanvasPage {
         let msg = json!({"cmd": "zone", "op": "name", "id": z.zone.id, "name": z.zone.name});
         // (one with no chunks yet is told by its name when it gets some)
         if self.zones.get(&z.zone.id).is_some() {
-            self.send(msg);
+            self.send_edit(msg);
         }
     }
 
@@ -279,7 +279,7 @@ impl CanvasPage {
 
     fn delete_zone(&mut self, id: &str) {
         self.zones = self.zones.without(id);
-        self.send(json!({"cmd": "zone", "op": "delete", "id": id}));
+        self.send_edit(json!({"cmd": "zone", "op": "delete", "id": id}));
     }
 
     fn start_stroke(&mut self, w: P) {
@@ -307,12 +307,10 @@ impl CanvasPage {
         let Some(s) = z.stroke.take() else { return };
         let msg = json!({
             "cmd": "zone", "op": if z.erase { "erase" } else { "paint" }, "id": z.zone.id, "name": z.zone.name,
-            "color": z.zone.color.map(css), "chunks": runs(&s.over),
+            "color": z.zone.kept, "chunks": runs(&s.over),
         });
-        self.send(msg);
-        if let Some(c) = self.pending.take() {
-            self.core_canvas(&c, cx);
-        }
+        self.send_edit(msg);
+        self.catch_up(cx);
     }
 
     /// Takes back the stroke that is being made. Whether there was one.
@@ -392,12 +390,24 @@ impl CanvasPage {
             .on_click(cx.listener(|t, e: &ClickEvent, window, cx| {
                 let page = cx.entity().downgrade();
                 let own = t.zoning.as_ref().and_then(|z| z.zone.color);
-                let pick = |rgb: u32| act(page.clone(), move |p| p.color_zone(rgb));
-                let rows = PALETTE.iter().map(|&(rgb, name)| {
-                    MenuEntry::item(tr(name), pick(rgb)).swatch(gpui::rgb(rgb).into()).checked(own == Some(rgb))
-                });
+                let of = page.clone();
+                let pick = move |rgb: Option<u32>| {
+                    let color = rgb.map(css).unwrap_or_default();
+                    act(of.clone(), move |p| p.color_zone(&color))
+                };
+                let custom = move |window: &mut Window, cx: &mut gpui::App| {
+                    let _ = page.update(cx, |p, cx| {
+                        let Some(now) = p.zoning.as_ref().map(|z| z.zone.kept.clone()) else { return };
+                        let pick = |p: &mut CanvasPage, color: String| {
+                            p.color_zone(&color);
+                        };
+                        p.pick_color("Zone colour", &now, pick, window, cx);
+                    });
+                };
+                // (one always has a colour: no row for none)
+                let rows = super::lines::choices("", own, pick, Some(custom)).split_off(1);
                 let at = point(e.position().x + px(28.), e.position().y - px(28.));
-                t.show_menu(rows.collect(), at, Anchor::BottomRight, window, cx);
+                t.show_menu(rows, at, Anchor::BottomRight, window, cx);
             }));
         let there = self.zones.get(&z.zone.id).is_some();
         let delete = IconButton::new("zone-delete", "delete", tr("Delete")).disabled(!there).on_click(cx.listener(
@@ -471,66 +481,77 @@ impl CanvasPage {
         self.zoning().then_some(TOP)
     }
 
-    fn color_zone(&mut self, rgb: u32) -> bool {
+    /// The canvas came anew: the dock shows what somebody else made of its zone.
+    pub(super) fn zoning_anew(&mut self, cx: &mut Context<Self>) {
+        let Some(z) = self.zoning.as_mut().filter(|z| z.stroke.is_none()) else { return };
+        let Some(now) = self.zones.get(&z.zone.id) else { return };
+        z.zone.paint(&now.kept);
+        if !z.unsent && z.zone.name != now.name {
+            z.zone.name.clone_from(&now.name);
+            z.field.update(cx, |f, cx| f.set_text(&now.name, cx));
+        }
+    }
+
+    fn color_zone(&mut self, color: &str) -> bool {
         let Some(z) = &mut self.zoning else { return false };
-        z.zone.color = Some(rgb);
+        z.zone.paint(color);
         let id = z.zone.id.clone();
         if let Some(on) = self.zones.get_mut(&id) {
-            on.color = Some(rgb);
-            self.send(json!({"cmd": "zone", "op": "color", "id": id, "color": css(rgb)}));
+            on.paint(color);
+            self.send_edit(json!({"cmd": "zone", "op": "color", "id": id, "color": color}));
         }
         true
     }
 
     // going to them
 
-    fn go_to_zone(&mut self, id: &str) {
+    pub(super) fn go_to_zone(&mut self, id: &str) {
         let Some(r) = self.zones.get(id).and_then(Zone::rect) else { return };
         self.follow_none();
         self.view = View::fit(&r, self.open_part(), 48.0);
     }
 
-    /// The button at the lower right with the list of them, once there are two.
-    pub(super) fn zones_button(&self, c: &ColorRoles, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.zones.list.len() < 2 || self.inspecting() || self.zoning.is_some() || self.finder.is_some() {
+    /// The button with the list of them, once there are two: left of the toolbar, as big as its FAB, or a small one in
+    /// the corner where that has no room (`beside`).
+    pub(super) fn zones_button(&self, beside: bool, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if self.zones.list.len() < 2 || beside != super::toolbar::zones_beside(self.size().0) {
             return None;
         }
-        // (over the toolbar where that leaves no room beside it)
-        let bottom = if super::toolbar::room_beside(self.size().0) { 28.0 } else { 96.0 };
-        let button = IconButton::new("zones-list", "list", tr("Zones")).style(IconButtonStyle::Tonal).on_click(
-            cx.listener(move |t, _: &ClickEvent, window, cx| {
-                let page = cx.entity().downgrade();
-                let mut all = t.zones.list.clone();
-                all.sort_by_key(|z| z.name.to_lowercase());
-                let here = t.zones.at(of(t.middle())).map(|i| t.zones.list[i].id.clone());
-                let rows = all.into_iter().map(|z| {
-                    let (id, on) = (z.id.clone(), Some(&z.id) == here.as_ref());
-                    let go = act(page.clone(), move |p| {
-                        p.go_to_zone(&id);
-                        true
-                    });
-                    let row = MenuEntry::item(z.name, go).checked(on);
-                    match z.color {
-                        Some(rgb) => row.swatch(gpui::rgb(rgb).into()),
-                        None => row,
-                    }
+        let (size, anchor) = match beside {
+            true => (ButtonSize::Medium, Anchor::BottomLeft),
+            false => (ButtonSize::Small, Anchor::BottomRight),
+        };
+        let button = IconButton::new("zones-list", "list", tr("Zones"))
+            .style(IconButtonStyle::Tonal)
+            .size(size)
+            .on_click(cx.listener(move |t, e: &ClickEvent, window, cx| {
+                let e = e.clone();
+                t.after_unsaved(window, cx, move |t, window, cx| {
+                    let entries = t.zone_rows(cx);
+                    t.show_above(entries, &e, anchor, window, cx);
                 });
-                let Some(b) = t.bounds else { return };
-                let at = point(b.right() - px(16.), b.bottom() - px(bottom + 40. + 8.));
-                t.show_menu(rows.collect(), at, Anchor::BottomRight, window, cx);
-            }),
-        );
-        Some(
-            div()
-                .debug_selector(|| "zones-list".into())
-                .absolute()
-                .right(px(16.))
-                .bottom(px(bottom))
-                .occlude()
-                .rounded_full()
-                .shadow(elevation(c, 3))
-                .child(button),
-        )
+            }));
+        Some(div().debug_selector(|| "zones-list".into()).child(button))
+    }
+
+    fn zone_rows(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        let page = cx.entity().downgrade();
+        let mut all = self.zones.list.clone();
+        all.sort_by_key(|z| z.name.to_lowercase());
+        let here = self.zones.at(of(self.middle())).map(|i| self.zones.list[i].id.clone());
+        let row = |z: Zone| {
+            let (id, on) = (z.id.clone(), Some(&z.id) == here.as_ref());
+            let go = act(page.clone(), move |p| {
+                p.go_to_zone(&id);
+                true
+            });
+            let row = MenuEntry::item(z.name, go).checked(on);
+            match z.color {
+                Some(rgb) => row.swatch(gpui::rgb(rgb).into()),
+                None => row,
+            }
+        };
+        all.into_iter().map(row).collect()
     }
 }
 
@@ -572,8 +593,7 @@ mod tests {
         cx.simulate_mouse_up(at(700., 400.), MouseButton::Left, Modifiers::shift());
         assert!(sent().is_empty());
         page.update_in(cx, |p, window, cx| {
-            let c = *Theme::colors(cx);
-            assert!(p.zones_button(&c, cx).is_none(), "one zone, and painting");
+            assert!(p.zones_button(true, cx).is_none(), "one zone");
             // (one bar at a time)
             p.search(window, cx);
             assert!(!p.zoning() && p.finder.is_some());
@@ -584,11 +604,22 @@ mod tests {
         let zone = |id: &str, x: i32| json!({"id": id, "name": id, "color": "#57ab5a", "chunks": [[x, 0, 2]]});
         page.update(cx, |p, cx| {
             assert!(p.zoning.is_none());
+            p.core_seen(&json!({"seq": u64::MAX}), cx);
             p.core_canvas(&json!({"nodes": [], "links": [], "zones": [zone("far", 1000), zone("near", 0)]}), cx);
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("zones-list").is_some() && cx.debug_bounds("canvas-zone").is_some());
+        assert!(cx.debug_bounds("canvas-zone").is_some());
+        // left of the toolbar, and at the right over it on a small screen
+        let (list, tools) = (cx.debug_bounds("zones-list").unwrap(), cx.debug_bounds("canvas-tools").unwrap());
+        assert!(list.right() < tools.left() && list.center().y == tools.center().y, "{list:?} {tools:?}");
+        cx.simulate_resize(gpui::size(px(400.), px(800.)));
+        cx.run_until_parked();
+        // (a frame later, as in the window)
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let (list, tools) = (cx.debug_bounds("zones-list").unwrap(), cx.debug_bounds("canvas-tools").unwrap());
+        assert!(list.right() == px(384.) && list.bottom() < tools.top(), "{list:?} {tools:?}");
         page.update(cx, |p, cx| {
             p.go_to_zone("far");
             assert_eq!(p.zones.at(of(p.middle())), Some(0));

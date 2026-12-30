@@ -1147,13 +1147,13 @@ impl Board {
         }
     }
 
-    pub(super) fn ends(&self, l: &Link) -> Option<(End, End)> {
+    pub fn ends(&self, l: &Link) -> Option<(End, End)> {
         let pin = |side, (node, lane)| self.end(Pin { node, side, lane });
         Some((pin(Side::Out, l.from)?, pin(Side::In, l.to)?))
     }
 
-    /// the selection has been moved: where its blocks are now (a collapsed group's: its hidden blocks)
-    fn moved(&mut self) {
+    /// Where the selection's blocks are (a collapsed group's: its hidden blocks), and the links between them.
+    fn places(&mut self) -> (Vec<(String, f32, f32)>, Vec<Bent>) {
         let mut at: Vec<(String, f32, f32)> = self
             .nodes
             .iter()
@@ -1164,6 +1164,25 @@ impl Board {
         let (blocks, inside) = self.standins_moved();
         at.extend(blocks);
         lines.extend(inside);
+        (at, lines)
+    }
+
+    /// What is being dragged, as it would be passed on if it were let go now.
+    pub fn dragged(&self) -> (Vec<(String, f32, f32)>, Vec<Bent>) {
+        match self.gesture {
+            // (a copy: passing on a collapsed group's blocks moves them)
+            Gesture::Move { moved: true, .. } => self.clone().places(),
+            Gesture::Bend { link, moved: true, .. } => {
+                let line = self.link(link).and_then(|l| Some((l, self.ends(l)?)));
+                (vec![], line.map(|(l, (from, to))| (from, to, l.points.clone())).into_iter().collect())
+            }
+            _ => (vec![], vec![]),
+        }
+    }
+
+    /// the selection has been moved
+    fn moved(&mut self) {
+        let (at, lines) = self.places();
         if !at.is_empty() {
             self.edits.push(Edit::Move(at, lines));
         }

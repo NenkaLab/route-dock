@@ -149,7 +149,7 @@ const EDITS: [&str; 8] =
 const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
 
 /// What is sent to a browser that signed in, and the right it takes; what is not here is not sent.
-const SENT: [(&str, Right); 37] = [
+const SENT: [(&str, Right); 40] = [
     ("hello", Right::See),
     ("graph", Right::See),
     ("card", Right::See),
@@ -187,6 +187,9 @@ const SENT: [(&str, Right); 37] = [
     ("about", Right::Settings),
     ("people", Right::See),
     ("pointer", Right::See),
+    ("doing", Right::See),
+    ("chat", Right::See),
+    ("seen", Right::See),
 ];
 
 /// Fields of the editor a browser does not have: files of this PC.
@@ -1339,6 +1342,8 @@ impl Controller {
             "web_forgot" if !signed_in => return self.web_forgot(n, text(&v["user"])),
             _ if !signed_in => return self.web_locked(n),
             "pointer" => return self.pointer(n, v),
+            "doing" => return self.doing(n, v),
+            "chat" => return self.chat(n, v),
             // (everything again, in them)
             "web_words" => {
                 if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {

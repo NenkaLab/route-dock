@@ -39,6 +39,15 @@ actions!(
         SelectAll,
         Home,
         End,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToStart,
+        SelectHome,
+        SelectEnd,
+        UndoTyping,
+        RedoTyping,
         Paste,
         Cut,
         Copy
@@ -54,24 +63,78 @@ pub const DOT: char = '\u{2022}';
 const LOOK: Duration = Duration::from_millis(200);
 
 pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys(keys(CONTEXT));
     let ctx = Some(CONTEXT);
-    let (word_left, word_right) = super::word_keys();
-    cx.bind_keys(super::paste_keys(CONTEXT));
+    // (one line: its start and end are the text's)
     cx.bind_keys([
+        KeyBinding::new("home", Home, ctx),
+        KeyBinding::new("end", End, ctx),
+        KeyBinding::new("shift-home", SelectHome, ctx),
+        KeyBinding::new("shift-end", SelectEnd, ctx),
+    ]);
+    if crate::mac() {
+        cx.bind_keys([
+            KeyBinding::new("cmd-left", Home, ctx),
+            KeyBinding::new("cmd-right", End, ctx),
+            KeyBinding::new("cmd-shift-left", SelectHome, ctx),
+            KeyBinding::new("cmd-shift-right", SelectEnd, ctx),
+        ]);
+    }
+}
+
+/// The keys of every text that is typed in, as the system has them: a word at a time with Ctrl (Option on macOS), and
+/// with Shift what is gone over is selected.
+pub(super) fn keys(context: &'static str) -> Vec<KeyBinding> {
+    let (ctx, mac) = (Some(context), crate::mac());
+    macro_rules! word {
+        ($key:literal) => {
+            if mac { concat!("alt-", $key) } else { concat!("ctrl-", $key) }
+        };
+    }
+    let mut out = vec![
         KeyBinding::new("backspace", Backspace, ctx),
+        KeyBinding::new("shift-backspace", Backspace, ctx),
         KeyBinding::new("delete", Delete, ctx),
         KeyBinding::new("left", Left, ctx),
         KeyBinding::new("right", Right, ctx),
-        KeyBinding::new(word_left, WordLeft, ctx),
-        KeyBinding::new(word_right, WordRight, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
+        KeyBinding::new(word!("left"), WordLeft, ctx),
+        KeyBinding::new(word!("right"), WordRight, ctx),
+        KeyBinding::new(word!("shift-left"), SelectWordLeft, ctx),
+        KeyBinding::new(word!("shift-right"), SelectWordRight, ctx),
+        KeyBinding::new(word!("backspace"), DeleteWordLeft, ctx),
+        KeyBinding::new(word!("delete"), DeleteWordRight, ctx),
         KeyBinding::new(secondary!("a"), SelectAll, ctx),
-        KeyBinding::new("home", Home, ctx),
-        KeyBinding::new("end", End, ctx),
         KeyBinding::new(secondary!("c"), Copy, ctx),
         KeyBinding::new(secondary!("x"), Cut, ctx),
-    ]);
+        KeyBinding::new(secondary!("z"), UndoTyping, ctx),
+        KeyBinding::new(secondary!("shift-z"), RedoTyping, ctx),
+        KeyBinding::new(secondary!("home"), Home, ctx),
+        KeyBinding::new(secondary!("end"), End, ctx),
+        KeyBinding::new(secondary!("shift-home"), SelectHome, ctx),
+        KeyBinding::new(secondary!("shift-end"), SelectEnd, ctx),
+    ];
+    if mac {
+        out.push(KeyBinding::new("cmd-backspace", DeleteToStart, ctx));
+    } else {
+        out.extend([
+            KeyBinding::new("ctrl-y", RedoTyping, ctx),
+            KeyBinding::new("ctrl-insert", Copy, ctx),
+            KeyBinding::new("shift-delete", Cut, ctx),
+        ]);
+    }
+    // (what these do on the canvas is not meant while something on it is typed in)
+    let canvas = [secondary!("d"), secondary!("g"), "f2", "menu", "shift-f10"];
+    out.extend(canvas.map(|key| KeyBinding::new(key, gpui::NoAction {}, ctx)));
+    // (a browser pastes by itself, if its keys are left to it)
+    if !crate::WEB {
+        out.push(KeyBinding::new(secondary!("v"), Paste, ctx));
+        if !mac {
+            out.push(KeyBinding::new("shift-insert", Paste, ctx));
+        }
+    }
+    out
 }
 
 /// The field's text changed (typed, pasted, cut, composed); not sent for `set_text`.
@@ -187,7 +250,7 @@ impl TextField {
     /// Puts `text` in (the caret at its end); no `TextChanged`.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.edit.text != text {
-            self.edit = EditState { text: text.into(), selected: text.len()..text.len(), ..Default::default() };
+            self.edit = EditState::of(text);
             // (taken away: what is typed next is another secret)
             self.revealed &= !text.is_empty();
             cx.notify();
@@ -276,6 +339,9 @@ impl TextField {
     }
 
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.secret {
+            self.edit.forget();
+        }
         window.notify_text_input_changed(&self.focus);
         #[cfg(target_family = "wasm")]
         self.hide_typed(window, cx);
@@ -332,11 +398,11 @@ impl TextField {
         self.selection_changed(w, cx);
     }
     fn word_left(&mut self, _: &WordLeft, w: &mut Window, cx: &mut Context<Self>) {
-        self.edit.move_to(self.edit.prev_word(self.edit.caret()));
+        self.edit.move_to(self.word(false));
         self.selection_changed(w, cx);
     }
     fn word_right(&mut self, _: &WordRight, w: &mut Window, cx: &mut Context<Self>) {
-        self.edit.move_to(self.edit.next_word(self.edit.caret()));
+        self.edit.move_to(self.word(true));
         self.selection_changed(w, cx);
     }
     fn select_left(&mut self, _: &SelectLeft, w: &mut Window, cx: &mut Context<Self>) {
@@ -346,6 +412,32 @@ impl TextField {
     fn select_right(&mut self, _: &SelectRight, w: &mut Window, cx: &mut Context<Self>) {
         self.edit.select_to(self.edit.next_boundary(self.edit.caret()));
         self.selection_changed(w, cx);
+    }
+    /// The word's start before the caret, or (`on`) its end after it. A secret does not show where its words are.
+    fn word(&self, on: bool) -> usize {
+        match (self.secret, on) {
+            (true, false) => 0,
+            (true, true) => self.edit.text.len(),
+            (_, false) => self.edit.prev_word(self.edit.caret()),
+            (_, true) => self.edit.next_word(self.edit.caret()),
+        }
+    }
+    fn select(&mut self, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit.select_to(to);
+        self.selection_changed(w, cx);
+    }
+    /// Deletes what is selected, or else as far as `to`.
+    fn delete_to(&mut self, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.selected.is_empty() {
+            self.edit.select_to(to);
+        }
+        self.edit.replace(None, "");
+        self.changed(w, cx);
+    }
+    fn step(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.step(redo) {
+            self.changed(w, cx);
+        }
     }
     fn select_all(&mut self, _: &SelectAll, w: &mut Window, cx: &mut Context<Self>) {
         self.edit.select_all();
@@ -360,20 +452,10 @@ impl TextField {
         self.selection_changed(w, cx);
     }
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.selected.is_empty() {
-            let prev = self.edit.prev_boundary(self.edit.caret());
-            self.edit.select_to(prev);
-        }
-        self.edit.replace(None, "");
-        self.changed(w, cx);
+        self.delete_to(self.edit.prev_boundary(self.edit.caret()), w, cx);
     }
     fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.selected.is_empty() {
-            let next = self.edit.next_boundary(self.edit.caret());
-            self.edit.select_to(next);
-        }
-        self.edit.replace(None, "");
-        self.changed(w, cx);
+        self.delete_to(self.edit.next_boundary(self.edit.caret()), w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
         super::pasted_in(self, w, cx, |this, text, w, cx| {
@@ -590,6 +672,15 @@ impl Render for TextField {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(|t, _: &SelectWordLeft, w, cx| t.select(t.word(false), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectWordRight, w, cx| t.select(t.word(true), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectHome, w, cx| t.select(0, w, cx)))
+            .on_action(cx.listener(|t, _: &SelectEnd, w, cx| t.select(t.edit.text.len(), w, cx)))
+            .on_action(cx.listener(|t, _: &DeleteWordLeft, w, cx| t.delete_to(t.word(false), w, cx)))
+            .on_action(cx.listener(|t, _: &DeleteWordRight, w, cx| t.delete_to(t.word(true), w, cx)))
+            .on_action(cx.listener(|t, _: &DeleteToStart, w, cx| t.delete_to(0, w, cx)))
+            .on_action(cx.listener(|t, _: &UndoTyping, w, cx| t.step(false, w, cx)))
+            .on_action(cx.listener(|t, _: &RedoTyping, w, cx| t.step(true, w, cx)))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -855,6 +946,36 @@ mod tests {
     fn eye(cx: &mut VisualTestContext) {
         cx.simulate_click(point(px(400. - field::PAD - 12.), px(28.)), Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn whole_words_are_not_told_apart_in_a_secret(cx: &mut TestAppContext) {
+        let (_, f, mut cx) = secret(cx);
+        let selected = |cx: &VisualTestContext| f.read_with(cx, |f, _| f.edit.selected.clone());
+        let (left, back) =
+            if crate::mac() { ("alt-shift-left", "alt-backspace") } else { ("ctrl-shift-left", "ctrl-backspace") };
+        cx.simulate_keystrokes(left);
+        assert_eq!(selected(&cx), 0..7);
+        cx.simulate_keystrokes("end");
+        cx.simulate_keystrokes(back);
+        assert_eq!(f.read_with(&cx, |f, _| f.text().to_string()), "");
+        // (nor is what was typed kept to go back to)
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(f.read_with(&cx, |f, _| f.text().to_string()), "");
+        // an ordinary one goes by words
+        f.update(&mut cx, |f, cx| {
+            f.set_secret(false);
+            f.set_text("one two", cx);
+        });
+        cx.simulate_keystrokes(left);
+        assert_eq!(selected(&cx), 4..7);
+        cx.simulate_keystrokes("shift-home");
+        assert_eq!(selected(&cx), 0..7);
+        cx.simulate_keystrokes("end");
+        cx.simulate_keystrokes(back);
+        assert_eq!(f.read_with(&cx, |f, _| f.text().to_string()), "one ");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(f.read_with(&cx, |f, _| f.text().to_string()), "one two");
     }
 
     #[gpui::test]

@@ -2,22 +2,23 @@
 //! and sent after a pause in typing. A press or drag on the minimap brings that part into view.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
+    rc::Rc,
     time::Duration,
 };
 
 use gpui::{
-    AnyElement, AppContext, BorderStyle, Context, CursorStyle, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, PathBuilder, Role, SharedString, Styled, Subscription, Window, canvas, div, point, prelude::*, px,
-    size,
+    AnyElement, AppContext, ClickEvent, Context, CursorStyle, Entity, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Role, SharedString, Styled, Subscription, Window, canvas, div, prelude::*, px,
 };
 use routedock_core::i18n::tr;
 use serde_json::json;
 
-use super::{CanvasPage, FAR, groups, map_color};
+use super::{CanvasPage, FAR};
 use crate::{
     canvas::{
-        board::{Node, on_grid},
+        board::on_grid,
         chunk,
         geom::{P, Rect},
         notes::{self, MAP_H, MAP_W, Map, NOTE_H, NOTE_W, Note},
@@ -25,8 +26,9 @@ use crate::{
     },
     theme::{ColorRoles, color::Custom, typescale},
     ui::{
-        StyledExt, TextArea, elevation, focus_shown_inside,
+        ButtonSize, IconButton, StyledExt, TextArea, elevation, focus_shown_inside,
         icon::Icon,
+        icon_button::IconButtonStyle,
         ripple::{self, Ripple, RippleExt},
         text_field::TextChanged,
     },
@@ -46,15 +48,48 @@ pub(super) struct Notes {
     typing: u64,
     /// notes typed into whose text has not gone to the core yet (a board it sends meanwhile keeps what is typed)
     unsent: HashSet<String>,
+    /// each one's text as the core has it, for when somebody who was typing in it leaves
+    kept: HashMap<String, String>,
+    /// how high each is drawn (world px): its text makes it higher. None: not drawn yet
+    heights: Rc<RefCell<HashMap<String, f32>>>,
     pub minimap: bool,
     /// the minimap is held (the view follows the pointer)
-    map_held: bool,
+    pub map_held: bool,
+}
+
+impl Notes {
+    fn height(&self, id: &str) -> Option<f32> {
+        self.heights.borrow().get(id).copied()
+    }
+
+    pub(super) fn field(&self, id: &str) -> Option<&Entity<TextArea>> {
+        self.fields.get(id).map(|f| &f.0)
+    }
+
+    /// The text typed here that the core does not have yet: the note and its text.
+    pub(super) fn unsent_text(&self) -> Option<(&str, &str)> {
+        let n = self.list.iter().find(|n| self.unsent.contains(&n.id))?;
+        Some((&n.id, &n.text))
+    }
+
+    /// Puts another text in note `id`'s box; its height is not known until it is drawn. Not under a letter that is being
+    /// composed: that is typed when it ends, and sent.
+    fn put(&self, id: &str, f: &Entity<TextArea>, text: &str, cx: &mut Context<CanvasPage>) {
+        if f.read(cx).text() != text && !f.read(cx).composing() {
+            self.heights.borrow_mut().remove(id);
+            f.update(cx, |f, cx| f.change_text(text, cx));
+        }
+    }
 }
 
 impl CanvasPage {
     /// The notes in the core's canvas, with a text box each (one being typed into keeps what is typed).
     pub(super) fn set_notes(&mut self, canvas: &serde_json::Value, cx: &mut Context<Self>) {
         self.notes.list = notes::from_json(canvas);
+        self.notes.kept = self.notes.list.iter().map(|n| (n.id.clone(), n.text.clone())).collect();
+        for (id, text) in self.texts() {
+            self.notes.list.iter_mut().filter(|n| n.id == id).for_each(|n| n.text.clone_from(&text));
+        }
         for n in self.notes.list.iter_mut().filter(|n| self.notes.unsent.contains(&n.id)) {
             if let Some((f, _)) = self.notes.fields.get(&n.id) {
                 n.text = f.read(cx).text().to_string();
@@ -62,11 +97,12 @@ impl CanvasPage {
         }
         let ids: Vec<String> = self.notes.list.iter().map(|n| n.id.clone()).collect();
         self.notes.fields.retain(|id, _| ids.contains(id));
+        self.notes.heights.borrow_mut().retain(|id, _| ids.contains(id));
         for n in self.notes.list.clone() {
             match self.notes.fields.get(&n.id) {
                 Some((f, _)) => {
                     if !self.notes.unsent.contains(&n.id) {
-                        f.update(cx, |f, cx| f.set_text(&n.text, cx));
+                        self.notes.put(&n.id, f, &n.text, cx);
                     }
                 }
                 None => {
@@ -93,25 +129,57 @@ impl CanvasPage {
         let round = self.notes.typing;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_PAUSE).await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 if this.notes.typing != round {
                     return;
                 }
                 // (another note may have been typed in just before)
                 for id in std::mem::take(&mut this.notes.unsent) {
-                    if let Some(n) = this.notes.list.iter().find(|n| n.id == id) {
-                        this.send(json!({"cmd": "note", "op": "text", "id": id, "text": n.text}));
+                    if let Some(text) = this.notes.list.iter().find(|n| n.id == id).map(|n| n.text.clone()) {
+                        this.send_edit(json!({"cmd": "note", "op": "text", "id": id, "text": text}));
                     }
                 }
+                // (the others are told that it is typed)
+                cx.notify();
             });
         })
         .detach();
+        // (the others see it as it is typed)
+        cx.notify();
+    }
+
+    /// The texts of notes `ids`, which others were typing in, and of those they are typing in.
+    pub(super) fn show_texts(&mut self, ids: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        let live = self.texts();
+        let kept = ids.into_iter().filter(|id| live.iter().all(|t| t.0 != *id));
+        let kept: Vec<_> = kept.filter_map(|id| Some((id.clone(), self.notes.kept.get(&id)?.clone()))).collect();
+        for (id, text) in live.into_iter().chain(kept).filter(|t| !self.notes.unsent.contains(&t.0)) {
+            let Some(n) = self.notes.list.iter_mut().find(|n| n.id == id) else { continue };
+            n.text.clone_from(&text);
+            if let Some((f, _)) = self.notes.fields.get(&id) {
+                self.notes.put(&id, f, &text, cx);
+            }
+        }
+    }
+
+    /// The note that is dragged here and has moved: its id, and where it is now.
+    pub(super) fn note_dragged(&self) -> Option<(String, P)> {
+        let (id, _, by) = self.notes.drag.as_ref().filter(|d| d.2 != (0.0, 0.0))?;
+        let n = self.notes.list.iter().find(|n| n.id == *id)?;
+        let by = self.note_by(n, *by);
+        Some((id.clone(), (n.x + by.0, n.y + by.1)))
+    }
+
+    /// The box of a note where it is drawn, as high as its text makes it.
+    pub(super) fn note_rect(&self, n: &Note) -> Rect {
+        let (x, y) = self.note_dragged().filter(|d| d.0 == n.id).map_or_else(|| self.note_at(n), |d| d.1);
+        Rect::new(x, y, NOTE_W, self.notes.height(&n.id).unwrap_or(NOTE_H))
     }
 
     fn delete_note(&mut self, id: &str) {
         self.notes.list.retain(|n| n.id != id);
         self.notes.fields.remove(id);
-        self.send(json!({"cmd": "note", "op": "delete", "id": id, "x": 0, "y": 0}));
+        self.send_edit(json!({"cmd": "note", "op": "delete", "id": id, "x": 0, "y": 0}));
     }
 
     pub(super) fn send(&self, v: serde_json::Value) {
@@ -137,14 +205,15 @@ impl CanvasPage {
         false
     }
 
-    /// How far (world px) a note at `at` goes when it is dragged by `by` on screen.
-    fn note_by(&self, at: P, by: P) -> P {
+    /// How far (world px) note `n` goes when it is dragged by `by` on screen.
+    fn note_by(&self, n: &Note, by: P) -> P {
+        let at = (n.x, n.y);
         let mut by = (by.0 / self.view.zoom, by.1 / self.view.zoom);
         if self.snap {
             let to = on_grid((at.0 + by.0, at.1 + by.1));
             by = (to.0 - at.0, to.1 - at.1);
         }
-        chunk::held(&Rect::new(at.0, at.1, NOTE_W, NOTE_H), by)
+        chunk::held(&Rect::new(at.0, at.1, NOTE_W, self.notes.height(&n.id).unwrap_or(NOTE_H)), by)
     }
 
     /// The button came up: a moved note goes where it was let go. Whether a note or the minimap was held.
@@ -156,13 +225,12 @@ impl CanvasPage {
         if by.0.abs() + by.1.abs() < self.view.zoom {
             return true;
         }
-        let Some(at) = self.notes.list.iter().find(|n| n.id == id).map(|n| (n.x, n.y)) else { return true };
-        let by = self.note_by(at, by);
+        let Some(by) = self.notes.list.iter().find(|n| n.id == id).map(|n| self.note_by(n, by)) else { return true };
         if let Some(n) = self.notes.list.iter_mut().find(|n| n.id == id) {
             n.x += by.0;
             n.y += by.1;
             let (x, y) = (n.x, n.y);
-            self.send(json!({"cmd": "note", "op": "move", "id": id, "x": x, "y": y}));
+            self.send_edit(json!({"cmd": "note", "op": "move", "id": id, "x": x, "y": y}));
         }
         true
     }
@@ -181,19 +249,13 @@ impl CanvasPage {
         let on = c.on_tertiary_container;
         let mut out = Vec::new();
         for n in &self.notes.list {
-            let by = match &self.notes.drag {
-                Some((id, _, by)) if *id == n.id && *by != (0.0, 0.0) => {
-                    let by = self.note_by((n.x, n.y), *by);
-                    (by.0 * z, by.1 * z)
-                }
-                _ => (0.0, 0.0),
-            };
-            let (x, y) = (n.x + NOTE_W / 2.0 + by.0 / z, n.y + NOTE_H / 2.0 + by.1 / z);
+            let r = self.note_rect(n);
+            let (x, y) = (r.x + NOTE_W / 2.0, r.y + NOTE_H / 2.0);
             let mut open = stack.iter().rev().filter_map(|l| l.group);
             let on_group = open.find(|&g| self.board.group_rect(g).is_some_and(|r| r.contains((x, y))));
-            let r = self.view.rect_to_screen(&n.rect());
-            let r = Rect::new(r.x + by.0, r.y + by.1, r.w, r.h);
-            if !r.inflate(200.0 * z).intersects(&screen) {
+            let r = self.view.rect_to_screen(&r);
+            // (one not drawn yet may be higher than it is known to be)
+            if self.notes.height(&n.id).is_some() && !r.inflate(16.0).intersects(&screen) {
                 continue;
             }
             let id = n.id.clone();
@@ -271,7 +333,8 @@ impl CanvasPage {
                     .left(px(r.x))
                     .top(px(r.y))
                     .w(px(NOTE_W * z))
-                    .min_h(px(NOTE_H * z))
+                    // (from afar its text is not there to make it higher)
+                    .min_h(px(if body.is_some() { NOTE_H * z } else { r.h }))
                     .flex()
                     .flex_col()
                     .rounded(px(12.0 * z))
@@ -281,6 +344,24 @@ impl CanvasPage {
                     .block_mouse_except_scroll()
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(strip)
+                    .when(body.is_some(), |d| {
+                        let (heights, id) = (self.notes.heights.clone(), n.id.clone());
+                        let page = cx.entity().downgrade();
+                        let measure = canvas(
+                            move |b, _, cx| {
+                                let now = f32::from(b.size.height) / z;
+                                let was = heights.borrow_mut().insert(id, now);
+                                if was.is_none_or(|was| (was - now).abs() > 0.5) {
+                                    // (the minimap and the others' marks go by it)
+                                    cx.defer(move |cx| {
+                                        let _ = page.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| (),
+                        );
+                        d.child(measure.absolute().inset_0())
+                    })
                     .children(body)
                     .into_any_element(),
             ));
@@ -290,9 +371,7 @@ impl CanvasPage {
 
     /// the minimap's map of the board now (None with nothing on it)
     pub(super) fn map(&self) -> Option<Map> {
-        let mut items: Vec<Rect> = self.board.nodes.iter().map(|n| n.rect()).collect();
-        items.extend(self.notes.list.iter().map(Note::rect));
-        Map::new(&items, self.view.visible(self.size()))
+        Map::new(&self.all_boxes(), self.view.visible(self.size()))
     }
 
     /// the minimap's top-left corner in the canvas (screen px)
@@ -346,30 +425,7 @@ impl CanvasPage {
             return None;
         }
         let m = self.map()?;
-        // under the blocks the open groups, each in its colour, and the links
-        let stack = self.board.stack();
-        let groups = stack.iter().filter_map(|l| l.group).filter_map(|g| {
-            let (fill, outline, _) = groups::colors(self.board.groups[g].color, false, c, tints);
-            Some((m.to_map(&self.board.group_rect(g)?), fill, outline))
-        });
-        let groups: Vec<(Rect, Hsla, Hsla)> = groups.collect();
-        let spot = |p: P| {
-            let r = m.to_map(&Rect::new(p.0, p.1, 0.0, 0.0));
-            (r.x, r.y)
-        };
-        // (from corner to corner: this small a curve is not seen)
-        let links = self.board.links.iter().filter_map(|l| self.board.line(l));
-        let links = links.map(|r| {
-            let ends = r.pieces().iter().map(|b| spot(b.p3));
-            [spot(r.pieces()[0].p0)].into_iter().chain(ends).collect()
-        });
-        let links: Vec<Vec<P>> = links.collect();
-        let seen = |n: &Node| self.seen(n.id);
-        let blocks = self.board.nodes.iter().map(|n| (m.to_map(&n.rect()), map_color(n, c, tints).opacity(seen(n))));
-        let blocks: Vec<(Rect, Hsla)> = blocks.collect();
-        let notes: Vec<Rect> = self.notes.list.iter().map(|n| m.to_map(&n.rect())).collect();
-        let view = m.to_map(&self.view.visible(self.size()));
-        let (link_c, note_c, view_c) = (c.outline, c.tertiary_container, c.primary);
+        let shapes = self.drawn(|r| m.to_map(r), None, c, tints);
         let corner = self.map_corner();
         Some(
             div()
@@ -396,48 +452,20 @@ impl CanvasPage {
                         cx.notify();
                     }),
                 )
+                .child(canvas(|_, _, _| (), move |b, (), window, _| shapes.paint(b, window)).size_full())
                 .child(
-                    canvas(
-                        |_, _, _| {},
-                        move |b, _, window, _| {
-                            let o = b.origin;
-                            let at = |r: &Rect| {
-                                gpui::Bounds::new(o + point(px(r.x), px(r.y)), size(px(r.w.max(1.5)), px(r.h.max(1.5))))
-                            };
-                            for (r, fill, outline) in &groups {
-                                let line = BorderStyle::default();
-                                window.paint_quad(gpui::quad(at(r), px(2.), *fill, px(1.), *outline, line));
-                            }
-                            // (all in one path)
-                            let mut wires = PathBuilder::stroke(px(1.));
-                            for line in &links {
-                                wires.move_to(o + point(px(line[0].0), px(line[0].1)));
-                                line[1..].iter().for_each(|p| wires.line_to(o + point(px(p.0), px(p.1))));
-                            }
-                            if let Some(p) = (!links.is_empty()).then(|| wires.build().ok()).flatten() {
-                                window.paint_path(p, link_c.opacity(0.6));
-                            }
-                            for (r, color) in &blocks {
-                                window.paint_quad(gpui::fill(at(r), *color).corner_radii(px(1.5)));
-                            }
-                            for r in &notes {
-                                window.paint_quad(gpui::fill(at(r), note_c).corner_radii(px(1.5)));
-                            }
-                            // the part in view: an outline over a faint fill
-                            window.paint_quad(gpui::fill(at(&view), view_c.opacity(0.1)));
-                            let v = at(&view);
-                            let mut path = PathBuilder::stroke(px(1.5));
-                            path.move_to(v.origin);
-                            path.line_to(point(v.right(), v.top()));
-                            path.line_to(point(v.right(), v.bottom()));
-                            path.line_to(point(v.left(), v.bottom()));
-                            path.close();
-                            if let Ok(p) = path.build() {
-                                window.paint_path(p, view_c);
-                            }
-                        },
-                    )
-                    .size_full(),
+                    div()
+                        .debug_selector(|| "atlas-open".into())
+                        .absolute()
+                        .right(px(4.))
+                        .bottom(px(4.))
+                        .occlude()
+                        .child(
+                            IconButton::new("atlas-open", "open_in_full", tr("Open the map"))
+                                .style(IconButtonStyle::Tonal)
+                                .size(ButtonSize::ExtraSmall)
+                                .on_click(cx.listener(|t, _: &ClickEvent, window, cx| t.open_atlas(window, cx))),
+                        ),
                 )
                 .into_any_element(),
         )

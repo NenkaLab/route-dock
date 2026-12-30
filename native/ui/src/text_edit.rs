@@ -17,7 +17,21 @@ pub struct EditState {
     pub reversed: bool,
     /// UTF-8 byte range of the text the IME is still composing (e.g. a Hangul syllable being typed)
     pub marked: Option<Range<usize>>,
+    past: Past,
 }
+
+/// What Ctrl+Z goes back to. Typing on (or deleting on) from where the last change ended is one step with it, a word at a
+/// time.
+#[derive(Clone, Debug, Default)]
+struct Past {
+    undo: Vec<(Wiped, usize)>,
+    redo: Vec<(Wiped, usize)>,
+    /// whether the last change put something in, and where the caret was after it
+    last: Option<(bool, usize)>,
+}
+
+/// steps kept
+const STEPS: usize = 200;
 
 impl EditState {
     pub fn caret(&self) -> usize {
@@ -41,6 +55,22 @@ impl EditState {
             self.reversed = !self.reversed;
             self.selected = self.selected.end..self.selected.start;
         }
+    }
+
+    /// Another text for this one: what is selected stays on the same letters, as far as they are still there.
+    pub fn rewrite(&mut self, new: &str) {
+        let old = &self.text;
+        let same = |(a, b): &(char, char)| a == b;
+        let len = |n: usize, (a, _): (char, char)| n + a.len_utf8();
+        let head = old.chars().zip(new.chars()).take_while(same).fold(0, len);
+        let tail = old[head..].chars().rev().zip(new[head..].chars().rev()).take_while(same).fold(0, len);
+        let to = |at: usize| match at {
+            at if at <= head => at,
+            at if at >= old.len() - tail => new.len() - (old.len() - at),
+            _ => new.len() - tail,
+        };
+        let selected = to(self.selected.start)..to(self.selected.end);
+        *self = Self { text: new.into(), selected, reversed: self.reversed, ..Default::default() };
     }
 
     pub fn select_range(&mut self, range: Range<usize>) {
@@ -95,21 +125,82 @@ impl EditState {
         &self.text[self.selected.clone()]
     }
 
+    /// `text` with the caret at its end.
+    pub fn of(text: &str) -> Self {
+        let end = text.len();
+        Self { text: text.into(), selected: end..end, ..Default::default() }
+    }
+
+    /// Before `r` becomes `new`: whether that is a step of its own.
+    fn note(&mut self, r: &Range<usize>, new: &str) {
+        // (what is being composed is one with its beginning)
+        if self.marked.is_some() || self.text[r.clone()] == *new {
+            return;
+        }
+        let typed = !new.is_empty();
+        let on = match self.past.last {
+            Some((true, at)) => typed && *r == (at..at) && !new.starts_with(char::is_whitespace) && new.len() <= 8,
+            Some((false, at)) => !typed && (r.start == at || r.end == at) && r.len() <= 8,
+            None => false,
+        };
+        if !on {
+            self.past.undo.push((self.text.clone(), r.end));
+            if self.past.undo.len() > STEPS {
+                self.past.undo.remove(0);
+            }
+        }
+        self.past.redo.clear();
+    }
+
+    /// Goes a step back, or (`redo`) on again. Whether there was one.
+    pub fn step(&mut self, redo: bool) -> bool {
+        if self.marked.is_some() {
+            return false;
+        }
+        let Past { undo, redo: again, last } = &mut self.past;
+        let (from, to) = if redo { (again, undo) } else { (undo, again) };
+        let Some((text, caret)) = from.pop() else { return false };
+        *last = None;
+        let caret_now = if self.reversed { self.selected.start } else { self.selected.end };
+        to.push((std::mem::replace(&mut self.text, text), caret_now));
+        self.move_to(caret);
+        true
+    }
+
+    /// Nothing to go back to (what was typed is a secret).
+    pub fn forget(&mut self) {
+        self.past = Past::default();
+    }
+
+    /// The start of this line, or of the one before when it is there already (Ctrl+Up).
+    pub fn para_up(&self, offset: usize) -> usize {
+        self.line_start(if self.line_start(offset) == offset { offset.saturating_sub(1) } else { offset })
+    }
+
+    /// The start of the next line, or the end of the text (Ctrl+Down).
+    pub fn para_down(&self, offset: usize) -> usize {
+        (self.line_end(offset) + 1).min(self.text.len())
+    }
+
     /// Replaces `range` (or the composing text, or the selection) with committed text.
     pub fn replace(&mut self, range: Option<Range<usize>>, new: &str) {
         let r = range.or(self.marked.clone()).unwrap_or(self.selected.clone());
+        self.note(&r, new);
         self.text.replace_range(r.clone(), new);
         let caret = r.start + new.len();
         self.selected = caret..caret;
         self.reversed = false;
         self.marked = None;
+        self.past.last = Some((!new.is_empty(), caret));
     }
 
     /// Replaces like [`Self::replace`] but keeps the new text marked as still composing; `sel` is the selection
     /// inside the new text in UTF-16 units, as the IME gives it.
     pub fn replace_and_mark(&mut self, range: Option<Range<usize>>, new: &str, sel: Option<Range<usize>>) {
         let r = range.or(self.marked.clone()).unwrap_or(self.selected.clone());
+        self.note(&r, new);
         self.text.replace_range(r.clone(), new);
+        self.past.last = Some((true, r.start + new.len()));
         self.marked = (!new.is_empty()).then(|| r.start..r.start + new.len());
         let start16 = self.offset_to_utf16(r.start);
         let len16 = new.encode_utf16().count();
@@ -238,6 +329,62 @@ mod tests {
         let s = state("프록시 서버 연결");
         assert_eq!(s.prev_word(s.text.len()), "프록시 서버 ".len());
         assert_eq!(s.next_word(0), "프록시".len());
+    }
+
+    #[test]
+    fn a_step_back_is_a_word_or_what_was_done_at_once() {
+        let mut s = state("");
+        for c in ["a", "b", " ", "c"] {
+            s.replace(None, c);
+        }
+        // (composed: one with what it became, and with the word it goes on)
+        s.replace_and_mark(None, "ㅎ", None);
+        s.replace_and_mark(None, "하", None);
+        assert!(!s.step(false), "not while composing");
+        s.replace(None, "하");
+        assert_eq!(s.text, "ab c하");
+        assert!(s.step(false));
+        assert_eq!((s.text.as_str(), s.caret()), ("ab", 2));
+        assert!(s.step(true));
+        assert_eq!(s.text, "ab c하");
+        assert!(!s.step(true));
+        // deleted letter by letter, and all at once
+        for _ in 0..2 {
+            s.select_to(s.prev_boundary(s.caret()));
+            s.replace(None, "");
+        }
+        assert_eq!(s.text, "ab ");
+        s.select_all();
+        s.replace(None, "x");
+        assert!(s.step(false) && s.text == "ab ");
+        assert!(s.step(false) && s.text == "ab c하");
+        // (something else typed: no way on)
+        s.replace(None, "!");
+        assert!(!s.step(true));
+        s.forget();
+        assert!(!s.step(false));
+    }
+
+    #[test]
+    fn another_text_keeps_the_caret_on_its_letters() {
+        let mut s = state("one two 셋");
+        s.move_to("one two".len());
+        s.rewrite("zero one two 셋");
+        assert_eq!(&s.text[..s.caret()], "zero one two");
+        s.rewrite("zero one two 셋!");
+        assert_eq!(&s.text[..s.caret()], "zero one two");
+        s.select_range(5..8);
+        s.rewrite("zero 두 셋!");
+        assert!(s.text.is_char_boundary(s.selected.start) && s.text.is_char_boundary(s.selected.end));
+        s.rewrite("");
+        assert_eq!(s.selected, 0..0);
+    }
+
+    #[test]
+    fn lines_go_up_and_down_by_their_starts() {
+        let s = state("ab\ncd\n\ne");
+        assert_eq!([4, 3, 0].map(|i| s.para_up(i)), [3, 0, 0]);
+        assert_eq!([0, 3, 6, 7, 8].map(|i| s.para_down(i)), [3, 6, 7, 8, 8]);
     }
 
     #[test]

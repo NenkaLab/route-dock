@@ -117,7 +117,7 @@ impl Controller {
         self.webapp.accounts.get(&s.account).filter(|a| a.on).map(|a| a.rights.clone())
     }
 
-    pub(super) fn web_temp(&self, n: u64) -> bool {
+    pub(in crate::controller) fn web_temp(&self, n: u64) -> bool {
         let key = self.web(n).and_then(|w| w.session.as_ref());
         key.and_then(|k| self.webapp.sessions.get(k)).is_some_and(|s| s.temp.is_some())
     }
