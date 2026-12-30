@@ -344,7 +344,7 @@ impl Browser {
     }
 
     #[track_caller]
-    fn expect(&self, f: impl Fn(&Value) -> bool) -> Value {
+    fn expect(&self, mut f: impl FnMut(&Value) -> bool) -> Value {
         if let Some(v) = self.left.take().filter(|v| f(v)) {
             return v;
         }
@@ -2219,13 +2219,16 @@ fn chat_reaches_only_those_on_the_canvas_now() {
     b.send(json!({"cmd": "pointer", "canvas": false}));
     b.send(json!({"cmd": "pointer", "canvas": true, "k": null}));
     b.send(say("again"));
-    a.send(say("last"));
+    // (one browser's messages keep their order, two browsers' may cross: this is told after all of them)
+    b.send(json!({"cmd": "doing", "keys": ["s"]}));
     let mut heard = vec![];
-    while heard.last().is_none_or(|t| t != "last") {
-        heard.push(a.expect(is("chat"))["text"].as_str().unwrap().to_string());
-    }
-    // (the two browsers' messages may cross)
-    assert_eq!(heard.iter().filter(|t| *t != "last").count(), 5, "{heard:?}");
+    a.expect(|v| {
+        if v["ev"] == "chat" {
+            heard.push(v["text"].as_str().unwrap().to_string());
+        }
+        v["ev"] == "doing"
+    });
+    assert_eq!(heard, ["0", "1", "2", "3", "4"]);
     app.end();
 }
 
