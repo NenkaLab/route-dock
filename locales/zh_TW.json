@@ -3134,6 +3134,6 @@
  "Zone: {name}": "區域：{name}",
  "Paint": "塗畫",
  "Erase": "擦除",
- "Drag over the canvas to paint chunks; with Shift, a box of them": "在畫布上拖曳以塗畫區塊；按住 Shift 塗畫矩形",
+ "Drag over the canvas to paint chunks; with Shift, a box of them": "在畫布上拖曳以塗畫分塊；按住 Shift 塗畫矩形",
  "The zones of this canvas are too large": "此畫布的區域太大"
 }
