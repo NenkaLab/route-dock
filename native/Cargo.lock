@@ -3005,7 +3005,7 @@ dependencies = [
 
 [[package]]
 name = "routedock"
-version = "5.5.0"
+version = "5.5.1"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3026,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "routedock-core"
-version = "5.5.0"
+version = "5.5.1"
 dependencies = [
  "aes",
  "argon2",
@@ -3083,7 +3083,7 @@ dependencies = [
 
 [[package]]
 name = "routedock-props"
-version = "5.5.0"
+version = "5.5.1"
 dependencies = [
  "embed-resource",
  "flate2",
