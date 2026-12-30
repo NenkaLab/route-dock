@@ -21,7 +21,7 @@ use crate::{
         board::on_grid,
         chunk,
         geom::{P, Rect},
-        notes::{self, MAP_H, MAP_W, Map, NOTE_H, NOTE_W, Note},
+        notes::{self, MAP_EDGE, MAP_H, MAP_W, Map, NOTE_H, NOTE_W, Note},
         stack::Layer,
     },
     theme::{ColorRoles, color::Custom, typescale},
@@ -33,6 +33,9 @@ use crate::{
         text_field::TextChanged,
     },
 };
+
+/// where the minimap's shapes are cut off (a line on its edge still shows)
+const MASK: f32 = MAP_EDGE - 1.0;
 
 /// How long typing pauses before a note's text goes to the core.
 const TYPING_PAUSE: Duration = Duration::from_millis(600);
@@ -53,8 +56,8 @@ pub(super) struct Notes {
     /// how high each is drawn (world px): its text makes it higher. None: not drawn yet
     heights: Rc<RefCell<HashMap<String, f32>>>,
     pub minimap: bool,
-    /// the minimap is held (the view follows the pointer)
-    pub map_held: bool,
+    /// The minimap while it is held (the view follows the pointer): it stays as it was then, or it would run away.
+    pub map_held: Option<Map>,
 }
 
 impl Notes {
@@ -198,7 +201,7 @@ impl CanvasPage {
             *by = (s.0 - from.0, s.1 - from.1);
             return true;
         }
-        if self.notes.map_held {
+        if self.notes.map_held.is_some() {
             self.map_look(s);
             return true;
         }
@@ -218,8 +221,7 @@ impl CanvasPage {
 
     /// The button came up: a moved note goes where it was let go. Whether a note or the minimap was held.
     pub(super) fn notes_pointer_up(&mut self, s: P) -> bool {
-        let held = self.notes.map_held;
-        self.notes.map_held = false;
+        let held = self.notes.map_held.take().is_some();
         let Some((id, from, _)) = self.notes.drag.take() else { return held };
         let by = (s.0 - from.0, s.1 - from.1);
         if by.0.abs() + by.1.abs() < self.view.zoom {
@@ -371,7 +373,7 @@ impl CanvasPage {
 
     /// the minimap's map of the board now (None with nothing on it)
     pub(super) fn map(&self) -> Option<Map> {
-        Map::new(&self.all_boxes(), self.view.visible(self.size()))
+        self.notes.map_held.or_else(|| Map::new(&self.all_boxes(), self.view.visible(self.size())))
     }
 
     /// the minimap's top-left corner in the canvas (screen px)
@@ -447,12 +449,21 @@ impl CanvasPage {
                     MouseButton::Left,
                     cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.notes.map_held = true;
+                        this.notes.map_held = this.map();
                         this.map_look(this.local(e.position));
                         cx.notify();
                     }),
                 )
-                .child(canvas(|_, _, _| (), move |b, (), window, _| shapes.paint(b, window)).size_full())
+                .child(
+                    div().absolute().inset(px(MASK)).overflow_hidden().child(
+                        canvas(|_, _, _| (), move |b, (), window, _| shapes.paint(b, window))
+                            .absolute()
+                            .left(px(-MASK))
+                            .top(px(-MASK))
+                            .w(px(MAP_W))
+                            .h(px(MAP_H)),
+                    ),
+                )
                 .child(
                     div()
                         .debug_selector(|| "atlas-open".into())

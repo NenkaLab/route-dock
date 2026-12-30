@@ -49,7 +49,7 @@ El interruptor grande de **Inicio** afecta a todas las tarjetas. Apagado, las ta
 
 - **Agrupar bloques** mete los bloques seleccionados en un marco con nombre que se pliega en un solo bloque. Mantén Alt al arrastrar para meter o sacar un bloque.
 - **Paso directo** reúne muchas líneas en una caja, y un **Par inalámbrico** une dos bloques lejanos sin línea.
-- **Nota** pone texto en el lienzo, y **Minimapa** muestra el conjunto y sus zonas en una esquina. El botón de su parte inferior derecha abre un **mapa** sobre todo el lienzo: use la rueda para ampliar, arrastre para moverse y haga clic en una zona o un lugar vacío para ir allí.
+- **Nota** pone texto en el lienzo, y **Minimapa** muestra el conjunto y sus zonas en una esquina; en un lienzo grande, solo los alrededores de la vista. El botón de su parte inferior derecha abre un **mapa** sobre todo el lienzo: use la rueda para ampliar, arrastre para moverse y haga clic en una zona o un lugar vacío para ir allí.
 - Con **Ajustar a la cuadrícula**, los bloques, los puntos de las líneas y las notas se ajustan a ella al arrastrarlos.
 - Arriba a la derecha se ve **dónde está el centro de la vista**: el chunk y luego el lugar dentro de él. Haga clic para ir a otras coordenadas. Un chunk son 16 × 16 celdas de la cuadrícula con un + fino en el centro, y un borde rayado marca el final del lienzo.
 - **Zona**, en el menú del lienzo, da nombre a un área. Arrastre para pintar sus chunks (con Mayús, un rectángulo) y elija nombre y color. La zona del centro de la vista aparece junto a las coordenadas; con dos o más zonas, un botón de lista a la izquierda de la barra de herramientas (a la derecha en pantallas pequeñas) lleva a ellas. Haga clic derecho dentro de una zona para cambiarla o eliminarla.
