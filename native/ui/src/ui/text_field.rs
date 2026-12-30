@@ -194,6 +194,11 @@ impl TextField {
         }
     }
 
+    /// All of it selected: typing replaces it.
+    pub fn pick_all(&mut self) {
+        self.edit.select_all();
+    }
+
     pub fn set_label(&mut self, label: impl Into<SharedString>) {
         self.label = label.into();
     }

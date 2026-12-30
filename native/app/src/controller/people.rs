@@ -5,13 +5,16 @@ use super::*;
 use routedock_core::webaccount::Right;
 
 pub(super) const COMMANDS: [&str; 2] = ["person_hold", "person_out"];
-/// (a board is never that large; what draws it does not have to cope with more)
-const FAR: f64 = 1e6;
+/// (a view at the border shows some of what is past it; what draws a pointer does not have to cope with more)
+const FAR: f64 = 2.0 * routedock_core::graph::BORDER;
+/// (a tenth of a second of moving is a few)
+const KNOTS: usize = 64;
 
 struct Person {
     /// the lowest number nobody else has: which of the colours is theirs, for everybody alike
     color: usize,
-    at: Option<[f64; 2]>,
+    /// the last place, as it is told to somebody who comes later; None: not on the canvas
+    last: Option<Value>,
     touch: bool,
 }
 
@@ -22,13 +25,22 @@ pub(super) struct People {
     held: std::collections::HashSet<String>,
 }
 
-fn place(v: &Value) -> Option<[f64; 2]> {
-    let at = [v[0].as_f64()?, v[1].as_f64()?];
-    at.iter().all(|n| n.abs() <= FAR).then_some(at)
+/// How a pointer moved (ui/src/canvas/glide.rs): `t`, when it was sent, in ms by the sender's own clock, and
+/// `k`, [ms before that, x, y, speed x, speed y] each.
+fn way(v: &Value) -> Option<(u64, Vec<[f64; 5]>)> {
+    let t = v["t"].as_u64().filter(|t| *t < 1 << 48)?;
+    let knots = v["k"].as_array().filter(|k| (1..=KNOTS).contains(&k.len()))?;
+    let one = |k: &Value| -> Option<[f64; 5]> {
+        let k = k.as_array().filter(|k| k.len() == 5)?;
+        let k = [k[0].as_f64()?, k[1].as_f64()?, k[2].as_f64()?, k[3].as_f64()?, k[4].as_f64()?];
+        let ok = (0.0..=t as f64).contains(&k[0]) && k[1..3].iter().all(|n| n.abs() <= FAR);
+        (ok && k[3..].iter().all(|n| n.abs() <= FAR * 100.0)).then_some(k)
+    };
+    Some((t, knots.iter().map(one).collect::<Option<_>>()?))
 }
 
 impl Controller {
-    /// {canvas: it is open there, at: [x, y] or null (the pointer is not on it), touch}
+    /// {canvas: it is open there, t and k: how it moved (no k: the pointer is not on it), touch}
     pub(super) fn pointer(&mut self, n: u64, v: &Value) {
         if v["canvas"] != json!(true) {
             return self.person_gone(n);
@@ -36,22 +48,25 @@ impl Controller {
         if !self.people.here.contains_key(&n) {
             let taken = |c: &usize| self.people.here.values().any(|p| p.color == *c);
             let color = (0..).find(|c| !taken(c)).unwrap_or(0);
-            self.people.here.insert(n, Person { color, at: None, touch: false });
+            self.people.here.insert(n, Person { color, last: None, touch: false });
             self.people_told();
-            for (id, p) in self.people.here.iter().filter(|(id, p)| **id != n && p.at.is_some()) {
-                let msg = json!({"ev": "pointer", "id": id, "at": p.at, "touch": p.touch});
+            for (id, p) in self.people.here.iter().filter(|(id, _)| **id != n) {
+                let Some(last) = &p.last else { continue };
+                let msg = json!({"ev": "pointer", "id": id, "t": last["t"], "k": last["k"], "touch": p.touch});
                 if let Some(c) = self.clients.get_mut(&n) {
                     let _ = c.answer(&msg, false);
                 }
             }
         }
-        let (at, touch) = (place(&v["at"]), v["touch"] == json!(true));
+        let (way, touch) = (way(v), v["touch"] == json!(true));
         let Some(p) = self.people.here.get_mut(&n) else { return };
-        if (p.at, p.touch) == (at, touch) {
+        if way.is_none() && p.last.is_none() {
             return;
         }
-        (p.at, p.touch) = (at, touch);
-        let msg = json!({"ev": "pointer", "id": n, "at": at, "touch": touch});
+        let rests = |(t, k): &(u64, Vec<[f64; 5]>)| k.last().map(|k| json!({"t": t, "k": [[k[0], k[1], k[2], 0, 0]]}));
+        (p.last, p.touch) = (way.as_ref().and_then(rests), touch);
+        let (t, k) = way.unzip();
+        let msg = json!({"ev": "pointer", "id": n, "t": t, "k": k, "touch": touch});
         for id in self.people.here.keys().filter(|id| **id != n) {
             if let Some(c) = self.clients.get_mut(id) {
                 let _ = c.answer(&msg, false);

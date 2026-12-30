@@ -77,7 +77,7 @@ const FREE: [(&str, Right); 30] = [
 const UNHEARD: [&str; 3] = ["log_clear", "file_close", "bypass_refresh"];
 
 /// What it may send once the password is confirmed.
-const CHANGES: [(&str, Right); 43] = [
+const CHANGES: [(&str, Right); 44] = [
     // (it may run programs here)
     ("routine_run", Right::Run),
     ("web_me_password", Right::See),
@@ -103,6 +103,7 @@ const CHANGES: [(&str, Right); 43] = [
     ("color", Right::Edit),
     ("fill", Right::Edit),
     ("note", Right::Edit),
+    ("zone", Right::Edit),
     ("group", Right::Edit),
     ("ungroup", Right::Edit),
     ("group_delete", Right::Edit),

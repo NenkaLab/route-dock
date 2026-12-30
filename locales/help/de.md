@@ -51,6 +51,8 @@ Der große Schalter auf **Start** gilt für alle Karten. Ist er aus, lehnen lauf
 - **Durchleitung** fasst viele Linien in einem Kasten zusammen, ein **Funkpaar** verbindet zwei entfernte Blöcke ohne Linie.
 - **Notiz** legt Text auf die Fläche, **Minikarte** zeigt das Ganze in einer Ecke.
 - Mit **Am Raster ausrichten** rasten Blöcke, Linienpunkte und Notizen beim Ziehen am Raster ein.
+- Oben rechts steht, **wo die Mitte der Ansicht liegt**: zuerst der Chunk, dann die Stelle darin. Ein Klick darauf führt zu anderen Koordinaten. Ein Chunk umfasst 16 × 16 Rasterfelder mit einem dünnen + in der Mitte, und ein schraffierter Rand zeigt das Ende der Fläche.
+- **Zone** im Menü der Fläche gibt einem Bereich einen Namen. Ziehen Sie, um seine Chunks zu malen (mit Umschalt ein Rechteck), und wählen Sie Name und Farbe. Die Zone in der Mitte der Ansicht steht neben den Koordinaten; ab zwei Zonen führt eine Listenschaltfläche unten rechts zu ihnen. Ein Rechtsklick in einer Zone ändert oder löscht sie.
 
 ## Blöcke wiederverwenden
 

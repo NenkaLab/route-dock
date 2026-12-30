@@ -115,9 +115,10 @@ impl CanvasPage {
         }
         out.push(MenuEntry::Separator);
         let note = add(tr("Note"), "note", "").icon("sticky_note");
+        let zone = self.new_zone_entry(w, &page);
         // (the others are of files and saved blocks of the PC)
         if crate::WEB {
-            out.push(note);
+            out.extend([note, zone]);
             return out;
         }
         out.push(self.snippets_menu(w, cx));
@@ -134,6 +135,7 @@ impl CanvasPage {
         };
         out.extend([
             note,
+            zone,
             MenuEntry::item(tr("Import a Clash / sing-box config..."), import).icon("folder_open"),
             MenuEntry::item(tr("Open a RouteDock file…"), open).icon("folder_open"),
         ]);

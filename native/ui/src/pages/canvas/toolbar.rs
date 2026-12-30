@@ -38,6 +38,12 @@ impl Fold {
     }
 }
 
+/// Whether a button in the corner has room beside the toolbar.
+pub(super) fn room_beside(width: f32) -> bool {
+    let takes = if Fold::of(width) == Fold::Whole { 578.0 } else { 358.0 };
+    (width - takes) / 2.0 >= 48.0 + 2.0 * 8.0
+}
+
 impl CanvasPage {
     pub(super) fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = *Theme::colors(cx);

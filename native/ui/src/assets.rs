@@ -17,6 +17,8 @@ const ICONS: &[(&str, &[u8])] = icons![
     "search",
     "sticky_note",
     "menu",
+    "list",
+    "select",
     "minimap",
     "grid_4x4",
     // (others' pointers on the canvas: filled, as they are drawn in one colour)

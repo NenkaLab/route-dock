@@ -3090,5 +3090,17 @@
  "The TUN card does not take this program: it keeps its own way out": "TUN カードが受けないプログラムなので、元の経路で通信します",
  "All but chosen programs": "選択したプログラム以外",
  "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "例: chrome.exe, C:\\Games\\game.exe。これらのプログラムは元の経路で通信し、DNS の問い合わせだけがカードを通ります",
- "all but {n} programs": "プログラム {n} 個を除外"
+ "all but {n} programs": "プログラム {n} 個を除外",
+ "Coordinates": "座標",
+ "Go to coordinates": "座標へ移動",
+ "Go": "移動",
+ "Example: 3 -2 or 3 -2 4.5 -7": "例: 3 -2 または 3 -2 4.5 -7",
+ "Zone": "ゾーン",
+ "Zones": "ゾーン",
+ "Zone {n}": "ゾーン {n}",
+ "Zone: {name}": "ゾーン: {name}",
+ "Paint": "塗る",
+ "Erase": "消す",
+ "Drag over the canvas to paint chunks; with Shift, a box of them": "キャンバスをドラッグしてチャンクを塗ります。Shiftで四角く塗ります",
+ "The zones of this canvas are too large": "このキャンバスのゾーンが大きすぎます"
 }

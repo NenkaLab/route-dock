@@ -70,13 +70,20 @@ fn num(v: &Value) -> Option<f64> {
     }
 }
 
+/// where the canvas ends each way (ui/src/canvas/chunk.rs)
+pub const BORDER: f64 = 1_920_192.0;
+
+pub fn on_canvas(v: f64) -> f64 {
+    if v.is_finite() { v.clamp(-BORDER, BORDER) } else { 0.0 }
+}
+
 /// a valid [x, y] becomes floats; otherwise the default exactly as given (ints stay ints)
 fn pos(v: Option<&Value>, default: Value) -> Value {
     if let Some(Value::Array(a)) = v
         && a.len() == 2
         && let (Some(x), Some(y)) = (num(&a[0]), num(&a[1]))
     {
-        return json!([x, y]);
+        return json!([on_canvas(x), on_canvas(y)]);
     }
     default
 }
@@ -888,13 +895,17 @@ pub fn validate(raw: &Value) -> Obj {
             g.insert("notes".into(), Value::Array(kept));
         }
     }
+    let zones = crate::zones::clean(&r.get("zones").cloned().unwrap_or(Value::Null));
+    if !zones.is_empty() {
+        g.insert("zones".into(), Value::Array(zones));
+    }
     g
 }
 
 /// a canvas note as kept: an id, a place, text (at most 4000 characters); None when it has no id
 pub fn clean_note(n: &Value) -> Option<Value> {
     let id = n["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 64)?;
-    let num = |k: &str| n[k].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-100_000.0, 100_000.0);
+    let num = |k: &str| on_canvas(n[k].as_f64().unwrap_or(0.0));
     let text: String = n["text"].as_str().unwrap_or("").chars().take(4000).collect();
     Some(json!({"id": id, "x": num("x"), "y": num("y"), "text": text}))
 }

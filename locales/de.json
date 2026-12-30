@@ -3279,5 +3279,17 @@
  "The TUN card does not take this program: it keeps its own way out": "Die TUN-Karte nimmt dieses Programm nicht an: Es behält seinen eigenen Weg",
  "All but chosen programs": "Alle außer ausgewählten",
  "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "z. B. chrome.exe, C:\\Games\\game.exe. Diese Programme behalten ihren eigenen Weg; nur ihre DNS-Abfragen laufen über die Karte",
- "all but {n} programs": "alle außer {n} Programmen"
+ "all but {n} programs": "alle außer {n} Programmen",
+ "Coordinates": "Koordinaten",
+ "Go to coordinates": "Zu Koordinaten gehen",
+ "Go": "Gehen",
+ "Example: 3 -2 or 3 -2 4.5 -7": "Beispiel: 3 -2 oder 3 -2 4.5 -7",
+ "Zone": "Zone",
+ "Zones": "Zonen",
+ "Zone {n}": "Zone {n}",
+ "Zone: {name}": "Zone: {name}",
+ "Paint": "Malen",
+ "Erase": "Radieren",
+ "Drag over the canvas to paint chunks; with Shift, a box of them": "Über die Fläche ziehen, um Chunks zu malen; mit Umschalt ein Rechteck",
+ "The zones of this canvas are too large": "Die Zonen dieser Fläche sind zu groß"
 }

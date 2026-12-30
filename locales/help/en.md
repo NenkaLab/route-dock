@@ -51,6 +51,8 @@ The large switch on **Home** covers every card. When it is off, running cards re
 - **Pass-through** collects many lines in one box, and a **Wireless pair** links two distant blocks without a line.
 - **Note** puts text on the canvas, and **Minimap** shows the whole board in a corner.
 - With **Snap to grid** on, blocks, line points and notes keep to the grid as you drag them.
+- The top right shows **where the middle of the view is**: the chunk, then the place in it. Click it to go to other coordinates. A chunk is 16 × 16 grid cells with a thin + in its middle, and a hatched border marks the end of the canvas.
+- **Zone** in the canvas menu names an area. Drag to paint its chunks (hold Shift for a box), then give it a name and a colour. The zone in the middle of the view shows beside the coordinates, and with two or more zones a list button at the lower right takes you to them. Right-click inside a zone to change or delete it.
 
 ## Reuse blocks
 

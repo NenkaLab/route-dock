@@ -14,12 +14,14 @@ mod inspect;
 mod lines;
 mod notes;
 mod paint;
-mod people;
+pub mod people;
+mod place;
 mod prefabs;
 mod rules;
 mod snippets;
 mod toolbar;
 mod unsaved;
+mod zones;
 pub use unsaved::Waits;
 
 use std::{collections::HashMap, time::Duration};
@@ -150,6 +152,9 @@ pub struct CanvasPage {
     inspect: Option<inspect::Inspect>,
     /// the bar that finds a block, while it is open
     finder: Option<find::Finder>,
+    going: Option<place::Going>,
+    zones: canvas::zones::Zones,
+    zoning: Option<zones::Zoning>,
     /// the block editor beside it, and what waits for the answer about its unsaved changes (`unsaved`)
     editor: Option<WeakEntity<crate::form::sheet::EditorSheet>>,
     waiting: Option<unsaved::Then>,
@@ -203,6 +208,9 @@ impl CanvasPage {
             take_focus: false,
             inspect: None,
             finder: None,
+            going: None,
+            zones: Default::default(),
+            zoning: None,
             editor: None,
             waiting: None,
             after_menu: None,
@@ -222,13 +230,14 @@ impl CanvasPage {
     /// stays where it is unless this is the first.
     pub fn core_canvas(&mut self, canvas: &serde_json::Value, cx: &mut Context<Self>) {
         // (not under a drag or an open menu: it comes when they end)
-        if self.board.gesture != Gesture::Idle || self.menu.is_some() {
+        if self.board.gesture != Gesture::Idle || self.menu.is_some() || self.stroking() {
             self.pending = Some(canvas.clone());
             return;
         }
         // (an older one that waited must not come over this one later)
         self.pending = None;
         self.set_notes(canvas, cx);
+        self.zones = canvas::zones::Zones::from_json(canvas);
         let first = !self.from_core;
         self.from_core = true;
         self.mine = canvas::real::from_json(canvas);
@@ -482,9 +491,12 @@ impl CanvasPage {
 
     /// Brings `r` (world) to the middle of the view.
     fn center(&mut self, r: &Rect) {
-        let (w, h) = self.size();
-        let z = self.view.zoom;
-        self.view.pan = (w / 2.0 - (r.x + r.w / 2.0) * z, h / 2.0 - (r.y + r.h / 2.0) * z);
+        self.aim((r.x + r.w / 2.0, r.y + r.h / 2.0));
+    }
+
+    fn aim(&mut self, at: P) {
+        let ((w, h), z) = (self.size(), self.view.zoom);
+        self.view.pan = (w / 2.0 - at.0 * z, h / 2.0 - at.1 * z);
     }
 
     /// Selects the block behind `key` (in a collapsed group: the group's) and brings it to the middle of the view.
@@ -630,6 +642,7 @@ impl CanvasPage {
             }
             Hit::Empty | Hit::Group(_) => {
                 let mut entries = self.add_entries(w, cx);
+                entries.splice(0..0, self.zone_entries(w, &page));
                 if !self.on_core() {
                     // (an example's few blocks in a menu of their own)
                     entries = vec![MenuEntry::submenu(tr("Add a block"), entries).icon("add")];
@@ -764,6 +777,11 @@ impl CanvasPage {
         self.follow_none();
         self.pointer_at(self.local(e.position), cx);
         window.focus(&self.focus, cx);
+        if self.zoning() {
+            self.zone_press(self.local(e.position), e.button);
+            cx.notify();
+            return;
+        }
         let looking = self.inspecting();
         if e.button != MouseButton::Middle && !looking {
             self.end_way(cx);
@@ -835,6 +853,9 @@ impl CanvasPage {
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let s = self.local(e.position);
         self.pointer_at(s, cx);
+        if self.zone_drag(s, e.pressed_button == Some(MouseButton::Left), e.modifiers.shift, cx) {
+            return;
+        }
         // (a note held by its strip, or the minimap)
         if self.notes_pointer_moved(s, e.pressed_button == Some(MouseButton::Left)) {
             cx.notify();
@@ -854,7 +875,7 @@ impl CanvasPage {
                 self.board.drag(s, &mut self.view);
             }
             cx.notify();
-        } else {
+        } else if !self.zoning() {
             let hit = self.board.hit(self.view.to_world(s), self.view.zoom);
             if hit != self.hover {
                 self.hover = hit;
@@ -864,7 +885,7 @@ impl CanvasPage {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.notes_pointer_up(self.local(e.position)) {
+        if self.zone_release(cx) || self.notes_pointer_up(self.local(e.position)) {
             cx.notify();
             return;
         }
@@ -895,6 +916,7 @@ impl CanvasPage {
             (Gesture::Pan { .. } | Gesture::Move { .. } | Gesture::Bend { .. }, _) => CursorStyle::ClosedHand,
             (_, Hit::Empty | Hit::Link(_) | Hit::Bend { .. }) if self.inspecting() => CursorStyle::Arrow,
             _ if self.inspecting() => CursorStyle::PointingHand,
+            _ if self.zoning() => CursorStyle::Crosshair,
             (Gesture::Wire { .. } | Gesture::Lane { .. }, _) | (_, Hit::Pin(_)) => CursorStyle::Crosshair,
             (_, Hit::Dot(p)) if p.side == Side::In => CursorStyle::Crosshair,
             (_, Hit::Link(_) | Hit::Bend { .. } | Hit::Group(_)) => CursorStyle::OpenHand,
@@ -1200,6 +1222,7 @@ impl CanvasPage {
             .flatten()
             .chain(self.board.groups.iter().filter_map(|g| g.color))
             .chain(self.board.links.iter().filter_map(|l| l.color))
+            .chain(self.zones.list.iter().filter_map(|z| z.color))
         {
             m.entry(rgb).or_insert_with(|| color::custom(rgb, t.seed, t.dark, t.settings.contrast));
         }
@@ -1587,12 +1610,13 @@ impl Render for CanvasPage {
         let tints = self.tints(cx);
         let stack = self.board.stack();
         self.hovered_window(window.is_window_hovered(), cx);
-        let people = self.step_people(cx.reduce_motion());
+        let followed = self.step_followed(cx);
+        self.hold_view();
         let scene = self.scene(&c, &tints, &stack, Theme::get(cx).dark, cx.reduce_motion());
         let (w, h) = self.size();
         let screen = Rect::new(0.0, 0.0, w, h);
         let speeds = Speeds { passing: self.flow.passing(&self.board), font: Look::get(cx).mono() };
-        let animate = scene.flowing || people;
+        let animate = scene.flowing || followed;
         let (ground, levels, top) = scene.painters();
         let sheet = |paint: paint::Painter| {
             canvas(|_, _, _| (), move |b, (), window, cx| paint(b, window, cx)).absolute().inset_0().size_full()
@@ -1605,7 +1629,7 @@ impl Render for CanvasPage {
             if let Some(g) = layer.group {
                 board.extend(self.group_head(
                     g,
-                    self.head_clear(&stack, k) && !self.inspecting(),
+                    self.head_clear(&stack, k) && !self.inspecting() && !self.zoning(),
                     &c,
                     &tints,
                     window,
@@ -1765,7 +1789,11 @@ impl Render for CanvasPage {
             }))
             .on_action(cx.listener(|t, _: &Cancel, window, cx| {
                 t.follow_none();
-                if t.board.gesture == Gesture::Idle && t.inspecting() {
+                if t.zoning() {
+                    if !t.cancel_stroke() {
+                        t.close_zoning(window, cx);
+                    }
+                } else if t.board.gesture == Gesture::Idle && t.inspecting() {
                     t.close_inspect(window, cx);
                 } else if t.board.gesture == Gesture::Idle {
                     t.board.selected.clear();
@@ -1807,20 +1835,20 @@ impl Render for CanvasPage {
             .overflow_hidden()
             .bg(c.surface_container_lowest)
             .child(surface)
+            .children(self.zone_names(&c, &tints))
             .children(self.spoken_blocks(window, cx))
             // (notes over the links, under the blocks; the minimap over both)
             .children(notes)
             .children(board)
             .child(sheet(top))
             .children(self.inspect_marks(&c))
-            .children(self.pointers(&c))
             .children(self.minimap_view(&c, &tints, cx))
             .child(
                 div()
                     .absolute()
                     .top(px(12.))
                     .left(px(12.))
-                    .max_w(px(self.size().0 - 24.0))
+                    .max_w(px(self.size().0 - 24.0 - self.place_width()))
                     .px(px(12.))
                     .py(px(6.))
                     .rounded_full()
@@ -1830,8 +1858,10 @@ impl Render for CanvasPage {
                     .text_color(c.on_surface_variant)
                     .child(crate::ui::cut("canvas-info", info)),
             )
+            .child(self.place_pill(&c, &tints, window, cx))
             .children(self.people_bar(&c, window, cx))
-            .children((!self.inspecting()).then(|| self.toolbar(window, cx)))
+            .children((!self.inspecting() && self.zoning.is_none()).then(|| self.toolbar(window, cx)))
+            .children(self.zones_button(&c, cx))
             .children(self.focus_frame(&c, window))
             .children(self.regroup_hint(&c))
             .when_some(self.menu.as_ref(), |d, (menu, at, _)| {
@@ -1852,8 +1882,10 @@ impl Render for CanvasPage {
             .size_full()
             .child(el)
             .children(self.find_bar(cx))
+            .children(self.zone_dock(cx))
             .children(self.inspect_dock(window, cx))
             .children(self.rename_dialog(cx))
+            .children(self.place_dialog(cx))
             .children(self.picking.as_ref().map(|(p, _)| p.clone()))
     }
 }

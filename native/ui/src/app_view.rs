@@ -3,7 +3,8 @@
 
 use gpui::{
     AnimationExt as _, AnimationPhase, AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable as _,
-    IntoElement, ParentElement, Render, Role, SharedString, SpringAnimation, Styled, Window, div, img, prelude::*, px,
+    IntoElement, ParentElement, Render, Role, SharedString, SpringAnimation, StyleRefinement, Styled, Window, div, img,
+    prelude::*, px,
 };
 
 use routedock_core::i18n::tr;
@@ -15,7 +16,7 @@ use crate::{
     lock::gate::{LockGate, Refused},
     pages::{
         MAX_CONTENT,
-        canvas::CanvasPage,
+        canvas::{CanvasPage, people::Pointers},
         conns::ConnsPage,
         home::HomePage,
         logs::LogsPage,
@@ -42,6 +43,10 @@ pub struct AppView {
     profiles: Entity<ProfilesView>,
     routines: Entity<RoutinesPage>,
     canvas: Entity<CanvasPage>,
+    /// the others' pointers on it
+    pointers: Entity<Pointers>,
+    /// drawn for more than those: the canvas is drawn again too
+    whole: bool,
     speed: Entity<SpeedPage>,
     /// the two network tests (the speed test is one)
     network: Entity<NetworkPage>,
@@ -147,6 +152,7 @@ impl AppView {
             cx.new(|_| crate::asks::Asks::new(crate::lock::form::sends(core), false))
         };
         cx.observe(&asks, |_, _, cx| cx.notify()).detach();
+        cx.observe_self(|t, _| t.whole = true).detach();
         let me = {
             let core = core.clone();
             cx.new(|cx| crate::myaccount::MyAccount::new(crate::lock::form::sends(core), cx))
@@ -242,6 +248,8 @@ impl AppView {
             logs,
             stats,
             conns: cx.new(|cx| ConnsPage::new(core.clone(), cx)),
+            pointers: cx.new(|_| Pointers::new(canvas.clone())),
+            whole: true,
             canvas,
             speed,
             settings,
@@ -814,7 +822,10 @@ impl AppView {
                 });
             }
             "people" => self.canvas.update(cx, |p, cx| p.core_people(v, cx)),
-            "pointer" => self.canvas.update(cx, |p, cx| p.core_pointer(v, cx)),
+            "pointer" => {
+                self.canvas.update(cx, |p, cx| p.core_pointer(v, cx));
+                self.pointers.update(cx, |_, cx| cx.notify());
+            }
             "snippets" => self.canvas.update(cx, |p, _| p.core_snippets(&v["list"])),
             "prefabs" => self.canvas.update(cx, |p, _| p.core_prefabs(&v["list"])),
             "rule_test" | "link_check" => self.canvas.update(cx, |p, cx| p.inspect_answer(v, cx)),
@@ -1179,7 +1190,12 @@ impl Render for AppView {
             .h_full()
             .min_w(px(0.))
             .when(full, |d| {
-                d.overflow_hidden().child(div().size_full().child(self.page_view()).with_spring(
+                // (what the canvas does itself says so itself)
+                let page = self.page_view();
+                let kept = self.page == CANVAS_PAGE && !std::mem::take(&mut self.whole);
+                let page = if kept { page.cached(StyleRefinement::default().size_full()) } else { page.into_element() };
+                let pointers = (self.page == CANVAS_PAGE).then(|| self.pointers.clone());
+                d.relative().overflow_hidden().child(div().size_full().child(page).children(pointers).with_spring(
                     SharedString::from(format!("page-fade-{}", self.page)),
                     SpringAnimation::new(motion::EFFECTS_DEFAULT).to(AnimationPhase(1.0)).from(AnimationPhase(0.0)),
                     |d, p| d.opacity(p.0.clamp(0.0, 1.0)),
