@@ -49,7 +49,7 @@ The large switch on **Home** covers every card. When it is off, running cards re
 
 - **Group blocks** puts the selected blocks in a named box that folds into one block. Hold Alt while dragging to move a block into or out of the box.
 - **Pass-through** collects many lines in one box, and a **Wireless pair** links two distant blocks without a line.
-- **Note** puts text on the canvas, and **Minimap** shows the whole board and its zones in a corner. The button at its lower right opens a **map** over the whole canvas: scroll to zoom, drag to move, and click a zone or an empty place to go there.
+- **Note** puts text on the canvas, and **Minimap** shows the board and its zones in a corner; on a large board, only what is around the view. The button at its lower right opens a **map** over the whole canvas: scroll to zoom, drag to move, and click a zone or an empty place to go there.
 - With **Snap to grid** on, blocks, line points and notes keep to the grid as you drag them.
 - The top right shows **where the middle of the view is**: the chunk, then the place in it. Click it to go to other coordinates. A chunk is 16 × 16 grid cells with a thin + in its middle, and a hatched border marks the end of the canvas.
 - **Zone** in the canvas menu names an area. Drag to paint its chunks (hold Shift for a box), then give it a name and a colour. The zone in the middle of the view shows beside the coordinates, and with two or more zones a list button left of the toolbar (at the right on a small screen) takes you to them. Right-click inside a zone to change or delete it.

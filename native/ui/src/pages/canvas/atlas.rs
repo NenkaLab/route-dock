@@ -210,7 +210,7 @@ impl CanvasPage {
         let zoom = (room(w) / all.w).min(room(h) / all.h).min(NEAREST);
         let mid = (all.x + all.w / 2.0, all.y + all.h / 2.0);
         let view = View { pan: (w / 2.0 - mid.0 * zoom, h / 2.0 - mid.1 * zoom), zoom };
-        self.notes.map_held = false;
+        self.notes.map_held = None;
         // (the pointer is on the map from now on, not at a place of the canvas)
         self.pointer_out(cx);
         let focus = cx.focus_handle();
@@ -530,6 +530,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[gpui::test]
+    fn the_minimap_stays_while_it_is_held(cx: &mut TestAppContext) {
+        let (page, cx, _told) = super::super::people::tests::page(cx);
+        let zone = |id: &str, x: i32| json!({"id": id, "name": id, "color": "#57ab5a", "chunks": [[x, 0, 2]]});
+        page.update(cx, |p, cx| {
+            p.core_canvas(&json!({"nodes": [], "links": [], "zones": [zone("far", 900), zone("near", 0)]}), cx);
+            p.set_minimap(true);
+            p.go_to_zone("near");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let map = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| (p.map().unwrap(), p.middle().0));
+        let at = |x: f32| point(px(1000. - 16. - 200. + x), px(56. + 70.));
+        let before = map(cx);
+        cx.simulate_mouse_down(at(150.), MouseButton::Left, Modifiers::default());
+        let mut far = map(cx).1;
+        assert!(far > before.1);
+        for x in [160., 170., 170., 180.] {
+            cx.simulate_mouse_move(at(x), MouseButton::Left, Modifiers::default());
+            let now = map(cx);
+            assert_eq!(now.0, before.0);
+            assert!(now.1 >= far && (now.1 - before.0.to_world((x, 70.)).0).abs() < 1.0);
+            far = now.1;
+        }
+        cx.simulate_mouse_up(at(180.), MouseButton::Left, Modifiers::default());
+        assert_ne!(map(cx).0, before.0);
+    }
 
     #[gpui::test]
     fn the_map_shows_every_zone_and_a_click_goes_there(cx: &mut TestAppContext) {
