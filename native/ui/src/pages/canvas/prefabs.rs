@@ -87,22 +87,12 @@ impl CanvasPage {
     }
 
     /// Each put on the board as a copy, its top left corner at world point `w`.
-    pub(super) fn prefabs_menu(&self, w: P, cx: &Context<Self>) -> MenuEntry {
-        let mut rows =
-            self.prefab_rows(|id| json!({"cmd": "add", "what": "prefab", "type": id, "x": w.0, "y": w.1}), cx);
+    pub(super) fn prefabs_to_add(&self, w: P, cx: &Context<Self>) -> Vec<MenuEntry> {
+        let rows = self.prefab_rows(|id| json!({"cmd": "add", "what": "prefab", "type": id, "x": w.0, "y": w.1}), cx);
         if rows.is_empty() {
-            rows = ["None saved yet", "Right-click a group to make one"]
-                .map(|t| MenuEntry::item(tr(t), |_, _| {}).disabled(true))
-                .to_vec();
+            return vec![MenuEntry::item(tr("Right-click a group to make one"), |_, _| {}).disabled(true)];
         }
-        MenuEntry::submenu(tr("Prefabs"), rows).icon("save")
-    }
-
-    /// Deleting one: its copies stay, as ordinary groups. None: there are none.
-    pub(super) fn prefab_delete_menu(&self, cx: &Context<Self>) -> Option<MenuEntry> {
-        let rows = self.prefab_rows(|id| json!({"cmd": "prefab_delete", "prefab": id}), cx);
-        let rows: Vec<_> = rows.into_iter().map(|r| r.icon("delete").danger()).collect();
-        (!rows.is_empty()).then(|| MenuEntry::submenu(tr("Delete a prefab"), rows).icon("delete"))
+        rows
     }
 }
 
@@ -132,10 +122,10 @@ mod tests {
             p.board.selected = free.into_iter().collect();
             assert!(p.prefab_entry(cx).is_some());
 
-            assert!(p.prefab_delete_menu(cx).is_none() && p.to_file_menu(cx).is_none());
+            assert!(p.saved_menu(cx).is_none());
             p.core_prefabs(&json!([{"id": "p", "name": "Way"}]));
             p.core_prefabs(&Value::Null);
-            assert!(p.prefab_delete_menu(cx).is_some() && p.to_file_menu(cx).is_some());
+            assert!(p.saved_menu(cx).is_some());
         });
     }
 }

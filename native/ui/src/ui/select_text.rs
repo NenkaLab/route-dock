@@ -126,7 +126,7 @@ impl TextSelection {
                 self.selected.all();
                 cx.notify();
             }
-            "c" if m.secondary(cx) => self.copy(cx),
+            "c" | "insert" if m.secondary(cx) => self.copy(cx),
             "menu" => self.open_menu(self.scroll.viewport_bounds().origin, window, cx),
             "f10" if m.shift => self.open_menu(self.scroll.viewport_bounds().origin, window, cx),
             _ => return false,

@@ -417,6 +417,8 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
         drafts: HashMap::new(),
         draft_base: HashMap::new(),
         draft_seen: HashMap::new(),
+        canvas_due: None,
+        seen: HashMap::new(),
         flow_last: HashMap::new(),
         flow_sent: vec![],
         busy: std::collections::HashSet::new(),
@@ -557,6 +559,9 @@ impl Client {
     }
 }
 
+/// how long a moved block waits to be told to all
+const CANVAS_SOON: Duration = Duration::from_millis(40);
+
 struct Controller {
     tx: Sender<Msg>,
     token: Wiped,
@@ -597,6 +602,9 @@ struct Controller {
     draft_base: HashMap<u64, Value>,
     /// the block on the board as each window's draft last knew it: what changed there since goes into the draft
     draft_seen: HashMap<u64, Value>,
+    canvas_due: Option<Instant>,
+    /// the number of each window's last edit (its "seq"), until it is told that it was done
+    seen: HashMap<u64, u64>,
     /// per way (card, exit block, by a rule): up bytes, down bytes and connections opened, at the last tick (for the
     /// per-link rates)
     flow_last: HashMap<crate::canvas::Way, [f64; 3]>,
@@ -3524,7 +3532,13 @@ impl Controller {
         json!({"ev": "graph", "cards": cards, "canvas": self.canvas_json(view), "stat_meta": self.stat_meta()})
     }
 
+    /// The canvas to everybody, in a moment: an arrow key held down moves a block many times a second.
+    fn canvas_soon(&mut self) {
+        self.canvas_due.get_or_insert_with(|| Instant::now() + CANVAS_SOON);
+    }
+
     fn send_canvas(&mut self) {
+        self.canvas_due = None;
         let graph = self.graph_json();
         self.broadcast(&graph);
         // (the speed test's choice of exits follows the board)
@@ -4029,12 +4043,12 @@ impl Controller {
                 for l in v["lines"].as_array().into_iter().flatten() {
                     lines::edit(&mut self.graph, l);
                 }
-                // positions only: saved (the window already shows them)
                 self.rebuild();
                 self.save();
+                self.canvas_soon();
                 return;
             }
-            // a link's own shape and the points it bends at, or the shape of the board's (the window shows them)
+            // a link's own shape and the points it bends at, or the shape of the board's
             "line" | "line_shape" => {
                 let changed = match cmd {
                     "line" => lines::edit(&mut self.graph, v),
@@ -4044,6 +4058,8 @@ impl Controller {
                     self.rebuild();
                     self.save();
                 }
+                // (also what was not taken: the window has drawn it already)
+                self.canvas_soon();
                 return;
             }
             "connect" => {
@@ -4333,8 +4349,7 @@ impl Controller {
         self.send_canvas();
     }
 
-    /// {op: "move" (x, y) | "text" (text) | "delete", id}. Only a deletion redraws the canvas: the window already shows
-    /// the rest.
+    /// {op: "move" (x, y) | "text" (text) | "delete", id}
     fn note(&mut self, v: &Value) {
         let id = v["id"].as_str().unwrap_or("");
         let Some(notes) = self.graph.get_mut("notes").and_then(Value::as_array_mut) else { return };
@@ -4352,13 +4367,11 @@ impl Controller {
                 if notes.is_empty() {
                     self.graph.remove("notes");
                 }
-                self.save();
-                self.send_canvas();
-                return;
             }
             _ => return,
         }
         self.save();
+        self.canvas_soon();
     }
 
     /// {"what": "inbound" | "outbound" | "router" | "if" | "relay" | "wireless" | "link", "type", "text" (a share
@@ -4848,8 +4861,32 @@ impl Controller {
         }
     }
 
+    /// What to do next. A window is told how far its edits are in the canvas it has (`seen`) only after that canvas.
+    fn next(&mut self, rx: &Receiver<Msg>) -> Option<Msg> {
+        if let Some(due) = self.canvas_due {
+            match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(m) if Instant::now() < due => return Some(m),
+                Ok(m) => {
+                    self.send_canvas();
+                    self.tell_seen();
+                    return Some(m);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => self.send_canvas(),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        self.tell_seen();
+        rx.recv().ok()
+    }
+
+    fn tell_seen(&mut self) {
+        for (n, seq) in std::mem::take(&mut self.seen) {
+            self.send_to(n, &json!({"ev": "seen", "seq": seq}));
+        }
+    }
+
     fn run(mut self, rx: Receiver<Msg>) {
-        while let Ok(m) = rx.recv() {
+        while let Some(m) = self.next(&rx) {
             match m {
                 Msg::Status(id, st) => {
                     self.on_status(&id, st);
@@ -4859,6 +4896,9 @@ impl Controller {
                 Msg::Client(n, s) => self.on_client(n, s),
                 Msg::Command(n, v) => {
                     self.on_command(n, &v);
+                    if let Some(seq) = v["seq"].as_u64() {
+                        self.seen.insert(n, seq);
+                    }
                     // a status panel's switch or pick: its new state right away
                     if v["cmd"] != json!("hello") && self.clients.get(&n).is_some_and(|c| c.panel) {
                         self.send_panels();
@@ -5026,9 +5066,13 @@ impl Controller {
             return self.notice_command(n, v);
         }
         // (a pointer that moves is no use of the app, and nothing to ask the lock about)
-        if cmd == "pointer" {
+        if matches!(cmd, "pointer" | "doing" | "chat") {
             if !self.ui_locked() && self.clients.get(&n).is_some_and(|c| !c.panel) {
-                self.pointer(n, v);
+                match cmd {
+                    "pointer" => self.pointer(n, v),
+                    "doing" => self.doing(n, v),
+                    _ => self.chat(n, v),
+                }
             }
             return;
         }

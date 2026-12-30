@@ -14,8 +14,8 @@ RouteDock fait tourner des proxys, des serveurs VPN et des tunnels côte à côt
 
 ## Utiliser la carte
 
-- **Navigateurs et applis** : clic droit sur le bloc d'entrée → **Copier l'adresse/le lien pour les clients**, puis collez-la dans les réglages de proxy de l'appli.
-- **Tout le PC** : clic droit sur un bloc HTTP ou SOCKS5 + HTTP → **Utiliser comme proxy du PC**. Le réglage précédent revient quand la carte s'arrête ou que RouteDock se ferme.
+- **Navigateurs et applis** : clic droit sur le bloc d'entrée → **Connecter des clients** → **Copier l'adresse/le lien pour les clients**, puis collez-la dans les réglages de proxy de l'appli.
+- **Tout le PC** : clic droit sur un bloc HTTP ou SOCKS5 + HTTP → **Connecter des clients** → **Utiliser comme proxy du PC**. Le réglage précédent revient quand la carte s'arrête ou que RouteDock se ferme.
 - **Programmes sans réglage de proxy** : une **Redirection de port** pour une seule adresse, ou un **TUN** pour tous les programmes.
 - **Téléphones et autres PC** : voir le chapitre « Autres appareils ».
 
@@ -49,10 +49,10 @@ Le grand interrupteur d'**Accueil** agit sur toutes les cartes. Éteint, les car
 
 - **Regrouper les blocs** place les blocs sélectionnés dans un cadre nommé, qui se replie en un seul bloc. Maintenez Alt en glissant pour y mettre un bloc ou l'en sortir.
 - **Passe-plat** rassemble plusieurs lignes dans une boîte, et une **Paire sans fil** relie deux blocs éloignés sans ligne.
-- **Note** pose du texte sur le canevas, et **Mini-carte** affiche l'ensemble dans un coin.
+- **Note** pose du texte sur le canevas, et **Mini-carte** affiche l'ensemble et ses zones dans un coin. Le bouton en bas à droite de celle-ci ouvre une **carte** sur tout le canevas : zoomez avec la molette, faites glisser pour vous déplacer et cliquez sur une zone ou un endroit vide pour y aller.
 - Avec **Aligner sur la grille**, les blocs, les points des lignes et les notes s'alignent sur la grille quand vous les glissez.
 - En haut à droite s'affiche **la position du centre de la vue** : le chunk, puis l'endroit dans celui-ci. Cliquez dessus pour aller à d'autres coordonnées. Un chunk fait 16 × 16 cases de la grille, avec un + fin au centre, et une bordure hachurée marque la fin du canevas.
-- **Zone**, dans le menu du canevas, donne un nom à un endroit. Faites glisser pour peindre ses chunks (avec Maj, un rectangle), puis choisissez un nom et une couleur. La zone au centre de la vue s'affiche à côté des coordonnées ; à partir de deux zones, un bouton de liste en bas à droite y mène. Faites un clic droit dans une zone pour la modifier ou la supprimer.
+- **Zone**, dans le menu du canevas, donne un nom à un endroit. Faites glisser pour peindre ses chunks (avec Maj, un rectangle), puis choisissez un nom et une couleur. La zone au centre de la vue s'affiche à côté des coordonnées ; à partir de deux zones, un bouton de liste à gauche de la barre d'outils (à droite sur un petit écran) y mène. Faites un clic droit dans une zone pour la modifier ou la supprimer.
 
 ## Réutiliser des blocs
 
@@ -187,7 +187,7 @@ Choisissez une autre sortie sous **Via** pour passer par elle. Certaines combina
 
 2. Définissez un nom d'utilisateur et un mot de passe. Sinon, toute personne du réseau peut utiliser la carte.
 
-3. Clic droit sur le bloc → **Code QR pour les clients** ou **Copier l'adresse/le lien pour les clients**, puis ajoutez-le sur l'appareil.
+3. Clic droit sur le bloc → **Connecter des clients** → **Code QR pour les clients** ou **Copier l'adresse/le lien pour les clients**, puis ajoutez-le sur l'appareil.
 
 Si le bloc signale que le pare-feu Windows bloque les autres appareils, choisissez **Autoriser dans le pare-feu Windows** dans son menu. Pour un accès depuis l'extérieur, choisissez **Ouvrir le port sur le routeur** dans le menu (le routeur doit gérer l'UPnP) ou redirigez le port vous-même. Une carte sans authentification et une carte DNS ne peuvent pas être ouvertes. WireGuard, Hysteria2 et TUIC utilisent UDP.
 
@@ -214,7 +214,8 @@ L'application web est la fenêtre de RouteDock dans un navigateur. Elle demande 
 - Pour y accéder depuis Internet, choisissez **Ouvrir le port** sur la ligne **Port du routeur** et utilisez l'adresse affichée. Le routeur a besoin de l'UPnP et d'une adresse publique. Le port se ferme quand RouteDock se ferme.
 - **Certificat pour les autres appareils** ne montre la page de connexion qu'aux appareils munis d'un fichier créé ici.
 - **Mon compte**, dans le navigateur, change le mot de passe et ajoute un code en deux étapes ou une clé d'accès. Les clés d'accès exigent un domaine et un certificat reconnu.
-- Ceux qui ont ouvert le canevas voient les pointeurs des autres. Cliquez sur un cercle en haut à gauche pour aller à son pointeur, ou faites un clic droit pour le suivre. La fenêtre du PC peut aussi **Verrouiller la modification**, sur tous les appareils du compte, et **Le déconnecter**.
+- Ceux qui ont ouvert le canevas voient les pointeurs des autres, leur sélection, et les blocs, lignes et notes pendant qu'on les déplace. Cliquez sur un cercle en haut à gauche pour aller à son pointeur, ou faites un clic droit pour le suivre. La fenêtre du PC peut aussi **Verrouiller la modification**, sur tous les appareils du compte, et **Le déconnecter**.
+- **Chat** : quand d'autres personnes sont sur le canevas et qu'aucun bloc n'est sélectionné, appuyez sur Entrée ou sur le bouton de chat en bas à droite. Entrée envoie. Seules les personnes qui ont le canevas ouvert à ce moment reçoivent un message ; il n'est pas enregistré, donc celles qui arrivent plus tard ne le voient pas.
 - Les mots de passe et clés enregistrés ne sont jamais envoyés au navigateur.
 
 # Automatisation

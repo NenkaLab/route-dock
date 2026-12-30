@@ -288,6 +288,32 @@ impl Board {
         self.nodes.iter().find(|n| n.key == key).or_else(|| self.node(folded()?))
     }
 
+    /// Where block `key` is (in a collapsed group: where it would be if that were opened).
+    pub fn place_of(&self, key: &str) -> Option<P> {
+        if let Some(n) = self.nodes.iter().find(|n| n.key == key) {
+            return Some((n.x, n.y));
+        }
+        let (g, h) = self.groups.iter().find_map(|g| Some((g, g.hidden.iter().find(|h| h.0 == key)?)))?;
+        let n = self.node(g.standin?)?;
+        Some((h.1 + n.x - g.standin_at.0, h.2 + n.y - g.standin_at.1))
+    }
+
+    /// Shows block `key` at `at` (in a collapsed group: the group's block with it). No edit of this board's.
+    pub fn place(&mut self, key: &str, at: P) {
+        let (id, to) = match self.nodes.iter().find(|n| n.key == key) {
+            Some(n) => (n.id, at),
+            None => {
+                let hidden = self.groups.iter().find_map(|g| Some((g, g.hidden.iter().find(|h| h.0 == key)?)));
+                let Some((g, h)) = hidden else { return };
+                let Some(id) = g.standin else { return };
+                (id, (g.standin_at.0 + at.0 - h.1, g.standin_at.1 + at.1 - h.2))
+            }
+        };
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id) {
+            (n.x, n.y) = to;
+        }
+    }
+
     /// The selected blocks' keys in the settings; a collapsed group's block means those in it.
     pub fn selected_keys(&self) -> Vec<String> {
         let keys = |&id: &u32| match self.groups.iter().find(|g| g.standin == Some(id)) {

@@ -103,7 +103,12 @@ impl CanvasPage {
         if !self.takes_keys(window, cx) || !self.on_core() {
             return;
         }
-        let Some(id) = self.current() else { return };
+        let Some(id) = self.current() else {
+            if self.board.selected.is_empty() {
+                self.open_chat(window, cx);
+            }
+            return;
+        };
         if self.inspecting() {
             self.pick_block(id, window, cx);
         } else {
@@ -373,7 +378,14 @@ mod tests {
             page.update(cx, |p, cx| {
                 let at = point(px(300.), px(300.));
                 let node = p.board.node(1).unwrap();
-                let entries = crate::pages::canvas::core_menu(node, &menu, 1, false, at, cx.entity().downgrade());
+                let entries = crate::pages::canvas::core_menu(
+                    node,
+                    &menu,
+                    (1, false),
+                    (vec![], None),
+                    at,
+                    cx.entity().downgrade(),
+                );
                 let menu = cx.new(|cx| crate::ui::menu::ContextMenu::new(entries, window, cx));
                 let sub = cx.subscribe(&menu, |_, _, _: &gpui::DismissEvent, _| {});
                 p.menu = Some((menu, at, sub));

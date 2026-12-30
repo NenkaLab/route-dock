@@ -822,9 +822,15 @@ impl AppView {
                 });
             }
             "people" => self.canvas.update(cx, |p, cx| p.core_people(v, cx)),
+            "doing" => self.canvas.update(cx, |p, cx| p.core_doing(v, cx)),
+            "seen" => self.canvas.update(cx, |p, cx| p.core_seen(v, cx)),
             "pointer" => {
                 self.canvas.update(cx, |p, cx| p.core_pointer(v, cx));
                 self.pointers.update(cx, |_, cx| cx.notify());
+            }
+            "chat" => {
+                self.canvas.update(cx, |p, cx| p.core_chat(v, cx));
+                self.pointers.update(cx, |p, cx| p.chat_came(cx));
             }
             "snippets" => self.canvas.update(cx, |p, _| p.core_snippets(&v["list"])),
             "prefabs" => self.canvas.update(cx, |p, _| p.core_prefabs(&v["list"])),
@@ -1469,6 +1475,9 @@ fn connect_core(
                     }
                     canvas
                         .update(cx, |p, cx| {
+                            if v["ev"] == "hello" {
+                                p.core_anew();
+                            }
                             p.core_canvas(&v["canvas"], cx);
                             // (what it knew before this window came)
                             if v["ev"] == "hello" {

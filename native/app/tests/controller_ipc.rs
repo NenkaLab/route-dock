@@ -2110,8 +2110,14 @@ fn canvas_link_lines() {
     let g = saved(&|g| g["lines"]["a>r"]["points"] == json!([[310.0, 45.0]]));
     assert_eq!(g["line_shape"], "square");
     assert_eq!(g["lines"]["a>r"], json!({"points": [[310.0, 45.0]]}));
+    // (the window is told of each edit too: past those first)
+    let y = |v: &Value, y: f64| {
+        let nodes = v["canvas"]["nodes"].as_array();
+        v["ev"] == "graph" && nodes.into_iter().flatten().any(|n| n["key"] == "a" && n["y"] == y)
+    };
+    expect(&rx, 5, |v| y(v, 70.0)).expect("the board with the block moved");
     say(json!({"cmd": "undo"}));
-    let back = expect(&rx, 5, |v| v["ev"] == "graph").expect("the board as it was");
+    let back = expect(&rx, 5, |v| y(v, 0.0)).expect("the board as it was");
     let links = back["canvas"]["links"].as_array().unwrap();
     assert_eq!(links.iter().find(|l| l["from"] == "a").unwrap()["points"], json!([[300.0, 40.0]]));
     assert_eq!(back["canvas"]["line_shape"], "square");

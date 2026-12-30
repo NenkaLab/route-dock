@@ -8,7 +8,7 @@ RouteDock is meant to work with a keyboard, a screen reader, large text or a mag
 
 - Tab, the arrow keys, Space, Enter and Esc reach every control. A focus ring shows when you use the keyboard.
 - Alt+1 to 8 open the pages, Ctrl+F searches and Ctrl+S saves.
-- On the canvas, the arrow keys move the selected blocks and Ctrl with an arrow key goes to the next block. Enter edits a block and Shift+F10 opens its menu.
+- On the canvas, the arrow keys move the selected blocks and Ctrl with an arrow key goes to the next block. Enter edits a block and Shift+F10 opens its menu. With no block selected, Enter opens the chat while others are on the canvas.
 - Global hotkeys and `routedock-ctl` work without the window.
 
 **Screen readers**

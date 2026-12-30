@@ -13,7 +13,7 @@ use gpui::{
     px, size,
 };
 
-use super::{CanvasPage, FAR, GRID, block_colors, groups, status_color, tone_color};
+use super::{CanvasPage, FAR, GRID, block_colors, groups, live::Marks, status_color, tone_color};
 use crate::{
     canvas::{
         bends,
@@ -67,6 +67,8 @@ struct Lines {
     dot_color: Hsla,
     /// the points the links bend at, each on its link's line
     bends: Vec<Bend>,
+    /// links the others selected, in their colour
+    marked: Vec<(usize, Hsla)>,
 }
 
 /// A point a link bends at: a little box with a dot of the link's colour in it.
@@ -124,11 +126,12 @@ struct Panel {
     on: On,
 }
 
-/// Over the blocks: the link being drawn (whether it would land) and the selection box.
+/// Over the blocks: the link being drawn (whether it would land), the selection box, and what the others are at.
 pub(super) struct Top {
     wire: Option<(Route, bool)>,
     selection: Option<Rect>,
     color: Hsla,
+    others: Marks,
 }
 
 /// what a level is worked out from
@@ -209,6 +212,13 @@ impl Lines {
                 }
                 if let Ok(path) = p.build() {
                     window.paint_path(path, *color);
+                }
+            }
+            for (_, color) in self.marked.iter().filter(|m| m.0 == i && wanted(i)) {
+                let color = color.opacity(0.45);
+                match gone(i) {
+                    None => stroke(b, line, *width + 6.0, false, color, window),
+                    Some(s) => line.without(s).for_each(|part| stroke(b, &part, *width + 6.0, false, color, window)),
                 }
             }
             match gone(i) {
@@ -308,6 +318,12 @@ impl Level {
 
 impl Top {
     pub fn paint(&self, b: &Bounds<Pixels>, window: &mut Window) {
+        for (r, corner, color) in &self.others.rings {
+            quad(within(b, r), *corner, gpui::transparent_black(), 2.0, *color, window);
+        }
+        for (r, color) in &self.others.areas {
+            quad(within(b, r), 4.0, color.opacity(0.08), 1.0, *color, window);
+        }
         if let Some((line, landed)) = &self.wire {
             stroke(b, line, 2.0, !landed, self.color, window);
         }
@@ -546,6 +562,9 @@ impl CanvasPage {
             }),
             _ => None,
         };
+        let others = self.marks();
+        let marked =
+            others.links.iter().filter_map(|(id, c)| Some((shown.iter().position(|s| s == id)?, *c))).collect();
         let look = Look { c, tints, dark, screen: &screen, shown: &shown, links: &links };
         let levels = (0..stack.len()).map(|k| self.level(stack, k, &look)).collect();
         Scene {
@@ -557,10 +576,16 @@ impl CanvasPage {
                 dot_r: (4.0 * z).max(1.5),
                 dot_color: c.on_surface,
                 bends: boxes,
+                marked,
             }),
             levels,
             flowing: flowing || lighting,
-            top: Top { wire, selection: self.board.selection_box().map(|r| v.rect_to_screen(&r)), color: c.primary },
+            top: Top {
+                wire,
+                selection: self.board.selection_box().map(|r| v.rect_to_screen(&r)),
+                color: c.primary,
+                others,
+            },
         }
     }
 

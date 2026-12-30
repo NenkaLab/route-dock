@@ -94,9 +94,8 @@ pub(super) fn menu(
         MenuEntry::item(tr("Ungroup"), op(GroupOp::Ungroup)).icon("close"),
         MenuEntry::item(tr("Delete"), op(GroupOp::Delete)).icon("delete").danger(),
     ];
-    if !looks.is_empty() {
-        out.insert(4, MenuEntry::Separator);
-        out.splice(5..5, looks);
+    if let Some(looks) = super::fold("Measure and check", "network_check", looks) {
+        out.insert(4, looks);
     }
     if on_core && !crate::WEB {
         out.insert(4, super::prefabs::group_entry(key, prefab, &page));

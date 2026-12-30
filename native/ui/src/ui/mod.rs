@@ -67,16 +67,6 @@ pub use tabs::Tabs;
 pub use text_area::TextArea;
 pub use text_field::TextField;
 
-/// The keys that go a word on in a text: Option on macOS, Ctrl elsewhere.
-pub fn word_keys() -> (&'static str, &'static str) {
-    if crate::mac() { ("alt-left", "alt-right") } else { ("ctrl-left", "ctrl-right") }
-}
-
-/// The keys that paste into a text field. A browser pastes there by itself, if its keys are left to it.
-pub fn paste_keys(context: &'static str) -> Option<gpui::KeyBinding> {
-    (!crate::WEB).then(|| gpui::KeyBinding::new(secondary!("v"), text_field::Paste, Some(context)))
-}
-
 /// Gives `then` the text on the clipboard ("": none). A browser hands it over later, and only where its user lets it.
 pub fn pasted<T: 'static>(
     page: &mut T,

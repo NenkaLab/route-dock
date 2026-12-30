@@ -6,12 +6,15 @@
 
 mod a11y;
 mod adding;
+mod atlas;
 mod bends;
+mod chat;
 pub use adding::NewProxy;
 mod find;
 mod groups;
 mod inspect;
 mod lines;
+mod live;
 mod notes;
 mod paint;
 pub mod people;
@@ -174,6 +177,10 @@ pub struct CanvasPage {
     snap: bool,
     /// the others who have this canvas open
     people: people::People,
+    live: live::Live,
+    chat: chat::Chat,
+    /// the map over the whole canvas, while it is open
+    atlas: Option<atlas::Atlas>,
     /// whole boards kept under a name (with the core only)
     profiles: Option<Entity<super::profiles::ProfilesView>>,
 }
@@ -222,6 +229,9 @@ impl CanvasPage {
             notes: notes::Notes::default(),
             snap: false,
             people: Default::default(),
+            live: Default::default(),
+            chat: Default::default(),
+            atlas: None,
             profiles: None,
         }
     }
@@ -229,8 +239,8 @@ impl CanvasPage {
     /// The canvas the core sent (on start and after every change): it replaces the user's board; the view
     /// stays where it is unless this is the first.
     pub fn core_canvas(&mut self, canvas: &serde_json::Value, cx: &mut Context<Self>) {
-        // (not under a drag or an open menu: it comes when they end)
-        if self.board.gesture != Gesture::Idle || self.menu.is_some() || self.stroking() {
+        // (not under a drag or an open menu: it comes when they end; nor over edits that are not in it yet)
+        if self.board.gesture != Gesture::Idle || self.menu.is_some() || self.stroking() || self.ahead() {
             self.pending = Some(canvas.clone());
             return;
         }
@@ -238,6 +248,7 @@ impl CanvasPage {
         self.pending = None;
         self.set_notes(canvas, cx);
         self.zones = canvas::zones::Zones::from_json(canvas);
+        self.zoning_anew(cx);
         let first = !self.from_core;
         self.from_core = true;
         self.mine = canvas::real::from_json(canvas);
@@ -294,6 +305,7 @@ impl CanvasPage {
             if self.inspecting() && !(same && switches(&old) == switches(&self.board)) {
                 self.inspect_again();
             }
+            self.live_on_board();
         }
     }
 
@@ -425,10 +437,8 @@ impl CanvasPage {
         if !self.on_core() {
             return;
         }
-        if let Some(core) = &self.core {
-            for v in edits.iter().filter_map(canvas::real::command) {
-                core.send(&v);
-            }
+        for v in edits.iter().filter_map(canvas::real::command) {
+            self.send_edit(v);
         }
     }
 
@@ -562,30 +572,22 @@ impl CanvasPage {
                 // the user's board: the core's menu for the block
                 if let Some(n) = self.board.node(id).filter(|n| n.menu.is_some() && self.on_core()) {
                     let m = n.menu.as_ref().expect("filtered");
-                    let tail = m.tail;
                     let leave = self.board.can_leave_group();
-                    let mut entries = core_menu(n, m, self.board.selected.len(), leave, at, page.clone());
-                    if tail {
-                        // (between Duplicate and Delete)
-                        // (blocks kept for later stay on the PC)
-                        if !crate::WEB {
-                            entries.insert(entries.len() - 1, self.snippet_entry(cx));
-                        }
-                        if let Some(make) = self.prefab_entry(cx).filter(|_| !crate::WEB) {
-                            entries.insert(entries.len() - 1, make);
-                        }
-                        if self.board.selected.len() == 1 && self.board.renaming(id).is_some() {
+                    // (blocks kept for later stay on the PC)
+                    let save = if m.tail && !crate::WEB {
+                        [self.snippet_entry(cx)].into_iter().chain(self.prefab_entry(cx)).collect()
+                    } else {
+                        vec![]
+                    };
+                    let rename =
+                        (m.tail && self.board.selected.len() == 1 && self.board.renaming(id).is_some()).then(|| {
                             let page = page.clone();
                             let rename = move |window: &mut Window, cx: &mut App| {
                                 let _ = page.update(cx, |p, cx| p.rename_selected(window, cx));
                             };
-                            entries.insert(
-                                entries.len() - 1,
-                                MenuEntry::item(tr("Rename"), rename).icon("edit").shortcut("F2"),
-                            );
-                        }
-                    }
-                    entries
+                            MenuEntry::item(tr("Rename"), rename).icon("edit").shortcut("F2")
+                        });
+                    core_menu(n, m, (self.board.selected.len(), leave), (save, rename), at, page.clone())
                 } else {
                     let linked = self
                         .board
@@ -648,53 +650,13 @@ impl CanvasPage {
                     entries = vec![MenuEntry::submenu(tr("Add a block"), entries).icon("add")];
                 }
                 entries.push(MenuEntry::Separator);
-                entries.extend(self.look_entries(cx));
-                entries.extend([
-                    MenuEntry::item(tr("Inspection mode"), {
-                        let page = page.clone();
-                        move |window: &mut Window, cx: &mut App| {
-                            let _ = page.update(cx, |p, cx| p.open_inspect(What::Link, None, window, cx));
-                        }
-                    })
-                    .icon("alt_route")
-                    .disabled(!self.on_core()),
-                    MenuEntry::Separator,
-                    MenuEntry::item(
-                        tr("Fit"),
-                        act(page.clone(), |p| {
-                            p.fit();
-                            true
-                        }),
-                    )
-                    .icon("unfold_more")
-                    .shortcut("Ctrl+0"),
-                    MenuEntry::item(
-                        tr("Select all"),
-                        act(page.clone(), |p| {
-                            p.board.select_all();
-                            true
-                        }),
-                    )
-                    .shortcut("Ctrl+A")
-                    .disabled(self.board.nodes.is_empty()),
-                    MenuEntry::Separator,
-                    MenuEntry::item(tr("Undo"), act(page.clone(), |p| p.undo()))
-                        .icon("undo")
-                        .shortcut("Ctrl+Z")
-                        .disabled(!self.can_undo()),
-                    MenuEntry::item(tr("Redo"), act(page.clone(), |p| p.redo()))
-                        .icon("redo")
-                        .shortcut("Ctrl+Y")
-                        .disabled(!self.can_redo()),
-                ]);
+                entries.push(self.find_entry(&page));
+                entries.push(self.canvas_menu(&page));
                 if let Some(p) = self.profiles.as_ref().filter(|_| self.on_core()) {
-                    entries.push(MenuEntry::Separator);
                     let list = p.update(cx, |p, cx| p.entries(cx));
                     entries.push(MenuEntry::submenu(tr("Profiles"), list).icon("folder_open"));
                     if !crate::WEB {
-                        entries.extend(self.to_file_menu(cx));
-                        entries.extend(self.snippet_delete_menu(cx));
-                        entries.extend(self.prefab_delete_menu(cx));
+                        entries.extend(self.saved_menu(cx));
                     }
                 }
                 entries
@@ -716,9 +678,7 @@ impl CanvasPage {
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &gpui::DismissEvent, window, cx| {
             this.menu = None;
             this.flush();
-            if let Some(c) = this.pending.take() {
-                this.core_canvas(&c, cx);
-            }
+            this.catch_up(cx);
             // (a question the menu opened has the keyboard)
             if let Some(field) = this.after_menu.take() {
                 window.focus(&field, cx);
@@ -744,37 +704,62 @@ impl CanvasPage {
         self.send(serde_json::json!({"cmd": "latency", "keys": keys}));
     }
 
-    /// Rows for finding a block and for measuring (the canvas's menu and the folded toolbar's).
+    fn find_entry(&self, page: &WeakEntity<Self>) -> MenuEntry {
+        let page = page.clone();
+        let find = move |window: &mut Window, cx: &mut App| {
+            let _ = page.update(cx, |p, cx| p.search(window, cx));
+        };
+        MenuEntry::item(adding::short(&tr("Find a block (Ctrl+F)")), find)
+            .icon("search")
+            .shortcut("Ctrl+F")
+            .disabled(self.board.nodes.is_empty())
+    }
+
+    /// What is about the whole canvas (what the toolbar always shows is not in it: undo and redo).
+    fn canvas_menu(&self, page: &WeakEntity<Self>) -> MenuEntry {
+        let fit = act(page.clone(), |p| {
+            p.fit();
+            true
+        });
+        let all = act(page.clone(), |p| {
+            p.board.select_all();
+            true
+        });
+        let inspect = page.clone();
+        let inspect = move |window: &mut Window, cx: &mut App| {
+            let _ = inspect.update(cx, |p, cx| p.open_inspect(What::Link, None, window, cx));
+        };
+        let mut rows = vec![
+            MenuEntry::item(tr("Select all"), all).shortcut("Ctrl+A").disabled(self.board.nodes.is_empty()),
+            MenuEntry::item(tr("Fit"), fit).icon("unfold_more").shortcut("Ctrl+0"),
+            self.latency_entry(page),
+            MenuEntry::item(tr("Inspection mode"), inspect).icon("alt_route").disabled(!self.on_core()),
+            MenuEntry::Separator,
+            MenuEntry::caption(tr("Line shape")),
+        ];
+        rows.extend(self.shapes(page));
+        MenuEntry::submenu(tr("Canvas"), rows).icon("tune")
+    }
+
+    /// Rows for finding a block and for measuring, for the folded toolbar's menu.
     fn look_entries(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let page = cx.entity().downgrade();
-        let find = {
-            let page = page.clone();
-            move |window: &mut Window, cx: &mut App| {
-                let _ = page.update(cx, |p, cx| p.search(window, cx));
-            }
-        };
+        vec![self.find_entry(&page), self.latency_entry(&page), self.shape_entry(&page)]
+    }
+
+    fn latency_entry(&self, page: &WeakEntity<Self>) -> MenuEntry {
         let busy = !self.progress.is_empty();
         let latency = if busy { self.progress.clone() } else { tr("Test latency") };
-        vec![
-            MenuEntry::item(adding::short(&tr("Find a block (Ctrl+F)")), find)
-                .icon("search")
-                .shortcut("Ctrl+F")
-                .disabled(self.board.nodes.is_empty()),
-            MenuEntry::item(
-                latency,
-                act(page.clone(), |p| {
-                    p.test_latency();
-                    false
-                }),
-            )
-            .icon("network_check")
-            .disabled(busy || !self.on_core()),
-            self.shape_entry(&page),
-        ]
+        let test = act(page.clone(), |p| {
+            p.test_latency();
+            false
+        });
+        MenuEntry::item(latency, test).icon("network_check").disabled(busy || !self.on_core())
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_none();
+        self.chat.open = false;
         self.pointer_at(self.local(e.position), cx);
         window.focus(&self.focus, cx);
         if self.zoning() {
@@ -851,6 +836,9 @@ impl CanvasPage {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.atlas.is_some() {
+            return;
+        }
         let s = self.local(e.position);
         self.pointer_at(s, cx);
         if self.zone_drag(s, e.pressed_button == Some(MouseButton::Left), e.modifiers.shift, cx) {
@@ -866,9 +854,7 @@ impl CanvasPage {
                 // the button came up where we did not see it
                 self.board.release(s, &self.view, mods(&e.modifiers));
                 self.flush();
-                if let Some(c) = self.pending.take() {
-                    self.core_canvas(&c, cx);
-                }
+                self.catch_up(cx);
             } else {
                 self.board.hold_alt(e.modifiers.alt);
                 self.board.snap = self.snap;
@@ -895,9 +881,7 @@ impl CanvasPage {
                 self.inspect_release(e.position, window, cx);
             }
             self.flush();
-            if let Some(c) = self.pending.take() {
-                self.core_canvas(&c, cx);
-            }
+            self.catch_up(cx);
             cx.notify();
         }
     }
@@ -965,19 +949,21 @@ fn action_icon(action: &str) -> Option<&'static str> {
 }
 
 /// A block's right-click menu as the core sent it: its actions go back to the core (`node_action`), which
-/// sends the board back; colour, duplicate and delete work on the selection here and pass on as edits.
+/// sends the board back; colour, duplicate and delete work on the selection here and pass on as edits. What is of one
+/// kind is folded into a row: `save` (keeping the blocks for later) with the groups.
 fn core_menu(
     n: &Node,
     m: &board::CoreMenu,
-    selected: usize,
-    leave: bool,
+    (selected, leave): (usize, bool),
+    (save, rename): (Vec<MenuEntry>, Option<MenuEntry>),
     at: gpui::Point<Pixels>,
     page: WeakEntity<CanvasPage>,
 ) -> Vec<MenuEntry> {
     use routedock_core::i18n::tr;
     let (id, running, fill) = (n.id, n.status == Status::Running, n.fill);
     let core = |action: String| act(page.clone(), move |p| p.board.act(id, &action));
-    let mut out = vec![];
+    let (mut out, mut clients, mut tests, mut looks, mut kept, mut end) =
+        (vec![], vec![], vec![], vec![], vec![], vec![]);
     // (an IF block's own switch, for the keyboard too)
     if let Some(on) = n.switch {
         let turn = act(page.clone(), move |p| p.board.turn_switch(id));
@@ -985,11 +971,18 @@ fn core_menu(
     }
     for e in &m.head {
         let a = e.action.clone();
+        // (a group is of two or more)
+        if a == "group.make" && selected < 2 {
+            if leave {
+                kept.push(groups::leave_entry(&page));
+            }
+            continue;
+        }
         let item = match a.as_str() {
             // the selected blocks in a new group (two or more)
-            "group.make" => MenuEntry::item(e.title.clone(), act(page.clone(), |p| p.board.group_selected()))
-                .icon("folder_open")
-                .disabled(selected < 2),
+            "group.make" => {
+                MenuEntry::item(e.title.clone(), act(page.clone(), |p| p.board.group_selected())).icon("folder_open")
+            }
             // Run / Stop by the card's state now
             "toggle" => MenuEntry::item(tr(if running { "Stop" } else { "Run" }), core(a)).icon(if running {
                 "stop_circle"
@@ -1033,23 +1026,31 @@ fn core_menu(
                 }
             }
         };
-        out.push(item);
+        let place = match e.action.as_str() {
+            "copy" | "qr" | "pac" | "pc" => &mut clients,
+            "latency" | "speed" | "exit_ip" => &mut tests,
+            "fill" => &mut looks,
+            "group.make" => &mut kept,
+            "disconnect" | "delete" => &mut end,
+            _ => &mut out,
+        };
+        place.push(item);
         if e.action == "group.make" && leave {
-            out.push(groups::leave_entry(&page));
+            kept.push(groups::leave_entry(&page));
         }
         if e.action == "toggle" {
             if running {
                 out.push(MenuEntry::item(tr("Restart"), core("restart".into())).icon("sync"));
             }
-            out.extend(lines::card_entries(n, &page));
+            out.extend(fold("Options", "settings", lines::card_entries(n, &page)));
         }
         if e.action == "fill" {
-            out.extend(lines::entries(n, at, &page));
+            looks.extend(lines::entries(n, at, &page));
         }
     }
     // (a block without a fill of its own: a group's port)
     if !m.head.iter().any(|e| e.action == "fill") {
-        out.extend(lines::entries(n, at, &page));
+        looks.extend(lines::entries(n, at, &page));
     }
     if !m.sub.is_empty() {
         // a group's members (the one in use checked), or the lanes to remove
@@ -1065,13 +1066,22 @@ fn core_menu(
         out.push(MenuEntry::submenu(m.sub_title.clone(), sub).icon(if members { "account_tree" } else { "remove" }));
     }
     if !n.key.is_empty() {
-        out.push(MenuEntry::Separator);
-        out.extend(inspect::entries(&n.key, m.rules, &page));
+        if !tests.is_empty() {
+            tests.push(MenuEntry::Separator);
+        }
+        tests.extend(inspect::entries(&n.key, m.rules, &page));
     }
-    if m.cut {
-        out.push(MenuEntry::Separator);
-        out.push(MenuEntry::item(tr("Disconnect all links"), core("cut".into())).icon("close"));
-    }
+    out.extend(fold("Connect clients", "devices", clients));
+    out.extend(fold("Measure and check", "network_check", tests));
+    out.push(MenuEntry::Separator);
+    out.extend(looks);
+    kept.extend(save);
+    out.extend(fold("Group and keep", "folder_open", kept));
+    out.push(MenuEntry::Separator);
+    // (a port's Delete goes last)
+    let cut = m.cut.then(|| MenuEntry::item(tr("Disconnect all links"), core("cut".into())).icon("close"));
+    out.extend(cut);
+    out.extend(end);
     if m.tail {
         out.push(MenuEntry::Separator);
         out.push(
@@ -1079,6 +1089,7 @@ fn core_menu(
                 .icon("content_copy")
                 .shortcut("Ctrl+D"),
         );
+        out.extend(rename);
         out.push(
             MenuEntry::item(tr("Delete"), act(page.clone(), |p| p.board.delete_selected()))
                 .icon("delete")
@@ -1087,6 +1098,15 @@ fn core_menu(
         );
     }
     out
+}
+
+/// Rows of one kind as one row that opens them; a single one is itself.
+fn fold(label: &str, icon: &'static str, mut rows: Vec<MenuEntry>) -> Option<MenuEntry> {
+    match rows.len() {
+        0 => None,
+        1 => rows.pop(),
+        _ => Some(MenuEntry::submenu(routedock_core::i18n::tr(label), rows).icon(icon)),
+    }
 }
 
 /// A menu action that changes the page (`f` says whether anything changed; the page redraws either way).
@@ -1611,12 +1631,14 @@ impl Render for CanvasPage {
         let stack = self.board.stack();
         self.hovered_window(window.is_window_hovered(), cx);
         let followed = self.step_followed(cx);
+        let live = self.step_live(cx);
+        self.tell_doing(window, cx);
         self.hold_view();
         let scene = self.scene(&c, &tints, &stack, Theme::get(cx).dark, cx.reduce_motion());
         let (w, h) = self.size();
         let screen = Rect::new(0.0, 0.0, w, h);
         let speeds = Speeds { passing: self.flow.passing(&self.board), font: Look::get(cx).mono() };
-        let animate = scene.flowing || followed;
+        let animate = scene.flowing || followed || live;
         let (ground, levels, top) = scene.painters();
         let sheet = |paint: paint::Painter| {
             canvas(|_, _, _| (), move |b, (), window, cx| paint(b, window, cx)).absolute().inset_0().size_full()
@@ -1669,6 +1691,8 @@ impl Render for CanvasPage {
                     move |bounds, window, cx| {
                         let first = page.update(cx, |p, _| {
                             let first = !p.fitted;
+                            // (the bars were laid out for the size before)
+                            let sized = p.bounds.is_none_or(|b| b.size != bounds.size);
                             p.bounds = Some(bounds);
                             if first {
                                 p.fitted = true;
@@ -1679,7 +1703,7 @@ impl Render for CanvasPage {
                             if bring && p.bring == 0 {
                                 p.bring_way();
                             }
-                            first || bring
+                            first || bring || sized
                         });
                         if first {
                             window.request_animation_frame();
@@ -1841,6 +1865,7 @@ impl Render for CanvasPage {
             .children(notes)
             .children(board)
             .child(sheet(top))
+            .children(self.held_names())
             .children(self.inspect_marks(&c))
             .children(self.minimap_view(&c, &tints, cx))
             .child(
@@ -1861,7 +1886,7 @@ impl Render for CanvasPage {
             .child(self.place_pill(&c, &tints, window, cx))
             .children(self.people_bar(&c, window, cx))
             .children((!self.inspecting() && self.zoning.is_none()).then(|| self.toolbar(window, cx)))
-            .children(self.zones_button(&c, cx))
+            .children(self.corner(&c, cx))
             .children(self.focus_frame(&c, window))
             .children(self.regroup_hint(&c))
             .when_some(self.menu.as_ref(), |d, (menu, at, _)| {
@@ -1882,8 +1907,10 @@ impl Render for CanvasPage {
             .size_full()
             .child(el)
             .children(self.find_bar(cx))
+            .children(self.chat_box(&c, cx))
             .children(self.zone_dock(cx))
             .children(self.inspect_dock(window, cx))
+            .children(self.atlas_view(&c, &tints, cx))
             .children(self.rename_dialog(cx))
             .children(self.place_dialog(cx))
             .children(self.picking.as_ref().map(|(p, _)| p.clone()))
@@ -1934,7 +1961,12 @@ mod tests {
             }
             let said = String::from_utf8(all).unwrap();
             let said = said.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-            said.filter(|v| v["cmd"].as_str().unwrap().starts_with("group")).collect::<Vec<_>>()
+            let said = said.filter(|v| v["cmd"].as_str().unwrap().starts_with("group"));
+            said.map(|mut v| {
+                assert!(v.as_object_mut().unwrap().remove("seq").is_some());
+                v
+            })
+            .collect::<Vec<_>>()
         };
         page.update_in(cx, |p, window, cx| {
             p.core = Some(core);
@@ -1964,12 +1996,12 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, alt);
         assert!(!hint(cx));
         assert_eq!(regrouped(), [json!({"cmd": "group_add", "id": "g", "key": "c"})]);
-        // out again from the menu: the row after "Group blocks" (which one block alone cannot do)
+        // out again from the menu: the first of "Group and keep" (one block alone makes no group)
         let on = at(cx, "c");
         cx.simulate_mouse_down(on, MouseButton::Right, none);
         cx.simulate_mouse_up(on, MouseButton::Right, none);
         cx.run_until_parked();
-        cx.simulate_keystrokes("down down enter");
+        cx.simulate_keystrokes("down down down right enter");
         cx.executor().advance_clock(crate::ui::motion::EXIT * 2);
         cx.run_until_parked();
         assert_eq!(regrouped(), [json!({"cmd": "group_remove", "keys": ["c"]})]);

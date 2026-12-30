@@ -142,14 +142,27 @@ pub(super) fn card_entries(n: &Node, page: &WeakEntity<CanvasPage>) -> Vec<MenuE
 impl CanvasPage {
     fn open_color_picker(&mut self, title: &str, of: Colored, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.board.stored(&of).or_else(|| self.board.followed(&of)).unwrap_or_default();
+        let pick = move |p: &mut Self, color| {
+            p.board.paint(of.clone(), color);
+            p.flush();
+        };
+        self.pick_color(title, &now, pick, window, cx);
+    }
+
+    /// Asks for any colour, `now` at first.
+    pub(super) fn pick_color(
+        &mut self,
+        title: &str,
+        now: &str,
+        pick: impl Fn(&mut Self, String) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let back = self.focus.clone();
-        let dialog = cx.new(|cx| ColorPicker::new(tr(title), &now, back, window, cx));
+        let dialog = cx.new(|cx| ColorPicker::new(tr(title), now, back, window, cx));
         let sub = cx.subscribe(&dialog, move |this, _, e: &ColorEvent, cx| {
             match e {
-                ColorEvent::Picked(color) => {
-                    this.board.paint(of.clone(), color.clone());
-                    this.flush();
-                }
+                ColorEvent::Picked(color) => pick(this, color.clone()),
                 ColorEvent::Gone => this.picking = None,
             }
             cx.notify();

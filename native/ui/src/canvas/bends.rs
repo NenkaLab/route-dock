@@ -214,6 +214,27 @@ impl Board {
         all.filter_map(|l| self.ends(l).map(|(from, to)| (from, to, l.points.clone()))).collect()
     }
 
+    pub fn link_by(&self, from: &End, to: &End) -> Option<&Link> {
+        self.links.iter().find(|l| self.ends(l).is_some_and(|(f, t)| f == *from && t == *to))
+    }
+
+    pub fn bends_of(&self, from: &End, to: &End) -> Option<&[P]> {
+        self.link_by(from, to).map(|l| &l.points[..])
+    }
+
+    /// Shows the link bending at `points`, if it bends at another number of them now. No edit of this board's.
+    pub fn put_bends(&mut self, from: &End, to: &End, points: &[P]) {
+        if let Some(id) = self.link_by(from, to).filter(|l| l.points.len() != points.len()).map(|l| l.id) {
+            *self.points_mut(id) = points.to_vec();
+        }
+    }
+
+    pub fn put_bend(&mut self, from: &End, to: &End, i: usize, at: P) {
+        if let Some(id) = self.link_by(from, to).filter(|l| i < l.points.len()).map(|l| l.id) {
+            self.points_mut(id)[i] = at;
+        }
+    }
+
     fn points_mut(&mut self, id: u32) -> &mut Vec<P> {
         &mut self.links.iter_mut().find(|l| l.id == id).expect("a link of this board").points
     }

@@ -105,7 +105,7 @@ impl CanvasPage {
 
     /// Whether a dialog is over the canvas.
     pub(super) fn asks(&self) -> bool {
-        self.going.is_some() || self.rename.is_some() || self.picking.is_some()
+        self.going.is_some() || self.rename.is_some() || self.picking.is_some() || self.atlas.is_some()
     }
 
     fn ask_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {

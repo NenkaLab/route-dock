@@ -100,29 +100,29 @@ impl CanvasPage {
             MenuEntry::item(name.clone(), add)
         });
         let ready: Vec<_> = ready.collect();
-        let mut out = vec![
-            MenuEntry::submenu(tr("Add inbound"), types(&self.offer.inbounds, "inbound")).icon("login"),
-            MenuEntry::submenu(tr("Add outbound"), outbounds).icon("dns"),
-            MenuEntry::submenu(tr("Add router"), routers).icon("alt_route"),
-        ];
         let steps = page.clone();
         let steps = MenuEntry::item(tr("New card, step by step..."), move |_, cx| {
             let _ = steps.update(cx, |_, cx| cx.emit(NewProxy));
         });
-        out.insert(0, steps.icon("add"));
+        let mut cards = vec![steps.icon("add")];
         if !ready.is_empty() {
-            out.push(MenuEntry::submenu(tr("New card"), ready).icon("bolt"));
+            cards.push(MenuEntry::Separator);
+            cards.extend(ready);
         }
-        out.push(MenuEntry::Separator);
-        let note = add(tr("Note"), "note", "").icon("sticky_note");
-        let zone = self.new_zone_entry(w, &page);
-        // (the others are of files and saved blocks of the PC)
+        let mut out = vec![
+            super::fold("New card", "bolt", cards).expect("a row"),
+            MenuEntry::submenu(tr("Add inbound"), types(&self.offer.inbounds, "inbound")).icon("login"),
+            MenuEntry::submenu(tr("Add outbound"), outbounds).icon("dns"),
+            MenuEntry::submenu(tr("Add router"), routers).icon("alt_route"),
+            MenuEntry::Separator,
+            add(tr("Note"), "note", "").icon("sticky_note"),
+            self.new_zone_entry(w, &page),
+        ];
+        // (files and saved blocks of the PC)
         if crate::WEB {
-            out.extend([note, zone]);
             return out;
         }
-        out.push(self.snippets_menu(w, cx));
-        out.push(self.prefabs_menu(w, cx));
+        out.push(self.kept_menu(w, cx));
         let to = page.clone();
         let import = move |_: &mut Window, cx: &mut gpui::App| {
             let _ = to.update(cx, |p, cx| p.import_file(w, cx));
@@ -133,12 +133,11 @@ impl CanvasPage {
                 crate::pages::setfile::pick(move |v| core.send(&v), cx);
             }
         };
-        out.extend([
-            note,
-            zone,
-            MenuEntry::item(tr("Import a Clash / sing-box config..."), import).icon("folder_open"),
+        let files = vec![
             MenuEntry::item(tr("Open a RouteDock file…"), open).icon("folder_open"),
-        ]);
+            MenuEntry::item(tr("Import a Clash / sing-box config..."), import).icon("folder_open"),
+        ];
+        out.push(MenuEntry::submenu(tr("Add from a file"), files).icon("folder_open"));
         out
     }
 

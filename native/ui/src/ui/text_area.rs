@@ -14,39 +14,74 @@ use gpui::{
 
 use super::edit_menu::{self, EditMenu, Edits};
 use super::text_field::{
-    Backspace, Copy, Cut, Delete, Left, Paste, Right, SelectAll, SelectLeft, SelectRight, TextChanged, WordLeft,
-    WordRight,
+    self, Backspace, Copy, Cut, Delete, DeleteToStart, DeleteWordLeft, DeleteWordRight, End, Home, Left, Paste,
+    RedoTyping, Right, SelectAll, SelectEnd, SelectHome, SelectLeft, SelectRight, SelectWordLeft, SelectWordRight,
+    TextChanged, UndoTyping, WordLeft, WordRight,
 };
 use crate::{text_edit::EditState, theme::Theme};
 
-actions!(text_area, [Newline, Up, Down, SelectUp, SelectDown, LineStart, LineEnd]);
+actions!(
+    text_area,
+    [
+        Newline,
+        Up,
+        Down,
+        SelectUp,
+        SelectDown,
+        LineStart,
+        LineEnd,
+        SelectLineStart,
+        SelectLineEnd,
+        ParaUp,
+        ParaDown,
+        SelectParaUp,
+        SelectParaDown
+    ]
+);
 
 const CONTEXT: &str = "TextArea";
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
-    let (word_left, word_right) = super::word_keys();
-    cx.bind_keys(super::paste_keys(CONTEXT));
+    cx.bind_keys(text_field::keys(CONTEXT));
+    let (up, down, shift_up, shift_down) = if crate::mac() {
+        ("alt-up", "alt-down", "alt-shift-up", "alt-shift-down")
+    } else {
+        ("ctrl-up", "ctrl-down", "ctrl-shift-up", "ctrl-shift-down")
+    };
     cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new(word_left, WordLeft, ctx),
-        KeyBinding::new(word_right, WordRight, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new(secondary!("a"), SelectAll, ctx),
-        KeyBinding::new(secondary!("c"), Copy, ctx),
-        KeyBinding::new(secondary!("x"), Cut, ctx),
         KeyBinding::new("enter", Newline, ctx),
+        KeyBinding::new("shift-enter", Newline, ctx),
         KeyBinding::new("up", Up, ctx),
         KeyBinding::new("down", Down, ctx),
         KeyBinding::new("shift-up", SelectUp, ctx),
         KeyBinding::new("shift-down", SelectDown, ctx),
         KeyBinding::new("home", LineStart, ctx),
         KeyBinding::new("end", LineEnd, ctx),
+        KeyBinding::new("shift-home", SelectLineStart, ctx),
+        KeyBinding::new("shift-end", SelectLineEnd, ctx),
+        KeyBinding::new(up, ParaUp, ctx),
+        KeyBinding::new(down, ParaDown, ctx),
+        KeyBinding::new(shift_up, SelectParaUp, ctx),
+        KeyBinding::new(shift_down, SelectParaDown, ctx),
+        // (it is as high as its text)
+        KeyBinding::new("pageup", Home, ctx),
+        KeyBinding::new("pagedown", End, ctx),
+        KeyBinding::new("shift-pageup", SelectHome, ctx),
+        KeyBinding::new("shift-pagedown", SelectEnd, ctx),
     ]);
+    if crate::mac() {
+        cx.bind_keys([
+            KeyBinding::new("cmd-left", LineStart, ctx),
+            KeyBinding::new("cmd-right", LineEnd, ctx),
+            KeyBinding::new("cmd-shift-left", SelectLineStart, ctx),
+            KeyBinding::new("cmd-shift-right", SelectLineEnd, ctx),
+            KeyBinding::new("cmd-up", Home, ctx),
+            KeyBinding::new("cmd-down", End, ctx),
+            KeyBinding::new("cmd-shift-up", SelectHome, ctx),
+            KeyBinding::new("cmd-shift-down", SelectEnd, ctx),
+        ]);
+    }
 }
 
 impl gpui::EventEmitter<TextChanged> for TextArea {}
@@ -107,9 +142,20 @@ impl TextArea {
     /// Puts `text` in (the caret at its end); no `TextChanged`.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.edit.text != text {
-            self.edit = EditState { text: text.into(), selected: text.len()..text.len(), ..Default::default() };
+            self.edit = EditState::of(text);
             cx.notify();
         }
+    }
+
+    /// Another text that came for the one that is there: the caret and the selection stay where they were in it.
+    pub fn change_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.edit.rewrite(text);
+        cx.notify();
+    }
+
+    /// Whether the IME is still at a letter: another text now would leave it doubled.
+    pub fn composing(&self) -> bool {
+        self.edit.marked.is_some()
     }
 
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -205,6 +251,31 @@ impl TextArea {
         self.edit.select_to(self.edit.next_boundary(self.edit.caret()));
         self.moved(w, cx);
     }
+    fn go(&mut self, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit.move_to(to);
+        self.moved(w, cx);
+    }
+    fn select(&mut self, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.edit.select_to(to);
+        self.moved(w, cx);
+    }
+    /// Deletes what is selected, or else as far as `to`.
+    fn delete_to(&mut self, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.selected.is_empty() {
+            self.edit.select_to(to);
+        }
+        self.edit.replace(None, "");
+        self.changed(w, cx);
+    }
+    fn step(&mut self, redo: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.step(redo) {
+            self.changed(w, cx);
+        }
+    }
+    /// What `f` finds from the caret.
+    fn at_caret(&self, f: impl Fn(&EditState, usize) -> usize) -> usize {
+        f(&self.edit, self.edit.caret())
+    }
     fn select_all(&mut self, _: &SelectAll, w: &mut Window, cx: &mut Context<Self>) {
         self.edit.select_all();
         self.moved(w, cx);
@@ -246,20 +317,10 @@ impl TextArea {
         self.changed(w, cx);
     }
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.selected.is_empty() {
-            let prev = self.edit.prev_boundary(self.edit.caret());
-            self.edit.select_to(prev);
-        }
-        self.edit.replace(None, "");
-        self.changed(w, cx);
+        self.delete_to(self.at_caret(EditState::prev_boundary), w, cx);
     }
     fn delete(&mut self, _: &Delete, w: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.selected.is_empty() {
-            let next = self.edit.next_boundary(self.edit.caret());
-            self.edit.select_to(next);
-        }
-        self.edit.replace(None, "");
-        self.changed(w, cx);
+        self.delete_to(self.at_caret(EditState::next_boundary), w, cx);
     }
     fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
         super::pasted_in(self, w, cx, |this, text, w, cx| {
@@ -406,6 +467,25 @@ impl Render for TextArea {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::line_start))
             .on_action(cx.listener(Self::line_end))
+            .on_action(cx.listener(|t, _: &Home, w, cx| t.go(0, w, cx)))
+            .on_action(cx.listener(|t, _: &End, w, cx| t.go(t.edit.text.len(), w, cx)))
+            .on_action(cx.listener(|t, _: &ParaUp, w, cx| t.go(t.at_caret(EditState::para_up), w, cx)))
+            .on_action(cx.listener(|t, _: &ParaDown, w, cx| t.go(t.at_caret(EditState::para_down), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectWordLeft, w, cx| t.select(t.at_caret(EditState::prev_word), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectWordRight, w, cx| t.select(t.at_caret(EditState::next_word), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectLineStart, w, cx| t.select(t.at_caret(EditState::line_start), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectLineEnd, w, cx| t.select(t.at_caret(EditState::line_end), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectHome, w, cx| t.select(0, w, cx)))
+            .on_action(cx.listener(|t, _: &SelectEnd, w, cx| t.select(t.edit.text.len(), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectParaUp, w, cx| t.select(t.at_caret(EditState::para_up), w, cx)))
+            .on_action(cx.listener(|t, _: &SelectParaDown, w, cx| t.select(t.at_caret(EditState::para_down), w, cx)))
+            .on_action(cx.listener(|t, _: &DeleteWordLeft, w, cx| t.delete_to(t.at_caret(EditState::prev_word), w, cx)))
+            .on_action(
+                cx.listener(|t, _: &DeleteWordRight, w, cx| t.delete_to(t.at_caret(EditState::next_word), w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &DeleteToStart, w, cx| t.delete_to(t.at_caret(EditState::line_start), w, cx)))
+            .on_action(cx.listener(|t, _: &UndoTyping, w, cx| t.step(false, w, cx)))
+            .on_action(cx.listener(|t, _: &RedoTyping, w, cx| t.step(true, w, cx)))
             .on_action(cx.listener(Self::up))
             .on_action(cx.listener(Self::down))
             .on_action(cx.listener(Self::select_up))
@@ -437,9 +517,25 @@ impl Render for TextArea {
     }
 }
 
+/// The text's look where the area is: its size there is worked out later, when the styles around it are not known.
+#[derive(Clone)]
+struct Face {
+    style: gpui::TextStyle,
+    size: Pixels,
+    line: Pixels,
+}
+
+impl Face {
+    fn here(window: &Window) -> Self {
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        Self { style, size, line: window.line_height() }
+    }
+}
+
 /// The text shaped to `width`, one entry per line (paragraph); the IME's composing text underlined.
-fn shape(area: &TextArea, width: Option<Pixels>, window: &Window) -> Vec<Para> {
-    let style = window.text_style();
+fn shape(area: &TextArea, width: Option<Pixels>, face: &Face, window: &Window) -> Vec<Para> {
+    let Face { style, size: font_size, line: lh } = face.clone();
     let text: SharedString = area.edit.text.to_string().into();
     let run = TextRun {
         len: text.len(),
@@ -464,8 +560,6 @@ fn shape(area: &TextArea, width: Option<Pixels>, window: &Window) -> Vec<Para> {
         .collect(),
         None => vec![run],
     };
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let lh = window.line_height();
     let lines = window.text_system().shape_text(text, font_size, &runs, width, None).unwrap_or_default();
     let (mut start, mut y) = (0, px(0.));
     lines
@@ -514,7 +608,7 @@ impl Element for AreaElement {
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let area = self.area.clone();
+        let (area, face) = (self.area.clone(), Face::here(window));
         // (its height: the text wrapped to the width it is given)
         let id = window.request_measured_layout(style, move |known: Size<Option<Pixels>>, avail, window, cx| {
             let width = known.width.or(match avail.width {
@@ -522,8 +616,8 @@ impl Element for AreaElement {
                 _ => None,
             });
             let a = area.read(cx);
-            let paras = shape(a, width, window);
-            size(width.unwrap_or(px(0.)), height(&paras, window.line_height()))
+            let paras = shape(a, width, &face, window);
+            size(width.unwrap_or(px(0.)), height(&paras, face.line))
         });
         let _ = cx;
         (id, ())
@@ -540,7 +634,7 @@ impl Element for AreaElement {
     ) -> Prepaint {
         let c = *Theme::colors(cx);
         let lh = window.line_height();
-        let paras = shape(self.area.read(cx), Some(bounds.size.width), window);
+        let paras = shape(self.area.read(cx), Some(bounds.size.width), &Face::here(window), window);
         let (sel, caret_at) = self.area.update(cx, |a, _| {
             a.line_height = lh;
             (a.edit.selected.clone(), a.edit.caret())
@@ -616,5 +710,53 @@ impl Probe<'_> {
         let i = offset.saturating_sub(p.start).min(p.line.len());
         let at = p.line.position_for_index(i, self.lh).unwrap_or_default();
         point(at.x, p.y + at.y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext, TestAppContext};
+
+    use super::*;
+
+    struct Host(Entity<TextArea>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let around = div().w(px(200.)).text_size(px(40.)).line_height(px(60.));
+            div().flex().flex_col().items_start().child(around.debug_selector(|| "around".into()).child(self.0.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn it_is_as_high_as_its_text_and_goes_by_the_systems_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(crate::theme::Theme::build(Default::default(), gpui::WindowAppearance::Dark));
+            bind_keys(cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(TextArea::new)));
+        let area = host.read_with(cx, |h, _| h.0.clone());
+        area.update(cx, |a, cx| a.set_text("one two\nthree", cx));
+        cx.update(|window, cx| window.focus(&area.focus_handle(cx), cx));
+        cx.run_until_parked();
+        // (in the size around it, not the window's)
+        assert!(cx.debug_bounds("around").unwrap().size.height >= px(120.));
+
+        let selected = |cx: &gpui::VisualTestContext| area.read_with(cx, |a, _| a.edit.selected.clone());
+        let word = |keys: &str| if crate::mac() { format!("alt-{keys}") } else { format!("ctrl-{keys}") };
+        cx.simulate_keystrokes(&word("shift-left"));
+        assert_eq!(selected(cx), 8..13);
+        cx.simulate_keystrokes(&word("shift-left"));
+        assert_eq!(selected(cx), 4..13);
+        cx.simulate_keystrokes(&word("shift-right"));
+        assert_eq!(selected(cx), 7..13);
+        cx.simulate_keystrokes("home shift-end");
+        assert_eq!(selected(cx), 0..7);
+        cx.simulate_keystrokes("secondary-end secondary-shift-home");
+        assert_eq!(selected(cx), 0..13);
+        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes(&word("backspace"));
+        assert_eq!(area.read_with(cx, |a, _| a.text().to_string()), "one two\n");
+        cx.simulate_keystrokes("secondary-z");
+        assert_eq!(area.read_with(cx, |a, _| a.text().to_string()), "one two\nthree");
     }
 }

@@ -16,10 +16,16 @@ pub struct Zone {
     pub id: String,
     pub name: String,
     pub color: Option<u32>,
+    /// the colour as the core keeps it (one beyond sRGB is more than `color`)
+    pub kept: String,
     pub chunks: Chunks,
 }
 
 impl Zone {
+    pub fn paint(&mut self, color: &str) {
+        (self.color, self.kept) = (super::real::hex(color), color.into());
+    }
+
     /// the world box around it
     pub fn rect(&self) -> Option<Rect> {
         self.chunks.iter().map(|&c| rect(c)).reduce(|a, b| a.union(&b))
@@ -83,6 +89,7 @@ impl Zones {
                 id: z["id"].as_str()?.into(),
                 name: z["name"].as_str().unwrap_or("").into(),
                 color: super::real::hex(z["color"].as_str().unwrap_or("")),
+                kept: z["color"].as_str().unwrap_or("").into(),
                 chunks: chunks(&z["chunks"]),
             })
         };
@@ -151,7 +158,7 @@ mod tests {
         let c = json!({"zones": [{"id": "a", "name": "A", "color": "#57ab5a", "chunks": [[0, 0, 3]]}]});
         let z = Zones::from_json(&c);
         assert_eq!((z.at(of((CHUNK * 2.4, 0.0))), z.at(of((CHUNK * 2.6, 0.0)))), (Some(0), None));
-        let b = Zone { id: "b".into(), name: "B".into(), color: None, chunks: Chunks::new() };
+        let b = Zone { id: "b".into(), name: "B".into(), color: None, kept: String::new(), chunks: Chunks::new() };
         let two = z.painted(&b, &[(1, 0), (1, 1)].into(), false);
         assert_eq!((two.at((0, 0)), two.at((1, 0)), two.list.len()), (Some(0), Some(1), 2));
         assert_eq!((two.list[0].head(), two.list[1].head()), (Some(((0, 0), 1)), Some(((1, 0), 1))));
