@@ -521,9 +521,12 @@ impl CanvasPage {
             let left = edge + badge + 12.0;
             let room = board::NODE_W - left - if n.switch.is_some() { 72.0 } else { 16.0 };
             let (h, two) = (at_least(12.0, 2.0), z >= BARS);
-            bar(left, if two { mid - 10.0 } else { mid }, room, &n.title, h, of.title.opacity(0.7));
-            if two {
+            let detail = two && !n.detail.is_empty();
+            bar(left, if detail { mid - 10.0 } else { mid }, room, &n.title, h, of.title.opacity(0.7));
+            if detail {
                 bar(left, mid + 12.0, room, &n.detail, h * 0.75, of.text.opacity(0.45));
+            }
+            if two {
                 for (i, (line, tone)) in n.lines.iter().take(board::MAX_LINES).enumerate() {
                     let y = board::HEAD + board::LINE * (i as f32 + 0.5);
                     bar(16.0, y, board::NODE_W - 32.0, line, h * 0.75, tone_color(*tone, c, &of).opacity(0.45));

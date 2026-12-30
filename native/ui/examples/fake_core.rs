@@ -993,10 +993,11 @@ impl FakeLock {
 
     /// Answers a lock command, or holds back what may not run now (false: it may).
     fn takes(&mut self, v: &Value, send: &impl Fn(Value) -> bool, confirmed: &mut Option<Value>) -> bool {
-        const FREE: [&str; 9] = [
+        const FREE: [&str; 10] = [
             "hello",
             "move",
             "canvas_minimap",
+            "canvas_snap",
             "speed_settings",
             "speed_test",
             "edit_open",
@@ -1142,7 +1143,7 @@ fn fake_settings(lang: &str) -> Value {
     // (a folder of its own: "Open folder" makes the one it opens)
     let dir = |sub: &str| std::env::temp_dir().join("routedock-fake").join(sub).display().to_string();
     let mut all = json!({
-        "values": {"canvas_minimap": false, "allowed_domains": "*", "timeout": 300, "block_private": true,
+        "values": {"canvas_minimap": false, "canvas_snap": false, "allowed_domains": "*", "timeout": 300, "block_private": true,
             "log_connections": true, "log_close": false, "dns_server": "", "dns_via_outbound": false,
             "watch_exits": false, "watch_minutes": 5, "tech_terms": false, "theme": 0, "theme_color": "",
             "text_size": 1, "ui_font": "", "mono_font": "", "log_font_size": 10,
@@ -1464,6 +1465,30 @@ fn serve_window(
                     }
                 });
             }
+            // `--people`: others on the canvas, one of them with a finger
+            if args.iter().any(|a| a == "--people") {
+                let send = send.clone();
+                let names = ["mina", "박지훈", "", "Alexandra Montgomery", "yuki", "sam", "lee"];
+                let list: Vec<Value> = (names.iter().enumerate())
+                    .map(|(i, n)| json!({"id": i + 2, "color": i, "name": n, "pc": n.is_empty(), "held": i == 1}))
+                    .collect();
+                thread::spawn(move || {
+                    for i in 0.. {
+                        thread::sleep(Duration::from_millis(50));
+                        // (again and again: the canvas may open later)
+                        if i % 40 == 0 && !send(json!({"ev": "people", "me": 1, "may": true, "list": list})) {
+                            break;
+                        }
+                        for k in 0..names.len() {
+                            let t = i as f64 / 30.0 + k as f64;
+                            let at = [300.0 * k as f64 + 150.0 * t.cos(), 120.0 * k as f64 + 100.0 * (1.3 * t).sin()];
+                            let away = k == 4 && i % 100 > 50;
+                            let at = if away { Value::Null } else { json!(at) };
+                            send(json!({"ev": "pointer", "id": k + 2, "at": at, "touch": k == 4}));
+                        }
+                    }
+                });
+            }
             // a log line or two a second
             {
                 let (send, cards) = (send.clone(), log_cards(&list));
@@ -1737,9 +1762,9 @@ fn serve_window(
             send(json!({"ev": "conn_sites", "conn": conn_sites(&glob, false)}));
             continue;
         }
-        // the minimap on or off (kept with the settings)
-        if cmd == "canvas_minimap" {
-            settings["values"]["canvas_minimap"] = json!(v["on"] == json!(true));
+        // the minimap or the grid on or off (kept with the settings)
+        if cmd == "canvas_minimap" || cmd == "canvas_snap" {
+            settings["values"][cmd] = json!(v["on"] == json!(true));
             continue;
         }
         // the settings page (controller.rs `save_settings`, "startup")

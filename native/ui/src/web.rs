@@ -41,6 +41,31 @@ pub fn hide_typed() {
     }
 }
 
+thread_local!(static FINGER: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) });
+
+/// Whether the pointer was last a finger, and one is on the screen now: GPUI makes a mouse of it.
+pub fn finger() -> (bool, bool) {
+    FINGER.with(|f| f.get())
+}
+
+fn watch_fingers() {
+    let Some(w) = web_sys::window() else { return };
+    for (event, down) in [("pointerdown", true), ("pointermove", true), ("pointerup", false), ("pointercancel", false)]
+    {
+        let then =
+            wasm_bindgen::prelude::Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
+                // (index.html sends some of its own, as a mouse)
+                if e.is_trusted() && e.is_primary() {
+                    let touch = e.pointer_type() == "touch";
+                    FINGER.with(|f| f.set((touch, touch && down)));
+                }
+            });
+        let _ = w.add_event_listener_with_callback_and_bool(event, then.as_ref().unchecked_ref(), true);
+        // (as long as the page)
+        then.forget();
+    }
+}
+
 struct WebRoot {
     app: Entity<AppView>,
     drawn: bool,
@@ -152,6 +177,7 @@ pub fn run() {
     gpui::Application::with_platform(Rc::new(platform)).with_assets(crate::assets::Assets).run(|cx: &mut App| {
         let theme = theme::Theme::build(theme::ThemeSettings::default(), cx.window_appearance());
         cx.set_global(theme);
+        watch_fingers();
         crate::webfonts::load(cx);
         crate::bind_keys(cx);
         ui::text_field::bind_keys(cx);

@@ -50,6 +50,7 @@ Le grand interrupteur d'**Accueil** agit sur toutes les cartes. Éteint, les car
 - **Regrouper les blocs** place les blocs sélectionnés dans un cadre nommé, qui se replie en un seul bloc. Maintenez Alt en glissant pour y mettre un bloc ou l'en sortir.
 - **Passe-plat** rassemble plusieurs lignes dans une boîte, et une **Paire sans fil** relie deux blocs éloignés sans ligne.
 - **Note** pose du texte sur le canevas, et **Mini-carte** affiche l'ensemble dans un coin.
+- Avec **Aligner sur la grille**, les blocs, les points des lignes et les notes s'alignent sur la grille quand vous les glissez.
 
 ## Réutiliser des blocs
 
@@ -211,6 +212,7 @@ L'application web est la fenêtre de RouteDock dans un navigateur. Elle demande 
 - Pour y accéder depuis Internet, choisissez **Ouvrir le port** sur la ligne **Port du routeur** et utilisez l'adresse affichée. Le routeur a besoin de l'UPnP et d'une adresse publique. Le port se ferme quand RouteDock se ferme.
 - **Certificat pour les autres appareils** ne montre la page de connexion qu'aux appareils munis d'un fichier créé ici.
 - **Mon compte**, dans le navigateur, change le mot de passe et ajoute un code en deux étapes ou une clé d'accès. Les clés d'accès exigent un domaine et un certificat reconnu.
+- Ceux qui ont ouvert le canevas voient les pointeurs des autres. Cliquez sur un cercle en haut à gauche pour aller à son pointeur, ou faites un clic droit pour le suivre. La fenêtre du PC peut aussi **Verrouiller la modification**, sur tous les appareils du compte, et **Le déconnecter**.
 - Les mots de passe et clés enregistrés ne sont jamais envoyés au navigateur.
 
 # Automatisation

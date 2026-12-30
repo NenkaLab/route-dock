@@ -24,6 +24,7 @@ mod applock;
 mod ctlmore;
 mod firewall;
 mod https;
+mod people;
 mod ports;
 mod prefabs;
 mod routines;
@@ -399,6 +400,7 @@ pub fn spawn_with(config_path: PathBuf, hooks: Hooks) -> std::io::Result<Handle>
         proxies: vec![],
         logs: VecDeque::new(),
         clients: HashMap::new(),
+        people: Default::default(),
         restart_at: HashMap::new(),
         restart_count: HashMap::new(),
         waiting_link: HashSet::new(),
@@ -587,6 +589,8 @@ struct Controller {
     tooltip: String,
     /// the tray icon's look last sent
     tray_look: &'static str,
+    /// who has the canvas open
+    people: people::People,
     /// the block each window is editing: (kind, draft)
     drafts: HashMap<u64, (&'static str, Value)>,
     /// each window's draft as it was opened: the editor has unsaved changes while the draft differs
@@ -963,7 +967,7 @@ impl Controller {
                 "dns_via_outbound": g["dns_via_outbound"], "watch_exits": g["watch_exits"], "watch_minutes": g["watch_minutes"],
                 "sub_serve": g["sub_serve"], "sub_serve_port": g["sub_serve_port"], "sub_serve_url": self.subserve_url(),
                 "web_ui_gone": g["web_ui"],
-                "canvas_minimap": g["canvas_minimap"],
+                "canvas_minimap": g["canvas_minimap"], "canvas_snap": g["canvas_snap"],
                 "routines": serde_json::to_value(routedock_core::routines::load(g)).unwrap_or_default(),
                 "routines_active": self.routines.active,
                 "routines_running": self.routines.running(),
@@ -4851,6 +4855,7 @@ impl Controller {
                     self.lock.forget(n);
                     self.drop_draft(n);
                     self.web_gone(n);
+                    self.person_gone(n);
                     if gone.is_some_and(|c| c.ask) {
                         self.shortcut_given_up();
                     }
@@ -5005,6 +5010,13 @@ impl Controller {
         if cmd == "web_ask_answer" && self.clients.get(&n).is_some_and(|c| c.notice) {
             return self.notice_command(n, v);
         }
+        // (a pointer that moves is no use of the app, and nothing to ask the lock about)
+        if cmd == "pointer" {
+            if !self.ui_locked() && self.clients.get(&n).is_some_and(|c| !c.panel) {
+                self.pointer(n, v);
+            }
+            return;
+        }
         if self.lock_gate(n, cmd, v) {
             self.do_command(n, v);
         }
@@ -5141,8 +5153,9 @@ impl Controller {
                 }
             }
             "reach_check" => self.reach_check(n, v),
-            "canvas_minimap" => {
-                self.glob.insert("canvas_minimap".into(), json!(v["on"] == json!(true)));
+            c if people::COMMANDS.contains(&c) => self.person_set(n, v),
+            "canvas_minimap" | "canvas_snap" => {
+                self.glob.insert(cmd.into(), json!(v["on"] == json!(true)));
                 *self.shared_glob.locked() = self.glob.clone();
                 self.save();
             }
@@ -6239,6 +6252,7 @@ impl Controller {
     fn on_tick(&mut self) {
         self.lock_tick();
         self.web_app_tick();
+        self.people_tick();
         if self.update_watch.is_some() {
             self.report_update();
         }

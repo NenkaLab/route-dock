@@ -50,6 +50,7 @@ El interruptor grande de **Inicio** afecta a todas las tarjetas. Apagado, las ta
 - **Agrupar bloques** mete los bloques seleccionados en un marco con nombre que se pliega en un solo bloque. Mantén Alt al arrastrar para meter o sacar un bloque.
 - **Paso directo** reúne muchas líneas en una caja, y un **Par inalámbrico** une dos bloques lejanos sin línea.
 - **Nota** pone texto en el lienzo, y **Minimapa** muestra el conjunto en una esquina.
+- Con **Ajustar a la cuadrícula**, los bloques, los puntos de las líneas y las notas se ajustan a ella al arrastrarlos.
 
 ## Reutilizar bloques
 
@@ -211,6 +212,7 @@ La aplicación web es la ventana de RouteDock en un navegador. Necesita el bloqu
 - Para acceder desde Internet, elige **Abrir puerto** en la fila **Puerto del router** y usa la dirección mostrada. El router necesita UPnP y una dirección pública. El puerto se cierra al salir de RouteDock.
 - **Certificado para otros dispositivos** muestra la página de inicio de sesión solo a los que tienen un archivo creado aquí.
 - **Mi cuenta**, en el navegador, cambia la contraseña y añade un código en dos pasos o una llave de acceso. Las llaves de acceso necesitan un dominio y un certificado de confianza.
+- Quienes tienen abierto el lienzo ven los punteros de los demás. Haz clic en un círculo de arriba a la izquierda para ir a su puntero, o clic derecho para seguirlo. La ventana del PC también puede **Bloquear la edición**, en todos los dispositivos de esa cuenta, y **Cerrar su sesión**.
 - Las contraseñas y claves guardadas nunca se envían al navegador.
 
 # Automatización

@@ -50,6 +50,7 @@ Der große Schalter auf **Start** gilt für alle Karten. Ist er aus, lehnen lauf
 - **Blöcke gruppieren** legt die ausgewählten Blöcke in einen benannten Rahmen, der sich zu einem Block einklappen lässt. Mit gedrückter Alt-Taste ziehen Sie Blöcke hinein oder heraus.
 - **Durchleitung** fasst viele Linien in einem Kasten zusammen, ein **Funkpaar** verbindet zwei entfernte Blöcke ohne Linie.
 - **Notiz** legt Text auf die Fläche, **Minikarte** zeigt das Ganze in einer Ecke.
+- Mit **Am Raster ausrichten** rasten Blöcke, Linienpunkte und Notizen beim Ziehen am Raster ein.
 
 ## Blöcke wiederverwenden
 
@@ -211,6 +212,7 @@ Die Web-App ist das RouteDock-Fenster im Browser. Sie braucht die App-Sperre und
 - Für den Zugriff aus dem Internet wählen Sie in der Zeile **Router-Port** **Port öffnen** und nutzen die angezeigte Adresse. Der Router braucht UPnP und eine öffentliche Adresse. Der Port wird geschlossen, wenn RouteDock beendet wird.
 - **Zertifikat für andere Geräte** zeigt die Anmeldeseite nur Geräten mit einer hier erstellten Datei.
 - **Mein Konto** im Browser ändert das Passwort und fügt einen Zwei-Schritt-Code oder Passkey hinzu. Passkeys brauchen eine Domain und ein vertrauenswürdiges Zertifikat.
+- Wer die Fläche geöffnet hat, sieht die Zeiger der anderen. Ein Klick auf einen Kreis oben links führt zum Zeiger, ein Rechtsklick lässt Sie ihm folgen. Im Fenster des PCs gibt es dort auch **Bearbeiten sperren**, für alle Geräte des Kontos, und **Abmelden lassen**.
 - Gespeicherte Passwörter und Schlüssel werden nie an den Browser gesendet.
 
 # Automatisierung

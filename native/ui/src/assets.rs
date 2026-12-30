@@ -18,6 +18,10 @@ const ICONS: &[(&str, &[u8])] = icons![
     "sticky_note",
     "menu",
     "minimap",
+    "grid_4x4",
+    // (others' pointers on the canvas: filled, as they are drawn in one colour)
+    "arrow_selector_tool",
+    "pan_tool_alt",
     "download",
     "home",
     "terminal",
@@ -92,6 +96,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "description_filled",
     "settings_filled",
     "push_pin_filled",
+    "lock_filled",
 ];
 
 /// Whether icon `name` has a filled version (`<name>_filled`), for one that is chosen.

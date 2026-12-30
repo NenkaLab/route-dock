@@ -2,7 +2,7 @@
 //! point is part of its link, not a block: it takes no other link and goes when the link does. Pure, like the board.
 
 use super::{
-    board::{Board, Edit, End, Hit, Link, Pin, Side},
+    board::{Board, Edit, End, Hit, Link, Pin, Side, on_grid},
     geom::{P, Rect, Route, STUB, Shape, Stretch, View, apart},
 };
 
@@ -164,7 +164,8 @@ impl Board {
         true
     }
 
-    /// Point `i` of link `id` dragged to `to`; near level or upright with its neighbours it goes there (not with Alt).
+    /// Point `i` of link `id` dragged to `to`; near level or upright with its neighbours it goes there, else onto the grid if
+    /// that is on (neither with Alt).
     pub(super) fn drag_bend(&mut self, id: u32, i: usize, to: P, zoom: f32) {
         let Some(l) = self.link(id) else { return };
         let mut at = to;
@@ -175,10 +176,14 @@ impl Board {
             let after = if i + 1 == l.points.len() { pin(Side::In, l.to) } else { point(i + 1) };
             let near = |v: f32, to: Vec<f32>| {
                 let best = to.into_iter().min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()));
-                best.filter(|b| (b - v).abs() <= SNAP / zoom).unwrap_or(v)
+                best.filter(|b| (b - v).abs() <= SNAP / zoom)
             };
+            let rest = if self.snap { on_grid(to) } else { to };
             let both = || [before, after].into_iter().flatten();
-            at = (near(to.0, both().filter_map(|p| p.0).collect()), near(to.1, both().map(|p| p.1).collect()));
+            at = (
+                near(to.0, both().filter_map(|p| p.0).collect()).unwrap_or(rest.0),
+                near(to.1, both().map(|p| p.1).collect()).unwrap_or(rest.1),
+            );
         }
         if let Some(p) = self.points_mut(id).get_mut(i) {
             *p = at;

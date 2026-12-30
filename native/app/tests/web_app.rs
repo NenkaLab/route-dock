@@ -2039,3 +2039,74 @@ fn a_device_needs_a_certificate_made_here_when_asked_to() {
     assert!(page.starts_with("HTTP/1.1 503"), "{page}");
     app.end();
 }
+
+#[test]
+fn pointers_are_shared_on_the_canvas_and_the_pc_holds_and_puts_out() {
+    let mut app = App::start("people");
+    app.lock();
+    let url = app.web_on();
+    let (mut a, mut b, mut out) = (Browser::open(&url), Browser::open(&url), Browser::open(&url));
+    a.sign_in("mina");
+    b.sign_in("boss");
+    let here = json!({"cmd": "pointer", "canvas": true, "at": null});
+    let many = |n: usize| move |v: &Value| v["ev"] == "people" && v["list"].as_array().unwrap().len() == n;
+    app.pc(here.clone());
+    app.pc_expect(many(1));
+    a.send(json!({"cmd": "pointer", "canvas": true, "at": [10, -20.5], "touch": true}));
+    let list = app.pc_expect(many(2));
+    assert_eq!(list["may"], true);
+    let of = |list: &Value, name: &str| {
+        list["list"].as_array().unwrap().iter().find(|p| p["name"] == name).cloned().expect("somebody")
+    };
+    let (pc, mina) = (of(&list, ""), of(&list, "mina"));
+    assert_eq!((&pc["pc"], &pc["id"], &mina["pc"]), (&json!(true), &list["me"], &json!(false)));
+    assert_ne!(pc["color"], mina["color"]);
+    let moved = app.pc_expect(is("pointer"));
+    assert_eq!((&moved["id"], &moved["at"], &moved["touch"]), (&mina["id"], &json!([10.0, -20.5]), &json!(true)));
+    // one that comes later sees where the others are; one that did not sign in sees nothing
+    b.send(here.clone());
+    assert_eq!(b.expect(many(3))["may"], false);
+    assert_eq!(b.expect(is("pointer"))["id"], mina["id"]);
+    out.send(here.clone());
+    out.expect(is("lock"));
+    // (no place at all)
+    a.send(json!({"cmd": "pointer", "canvas": true, "at": [1e300, 0]}));
+    assert_eq!(b.expect(is("pointer"))["at"], Value::Null);
+
+    // a browser does nothing about the others; the PC confirms it as any change
+    let hold = |on: bool| json!({"cmd": "person_hold", "id": mina["id"], "on": on});
+    b.refused(hold(true));
+    b.refused(json!({"cmd": "person_out", "id": mina["id"]}));
+    app.confirmed(hold(true), &USER);
+    assert_eq!(of(&app.pc_expect(many(3)), "mina")["held"], true);
+    a.expect(|v| v["ev"] == "info" && v["message"].as_str().unwrap().contains("locked your editing"));
+    for v in [
+        json!({"cmd": "move", "moves": []}),
+        json!({"cmd": "start", "id": "a1"}),
+        json!({"cmd": "node_action", "id": "a1", "action": "toggle"}),
+        json!({"cmd": "delete", "ids": ["s"]}),
+    ] {
+        a.refused(v);
+    }
+    // (signing in again changes nothing)
+    let mut again = Browser::open(&url);
+    again.sign_in("mina");
+    again.refused(json!({"cmd": "start", "id": "a1"}));
+    // it still looks, and the others work on
+    a.send(json!({"cmd": "usage_series", "id": "", "range": "hour"}));
+    a.expect(is("usage_series"));
+    b.send(json!({"cmd": "edit_open", "id": "s"}));
+    b.expect(is("form"));
+    app.confirmed(hold(false), &USER);
+    a.expect(|v| v["ev"] == "info" && v["message"].as_str().unwrap().contains("edit again"));
+    a.send(json!({"cmd": "edit_open", "id": "s"}));
+    a.expect(is("form"));
+
+    app.confirmed(json!({"cmd": "person_out", "id": mina["id"]}), &USER);
+    a.expect(|v| v["ev"] == "web_session" && v["session"] == "");
+    app.pc_expect(many(2));
+    b.send(json!({"cmd": "pointer", "canvas": false}));
+    app.pc_expect(many(1));
+    drop(out);
+    app.end();
+}

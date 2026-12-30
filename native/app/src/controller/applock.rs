@@ -10,7 +10,7 @@ use super::*;
 use routedock_core::lock::{self, Keys, Kind, Policy, Secret, UnlockError, Vault};
 
 /// commands the window sends that change settings: confirmed first
-const CHANGE_CMDS: [&str; 80] = [
+const CHANGE_CMDS: [&str; 82] = [
     "wizard_make",
     "settings_save",
     "routines_save",
@@ -91,6 +91,8 @@ const CHANGE_CMDS: [&str; 80] = [
     "web_app_certs",
     "web_app_cert_make",
     "web_app_cert_remove",
+    "person_hold",
+    "person_out",
 ];
 
 /// commands a locked window may still send (nothing it shows can be worked while the lock screen covers it)
@@ -150,7 +152,7 @@ pub(super) struct LockState {
 }
 
 /// What a window is drawn with, or shows elsewhere than on the settings page: it has these also while that is locked.
-const NOT_PAGE: [&str; 21] = [
+const NOT_PAGE: [&str; 22] = [
     "theme",
     "theme_color",
     "ui_scale",
@@ -160,6 +162,7 @@ const NOT_PAGE: [&str; 21] = [
     "language",
     "tech_terms",
     "canvas_minimap",
+    "canvas_snap",
     "flow_fins",
     "log_font_size",
     "close_exits",

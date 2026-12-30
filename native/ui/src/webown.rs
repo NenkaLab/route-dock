@@ -4,8 +4,8 @@
 use routedock_core::i18n::LANGUAGES;
 use serde_json::{Map, Value, json};
 
-pub const KEYS: [&str; 7] =
-    ["language", "tech_terms", "theme", "theme_color", "flow_fins", "log_font_size", "canvas_minimap"];
+pub const KEYS: [&str; 8] =
+    ["language", "tech_terms", "theme", "theme_color", "flow_fins", "log_font_size", "canvas_minimap", "canvas_snap"];
 
 #[derive(Default)]
 pub struct Own {
@@ -98,8 +98,8 @@ impl Own {
     /// A command of the app: what of it is the core's.
     pub fn take(&mut self, cmd: &Value) -> Done {
         match cmd["cmd"].as_str() {
-            Some("canvas_minimap") => {
-                self.chosen.insert("canvas_minimap".into(), cmd["on"].clone());
+            Some(key @ ("canvas_minimap" | "canvas_snap")) => {
+                self.chosen.insert(key.into(), cmd["on"].clone());
                 Done { keep: true, ..Default::default() }
             }
             Some("settings_save") => self.save(&cmd["values"]),
@@ -205,6 +205,8 @@ mod tests {
         let mut own = Own::read("");
         assert!(own.take(&json!({"cmd": "canvas_minimap", "on": true})).send.is_empty());
         assert_eq!(own.kept(), r#"{"canvas_minimap":true}"#);
+        assert!(own.take(&json!({"cmd": "canvas_snap", "on": true})).send.is_empty());
+        assert_eq!(own.kept(), r#"{"canvas_minimap":true,"canvas_snap":true}"#);
         let start = json!({"cmd": "start", "id": "a"});
         assert_eq!(own.take(&start).send, [start]);
     }
