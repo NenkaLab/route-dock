@@ -2048,11 +2048,13 @@ fn pointers_are_shared_on_the_canvas_and_the_pc_holds_and_puts_out() {
     let (mut a, mut b, mut out) = (Browser::open(&url), Browser::open(&url), Browser::open(&url));
     a.sign_in("mina");
     b.sign_in("boss");
-    let here = json!({"cmd": "pointer", "canvas": true, "at": null});
+    let here = json!({"cmd": "pointer", "canvas": true, "k": null});
     let many = |n: usize| move |v: &Value| v["ev"] == "people" && v["list"].as_array().unwrap().len() == n;
     app.pc(here.clone());
     app.pc_expect(many(1));
-    a.send(json!({"cmd": "pointer", "canvas": true, "at": [10, -20.5], "touch": true}));
+    let way = json!([[90, 0, 0, 0, 0], [0, 10, -20.5, 300, -40]]);
+    let border = routedock_core::graph::BORDER;
+    a.send(json!({"cmd": "pointer", "canvas": true, "t": 5000, "k": way, "touch": true}));
     let list = app.pc_expect(many(2));
     assert_eq!(list["may"], true);
     let of = |list: &Value, name: &str| {
@@ -2062,16 +2064,27 @@ fn pointers_are_shared_on_the_canvas_and_the_pc_holds_and_puts_out() {
     assert_eq!((&pc["pc"], &pc["id"], &mina["pc"]), (&json!(true), &list["me"], &json!(false)));
     assert_ne!(pc["color"], mina["color"]);
     let moved = app.pc_expect(is("pointer"));
-    assert_eq!((&moved["id"], &moved["at"], &moved["touch"]), (&mina["id"], &json!([10.0, -20.5]), &json!(true)));
-    // one that comes later sees where the others are; one that did not sign in sees nothing
+    let floats = json!([[90.0, 0.0, 0.0, 0.0, 0.0], [0.0, 10.0, -20.5, 300.0, -40.0]]);
+    assert_eq!((&moved["id"], &moved["t"], &moved["k"]), (&mina["id"], &json!(5000), &floats));
+    assert_eq!(moved["touch"], true);
+    // one that comes later sees where the others are, at rest; one that did not sign in sees nothing
     b.send(here.clone());
     assert_eq!(b.expect(many(3))["may"], false);
-    assert_eq!(b.expect(is("pointer"))["id"], mina["id"]);
+    let seen = b.expect(is("pointer"));
+    assert_eq!((&seen["id"], &seen["k"]), (&mina["id"], &json!([[0.0, 10.0, -20.5, 0, 0]])));
     out.send(here.clone());
     out.expect(is("lock"));
-    // (no place at all)
-    a.send(json!({"cmd": "pointer", "canvas": true, "at": [1e300, 0]}));
-    assert_eq!(b.expect(is("pointer"))["at"], Value::Null);
+    // (no way at all)
+    a.send(json!({"cmd": "pointer", "canvas": true, "t": 5050, "k": [[0, border, -border, 0, 0]]}));
+    assert_eq!(b.expect(is("pointer"))["k"][0][1], json!(border));
+    for k in
+        [json!([[0, 1e300, 0, 0, 0]]), json!([[-5, 1, 1, 0, 0]]), json!([[0, 1, 1]]), json!(vec![way[1].clone(); 65])]
+    {
+        a.send(json!({"cmd": "pointer", "canvas": true, "t": 5100, "k": way}));
+        assert!(b.expect(is("pointer"))["k"].is_array());
+        a.send(json!({"cmd": "pointer", "canvas": true, "t": 5200, "k": k}));
+        assert_eq!(b.expect(is("pointer"))["k"], Value::Null, "{k}");
+    }
 
     // a browser does nothing about the others; the PC confirms it as any change
     let hold = |on: bool| json!({"cmd": "person_hold", "id": mina["id"], "on": on});

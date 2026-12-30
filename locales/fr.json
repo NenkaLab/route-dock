@@ -3090,5 +3090,17 @@
  "The TUN card does not take this program: it keeps its own way out": "La carte TUN ne prend pas ce programme : il garde sa propre sortie",
  "All but chosen programs": "Tous sauf les programmes choisis",
  "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "p. ex. chrome.exe, C:\\Games\\game.exe. Ces programmes gardent leur propre sortie ; seules leurs requêtes DNS passent par la carte",
- "all but {n} programs": "tous sauf {n} programmes"
+ "all but {n} programs": "tous sauf {n} programmes",
+ "Coordinates": "Coordonnées",
+ "Go to coordinates": "Aller à des coordonnées",
+ "Go": "Aller",
+ "Example: 3 -2 or 3 -2 4.5 -7": "Exemple : 3 -2 ou 3 -2 4.5 -7",
+ "Zone": "Zone",
+ "Zones": "Zones",
+ "Zone {n}": "Zone {n}",
+ "Zone: {name}": "Zone : {name}",
+ "Paint": "Peindre",
+ "Erase": "Effacer",
+ "Drag over the canvas to paint chunks; with Shift, a box of them": "Faites glisser sur le canevas pour peindre des chunks ; avec Maj, un rectangle",
+ "The zones of this canvas are too large": "Les zones de ce canevas sont trop grandes"
 }

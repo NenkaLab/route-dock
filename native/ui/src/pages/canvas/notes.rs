@@ -18,6 +18,7 @@ use super::{CanvasPage, FAR, groups, map_color};
 use crate::{
     canvas::{
         board::{Node, on_grid},
+        chunk,
         geom::{P, Rect},
         notes::{self, MAP_H, MAP_W, Map, NOTE_H, NOTE_W, Note},
         stack::Layer,
@@ -138,12 +139,12 @@ impl CanvasPage {
 
     /// How far (world px) a note at `at` goes when it is dragged by `by` on screen.
     fn note_by(&self, at: P, by: P) -> P {
-        let by = (by.0 / self.view.zoom, by.1 / self.view.zoom);
-        if !self.snap {
-            return by;
+        let mut by = (by.0 / self.view.zoom, by.1 / self.view.zoom);
+        if self.snap {
+            let to = on_grid((at.0 + by.0, at.1 + by.1));
+            by = (to.0 - at.0, to.1 - at.1);
         }
-        let to = on_grid((at.0 + by.0, at.1 + by.1));
-        (to.0 - at.0, to.1 - at.1)
+        chunk::held(&Rect::new(at.0, at.1, NOTE_W, NOTE_H), by)
     }
 
     /// The button came up: a moved note goes where it was let go. Whether a note or the minimap was held.
@@ -288,7 +289,7 @@ impl CanvasPage {
     }
 
     /// the minimap's map of the board now (None with nothing on it)
-    fn map(&self) -> Option<Map> {
+    pub(super) fn map(&self) -> Option<Map> {
         let mut items: Vec<Rect> = self.board.nodes.iter().map(|n| n.rect()).collect();
         items.extend(self.notes.list.iter().map(Note::rect));
         Map::new(&items, self.view.visible(self.size()))
@@ -307,9 +308,7 @@ impl CanvasPage {
         let o = self.map_corner();
         let p = (s.0 - o.0, s.1 - o.1);
         let p = (p.0.clamp(0.0, MAP_W), p.1.clamp(0.0, MAP_H));
-        let w = m.to_world(p);
-        let (vw, vh) = self.size();
-        self.view.pan = (vw / 2.0 - w.0 * self.view.zoom, vh / 2.0 - w.1 * self.view.zoom);
+        self.aim(m.to_world(p));
     }
 
     pub fn set_minimap(&mut self, on: bool) {

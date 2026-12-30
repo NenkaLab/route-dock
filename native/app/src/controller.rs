@@ -3435,6 +3435,7 @@ impl Controller {
         canvas["groups"] = self.groups_json();
         canvas["fills"] = self.graph.get("fills").cloned().unwrap_or(json!({}));
         canvas["notes"] = self.graph.get("notes").cloned().unwrap_or(json!([]));
+        canvas["zones"] = self.graph.get("zones").cloned().unwrap_or(json!([]));
         // the list page's PC bar: its state and text
         let (state, text) = self.pc_status();
         canvas["pc_status"] = json!([state, text]);
@@ -4318,6 +4319,20 @@ impl Controller {
             && empty("routers")
     }
 
+    /// The canvas goes back also when nothing changed: the window has drawn it already.
+    fn zone(&mut self, v: &Value) {
+        if !self.can_save {
+            self.broadcast(&json!({"ev": "error", "message": tr("Save failed")}));
+        } else {
+            match routedock_core::zones::edit(&mut self.graph, v) {
+                Ok(true) => self.save(),
+                Ok(false) => {}
+                Err(e) => self.broadcast(&json!({"ev": "error", "message": e})),
+            }
+        }
+        self.send_canvas();
+    }
+
     /// {op: "move" (x, y) | "text" (text) | "delete", id}. Only a deletion redraws the canvas: the window already shows
     /// the rest.
     fn note(&mut self, v: &Value) {
@@ -4326,8 +4341,8 @@ impl Controller {
         let Some(at) = notes.iter().position(|n| n["id"] == json!(id)) else { return };
         match v["op"].as_str().unwrap_or("") {
             "move" => {
-                notes[at]["x"] = json!(v["x"].as_f64().unwrap_or(0.0));
-                notes[at]["y"] = json!(v["y"].as_f64().unwrap_or(0.0));
+                notes[at]["x"] = json!(graph::on_canvas(v["x"].as_f64().unwrap_or(0.0)));
+                notes[at]["y"] = json!(graph::on_canvas(v["y"].as_f64().unwrap_or(0.0)));
             }
             "text" => {
                 notes[at]["text"] = json!(v["text"].as_str().unwrap_or("").chars().take(4000).collect::<String>())
@@ -5108,6 +5123,7 @@ impl Controller {
                 self.send_to(n, &msg);
             }
             "note" => self.note(v),
+            "zone" => self.zone(v),
             c if c.starts_with("web_app") || c == "web_ask_answer" => self.web_app_set(n, c, v),
             c if c.starts_with("web_ui_") || c == "sub_serve_rotate" => {
                 self.https_command(n, c, v);

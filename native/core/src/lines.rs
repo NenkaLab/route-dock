@@ -84,7 +84,7 @@ fn shape(v: &Value) -> &str {
 }
 
 fn points(v: &Value) -> Vec<(f64, f64)> {
-    let at = |v: &Value| v.as_f64().filter(|v| v.is_finite()).map(|v| v.clamp(-100_000.0, 100_000.0));
+    let at = |v: &Value| v.as_f64().filter(|v| v.is_finite()).map(crate::graph::on_canvas);
     v.as_array().into_iter().flatten().filter_map(|p| Some((at(&p[0])?, at(&p[1])?))).take(MOST).collect()
 }
 

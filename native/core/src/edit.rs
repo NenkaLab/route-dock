@@ -241,6 +241,7 @@ pub fn disconnect(g: &mut Obj, from: &str, out: usize, to: &str, inp: usize) -> 
 
 /// A block (or a wireless half, or the PC block) was moved to x, y.
 pub fn move_block(g: &mut Obj, key: &str, x: f64, y: f64) {
+    let (x, y) = (graph::on_canvas(x), graph::on_canvas(y));
     if key == "pc" {
         if let Some(pc) = g.get_mut("pc") {
             pc["pos"] = json!([x, y]);
@@ -1654,6 +1655,8 @@ mod tests {
         assert_eq!(graph::find(&g, "grp").unwrap().1["members"], json!(["h"]));
         move_block(&mut g, "a", 12.5, -3.0);
         assert_eq!(graph::find(&g, "a").unwrap().1["pos"], json!([12.5, -3.0]));
+        move_block(&mut g, "a", 1e300, f64::NAN);
+        assert_eq!(graph::find(&g, "a").unwrap().1["pos"], json!([graph::BORDER, 0.0]));
     }
 
     #[test]

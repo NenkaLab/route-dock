@@ -12,6 +12,13 @@
 
 #[path = "fake/bypass.rs"]
 mod fake_bypass;
+#[path = "../src/canvas/glide.rs"]
+#[allow(dead_code)]
+mod glide;
+/// (what glide.rs takes from its neighbour)
+mod geom {
+    pub type P = (f32, f32);
+}
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -433,6 +440,7 @@ fn canvas(g: &Graph, running: &[String]) -> Value {
     c["fills"] = g.get("fills").cloned().unwrap_or(json!({}));
     c["groups"] = g.get("groups").cloned().unwrap_or(json!([]));
     c["notes"] = g.get("notes").cloned().unwrap_or(json!([]));
+    c["zones"] = g.get("zones").cloned().unwrap_or(json!([]));
     for n in c["nodes"].as_array_mut().into_iter().flatten() {
         let key = n["key"].as_str().unwrap_or("").to_string();
         n["menu"] = routedock_core::edit::block_menu(g, &key);
@@ -715,6 +723,9 @@ fn edit(g: &mut Graph, v: &Value) -> bool {
         "ungroup" => return edit::ungroup(g, &s("id")),
         "group_delete" => return edit::delete_group(g, &s("id")),
         "group_port_add" => return edit::add_group_port(g, &s("id"), &s("side"), f("x"), f("y")).is_some(),
+        "zone" => {
+            let _ = routedock_core::zones::edit(g, v);
+        }
         "group_color" => return edit::set_group_color(g, &s("id"), &s("color")),
         "group_collapse" => return edit::set_group_collapsed(g, &s("id"), v["collapsed"] == json!(true)),
         // a pass-through lane's name ("lane:<relay id>:<inputs|outputs>:<index>") and a group port's
@@ -1255,6 +1266,13 @@ fn serve_window(
 ) {
     routedock_core::i18n::apply(&json!({"language": lang}));
     let mut raw: Value = serde_json::from_str(include_str!("sample-graph.json")).unwrap();
+    // --zones: three of them, two side by side
+    if std::env::args().any(|a| a == "--zones") {
+        raw["zones"] = json!([
+            {"id": "z1", "name": "집에서 쓰는 카드", "color": "#4f8ef7", "chunks": [[-1, 0, 2], [-1, 1, 1]]},
+            {"id": "z2", "name": "해외 서버", "color": "#57ab5a", "chunks": [[1, -1, 3], [2, 0, 2], [2, 1, 1]]},
+            {"id": "z3", "name": "멀리 있는 구역", "color": "#e8912d", "chunks": [[40, 12, 3], [41, 13, 1]]}]);
+    }
     // (--programs: the router's first rule is of programs, to see the program picker; the IF has several conditions)
     if std::env::args().any(|a| a == "--programs") {
         raw["routers"][1]["rules"][0]["match"] = json!({"process_name": ["chrome.exe", "C:\\Games\\game.exe"]});
@@ -1473,18 +1491,43 @@ fn serve_window(
                     .map(|(i, n)| json!({"id": i + 2, "color": i, "name": n, "pc": n.is_empty(), "held": i == 1}))
                     .collect();
                 thread::spawn(move || {
-                    for i in 0.. {
-                        thread::sleep(Duration::from_millis(50));
+                    let start = Instant::now();
+                    let mut ways: Vec<glide::Recorder> = names.iter().map(|_| glide::Recorder::default()).collect();
+                    // (messages on their way: when each comes)
+                    let mut line = std::collections::VecDeque::new();
+                    for i in 0u64.. {
+                        thread::sleep(Duration::from_millis(8));
                         // (again and again: the canvas may open later)
-                        if i % 40 == 0 && !send(json!({"ev": "people", "me": 1, "may": true, "list": list})) {
+                        if i % 250 == 0 && !send(json!({"ev": "people", "me": 1, "may": true, "list": list})) {
                             break;
                         }
-                        for k in 0..names.len() {
-                            let t = i as f64 / 30.0 + k as f64;
-                            let at = [300.0 * k as f64 + 150.0 * t.cos(), 120.0 * k as f64 + 100.0 * (1.3 * t).sin()];
-                            let away = k == 4 && i % 100 > 50;
-                            let at = if away { Value::Null } else { json!(at) };
-                            send(json!({"ev": "pointer", "id": k + 2, "at": at, "touch": k == 4}));
+                        let now = start.elapsed().as_secs_f64();
+                        let ms = (now * 1000.0).round();
+                        for (k, way) in ways.iter_mut().enumerate() {
+                            let t = now * 1.5 + k as f64;
+                            let at = (300.0 * k as f64 + 150.0 * t.cos(), 120.0 * k as f64 + 100.0 * (1.3 * t).sin());
+                            let away = k == 4 && ms as u64 % 5000 > 2500;
+                            if !away {
+                                way.add(now, (at.0 as f32, at.1 as f32));
+                            }
+                            if i % 12 != 0 {
+                                continue;
+                            }
+                            let knots = way.take(away, 1.0);
+                            let knot =
+                                |n: &glide::Knot| json!([ms - (n.t * 1000.0).round(), n.at.0, n.at.1, n.v.0, n.v.1]);
+                            let sent = (!away).then(|| knots.iter().map(knot).collect::<Vec<_>>());
+                            // (every so often one takes long)
+                            let late = 0.01
+                                + 0.004 * ((i / 12 * 7 + k as u64) % 9) as f64
+                                + if i / 12 % 23 == 0 { 0.09 } else { 0.0 };
+                            line.push_back((
+                                now + late,
+                                json!({"ev": "pointer", "id": k + 2, "t": ms, "k": sent, "touch": k == 4}),
+                            ));
+                        }
+                        while line.front().is_some_and(|m| m.0 <= now) {
+                            send(line.pop_front().expect("seen").1);
                         }
                     }
                 });

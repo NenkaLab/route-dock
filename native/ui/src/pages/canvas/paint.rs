@@ -18,8 +18,9 @@ use crate::{
     canvas::{
         bends,
         board::{self, Gesture, Hit, Node, Side, Status},
+        chunk::{self, CHUNK},
         flow,
-        geom::{P, Rect, Route, Stretch},
+        geom::{P, Rect, Route, Stretch, View},
         stack::{Layer, loose_above},
     },
     curve::Cubic,
@@ -47,8 +48,7 @@ type On = HashMap<usize, Option<Stretch>>;
 
 /// What the paint step draws.
 pub(super) struct Scene {
-    grid: Option<(f32, P)>,
-    grid_color: Hsla,
+    grid: Grid,
     lines: Rc<Lines>,
     levels: Vec<Level>,
     /// something of the traffic moves on
@@ -323,9 +323,9 @@ pub(super) type Painter = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &App)>;
 impl Scene {
     /// The painters: the ground (the grid and the links), each level of the stack, and what is on top.
     pub(super) fn painters(self) -> (Painter, Vec<Painter>, Painter) {
-        let (lines, grid, grid_color) = (self.lines.clone(), self.grid, self.grid_color);
+        let (lines, grid) = (self.lines.clone(), self.grid);
         let ground = move |b: Bounds<Pixels>, window: &mut Window, _: &App| {
-            paint_grid(&b, grid, grid_color, window);
+            grid.paint(&b, window);
             lines.paint(&b, None, window);
         };
         let lines = self.lines;
@@ -339,19 +339,88 @@ impl Scene {
     }
 }
 
-/// a dot every GRID world units
-fn paint_grid(b: &Bounds<Pixels>, grid: Option<(f32, P)>, color: Hsla, window: &mut Window) {
-    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    let Some((step, start)) = grid else { return };
-    let d = 2.0;
-    let mut y = start.1;
-    while y < h {
-        let mut x = start.0;
-        while x < w {
-            window.paint_quad(gpui::fill(within(b, &Rect::new(x - d / 2.0, y - d / 2.0, d, d)), color));
-            x += step;
+/// A dot every GRID world units, a thin + in the middle of each chunk, and what is past the border.
+struct Grid {
+    view: View,
+    areas: super::zones::Areas,
+    dot: Hsla,
+    plus: Hsla,
+    zero: Hsla,
+    border: Hsla,
+}
+
+/// Nearer to each other than this (px) the chunks' marks say nothing; the one in the middle of the canvas stays.
+const PLUS_LEAST: f32 = 90.0;
+
+impl Grid {
+    fn paint(&self, b: &Bounds<Pixels>, window: &mut Window) {
+        let v = &self.view;
+        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+        let all = v.rect_to_screen(&chunk::all());
+        // (what of the canvas shows)
+        let (left, top) = (all.x.max(0.0), all.y.max(0.0));
+        let (right, bottom) = ((all.x + all.w).min(w), (all.y + all.h).min(h));
+        // (to whole pixels: rows of chunks would show a line where they meet)
+        let k = window.scale_factor();
+        let whole = |v: f32| (v * k).round() / k;
+        for (r, color) in &self.areas.fills {
+            let (x, y) = (whole(r.x), whole(r.y));
+            let r = Rect::new(x, y, whole(r.x + r.w) - x, whole(r.y + r.h) - y);
+            window.paint_quad(gpui::fill(within(b, &r), color.opacity(0.07)));
         }
-        y += step;
+        for (r, color) in &self.areas.dashes {
+            window.paint_quad(gpui::fill(within(b, r), color.opacity(0.7)));
+        }
+        let mut box_ = |x: f32, y: f32, w: f32, h: f32, fill: gpui::Background| {
+            if w > 0.0 && h > 0.0 {
+                window.paint_quad(gpui::fill(within(b, &Rect::new(x, y, w, h)), fill));
+            }
+        };
+        let mut step = GRID * v.zoom;
+        while step < 12.0 {
+            step *= 2.0;
+        }
+        let first = |pan: f32, from: f32| from + (pan - from).rem_euclid(step);
+        let mut y = first(v.pan.1, top);
+        while y <= bottom {
+            let mut x = first(v.pan.0, left);
+            while x <= right {
+                box_(x - 1.0, y - 1.0, 2.0, 2.0, self.dot.into());
+                x += step;
+            }
+            y += step;
+        }
+
+        let mut plus = |(i, j): (i32, i32)| {
+            let (arm, color) = if (i, j) == (0, 0) { (12.0, self.zero) } else { (6.0, self.plus) };
+            let (x, y) = v.to_screen((i as f32 * CHUNK, j as f32 * CHUNK));
+            box_(x - arm, y - 0.5, 2.0 * arm, 1.0, color.into());
+            box_(x - 0.5, y - arm, 1.0, 2.0 * arm, color.into());
+        };
+        let side = CHUNK * v.zoom;
+        if side >= PLUS_LEAST {
+            let of =
+                |pan: f32, from: f32, to: f32| ((from - pan) / side).ceil() as i32..=((to - pan) / side).floor() as i32;
+            for j in of(v.pan.1, top, bottom) {
+                for i in of(v.pan.0, left, right) {
+                    plus((i, j));
+                }
+            }
+        }
+        plus((0, 0));
+
+        let past = gpui::pattern_slash(self.border.opacity(0.3), 2.0, 8.0);
+        box_(0.0, 0.0, left, h, past);
+        box_(right, 0.0, w - right, h, past);
+        box_(left, 0.0, right - left, top, past);
+        box_(left, bottom, right - left, h - bottom, past);
+        let line = 2.0;
+        for (x, on) in [(left - line, all.x > 0.0), (right, all.x + all.w < w)] {
+            box_(x, top - line, if on { line } else { 0.0 }, bottom - top + 2.0 * line, self.border.into());
+        }
+        for (y, on) in [(top - line, all.y > 0.0), (bottom, all.y + all.h < h)] {
+            box_(left, y, right - left, if on { line } else { 0.0 }, self.border.into());
+        }
     }
 }
 
@@ -369,12 +438,14 @@ impl CanvasPage {
         let z = v.zoom;
         let (w, h) = self.size();
         let screen = Rect::new(0.0, 0.0, w, h);
-        let mut step = GRID * z;
-        while step < 12.0 {
-            step *= 2.0;
-        }
-        let o = v.to_screen((0.0, 0.0));
-        let grid = Some((step, (o.0.rem_euclid(step), o.1.rem_euclid(step))));
+        let grid = Grid {
+            view: v,
+            areas: self.areas(c, tints),
+            dot: c.outline_variant,
+            plus: c.outline,
+            zero: c.on_surface_variant,
+            border: c.primary,
+        };
 
         // (far out there is no room for any of it)
         let traffic = self.traffic && z >= FAR;
@@ -479,7 +550,6 @@ impl CanvasPage {
         let levels = (0..stack.len()).map(|k| self.level(stack, k, &look)).collect();
         Scene {
             grid,
-            grid_color: c.outline_variant,
             lines: Rc::new(Lines {
                 links,
                 fins,

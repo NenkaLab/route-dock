@@ -2964,5 +2964,17 @@
  "The TUN card does not take this program: it keeps its own way out": "TUN 卡片不接收此程序：它仍走原来的出口",
  "All but chosen programs": "排除选择的程序",
  "e.g. chrome.exe, C:\\Games\\game.exe. These programs keep their own way out; only their DNS lookups go through the card": "例如 chrome.exe, C:\\Games\\game.exe。这些程序仍走原来的出口，只有 DNS 查询经过卡片",
- "all but {n} programs": "排除 {n} 个程序"
+ "all but {n} programs": "排除 {n} 个程序",
+ "Coordinates": "坐标",
+ "Go to coordinates": "转到坐标",
+ "Go": "转到",
+ "Example: 3 -2 or 3 -2 4.5 -7": "例如：3 -2 或 3 -2 4.5 -7",
+ "Zone": "区域",
+ "Zones": "区域",
+ "Zone {n}": "区域 {n}",
+ "Zone: {name}": "区域：{name}",
+ "Paint": "涂画",
+ "Erase": "擦除",
+ "Drag over the canvas to paint chunks; with Shift, a box of them": "在画布上拖动以涂画区块；按住 Shift 涂画矩形",
+ "The zones of this canvas are too large": "此画布的区域太大"
 }

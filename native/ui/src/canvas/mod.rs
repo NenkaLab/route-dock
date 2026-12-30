@@ -3,8 +3,10 @@
 
 pub mod bends;
 pub mod board;
+pub mod chunk;
 pub mod flow;
 pub mod geom;
+pub mod glide;
 pub mod groups;
 pub mod lines;
 pub mod notes;
@@ -13,6 +15,7 @@ pub mod relay;
 pub mod stack;
 pub mod walk;
 pub mod way;
+pub mod zones;
 
 #[cfg(test)]
 use board::{Board, Kind, Status};

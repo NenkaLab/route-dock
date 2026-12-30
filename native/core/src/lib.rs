@@ -83,3 +83,4 @@ pub mod webkey;
 pub mod wg;
 pub mod wipe;
 pub mod wizard;
+pub mod zones;

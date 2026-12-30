@@ -2039,6 +2039,37 @@ fn canvas_notes() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// zones: painted, kept in the settings file, undone in one step
+#[test]
+fn canvas_zones() {
+    let _serial = serial();
+    let home = std::env::temp_dir().join(format!("routedock-zones-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let path = home.join("config.json");
+    std::fs::write(&path, json!({"version": 3, "global": {}, "graph": {}}).to_string()).unwrap();
+    routedock_core::singbox::guard::set_run_dir(home.join("run"));
+    let h = controller::spawn(path.clone()).unwrap();
+    let (mut w, rx) = connect(&h, &h.token);
+    expect(&rx, 5, |v| v["ev"] == "hello").expect("hello");
+    let mut zones = |cmd: Value, want: Value| {
+        ipc::send(&mut w, &cmd).unwrap();
+        expect(&rx, 5, |v| v["ev"] == "graph" && v["canvas"]["zones"] == want).unwrap_or_else(|| panic!("{want}"));
+    };
+    let one = json!([{"id": "z", "name": "Servers", "color": "#57ab5a", "chunks": [[0, 0, 2]]}]);
+    let two = json!([{"id": "z", "name": "Servers", "color": "#57ab5a", "chunks": [[0, 0, 2], [0, 1, 1]]}]);
+    let paint = |runs: Value| json!({"cmd": "zone", "op": "paint", "id": "z", "name": "Servers", "color": "#57ab5a", "chunks": runs});
+    zones(paint(json!([[0, 0, 2]])), one.clone());
+    zones(paint(json!([[0, 1, 1]])), two);
+    zones(json!({"cmd": "undo"}), one.clone());
+    // (refused: the window gets back what there is)
+    zones(json!({"cmd": "zone", "op": "erase", "id": "gone", "chunks": [[0, 0, 1]]}), one.clone());
+    h.quit(Duration::from_secs(10));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["graph"]["zones"], one);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// links' shapes and the points they bend at: saved, undone in one step, kept when their blocks are grouped
 #[test]
 fn canvas_link_lines() {

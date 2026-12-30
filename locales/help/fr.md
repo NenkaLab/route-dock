@@ -51,6 +51,8 @@ Le grand interrupteur d'**Accueil** agit sur toutes les cartes. Éteint, les car
 - **Passe-plat** rassemble plusieurs lignes dans une boîte, et une **Paire sans fil** relie deux blocs éloignés sans ligne.
 - **Note** pose du texte sur le canevas, et **Mini-carte** affiche l'ensemble dans un coin.
 - Avec **Aligner sur la grille**, les blocs, les points des lignes et les notes s'alignent sur la grille quand vous les glissez.
+- En haut à droite s'affiche **la position du centre de la vue** : le chunk, puis l'endroit dans celui-ci. Cliquez dessus pour aller à d'autres coordonnées. Un chunk fait 16 × 16 cases de la grille, avec un + fin au centre, et une bordure hachurée marque la fin du canevas.
+- **Zone**, dans le menu du canevas, donne un nom à un endroit. Faites glisser pour peindre ses chunks (avec Maj, un rectangle), puis choisissez un nom et une couleur. La zone au centre de la vue s'affiche à côté des coordonnées ; à partir de deux zones, un bouton de liste en bas à droite y mène. Faites un clic droit dans une zone pour la modifier ou la supprimer.
 
 ## Réutiliser des blocs
 

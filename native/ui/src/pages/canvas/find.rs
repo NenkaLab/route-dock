@@ -52,6 +52,7 @@ impl CanvasPage {
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (both are over the toolbar)
         self.close_inspect(window, cx);
+        self.close_zoning(window, cx);
         if self.finder.as_ref().is_none_or(|f| f.closing) {
             let field = cx.new(|cx| TextField::new(short(&tr("Find a block (Ctrl+F)")), cx).search());
             let _typed = cx.subscribe(&field, |t, _, _: &TextChanged, cx| t.find(None, cx));

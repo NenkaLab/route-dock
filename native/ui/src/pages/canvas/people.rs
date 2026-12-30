@@ -4,25 +4,23 @@
 use std::time::Duration;
 
 use gpui::{
-    Anchor, ClickEvent, Context, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement, Role, SharedString,
-    Styled, Window, deferred, div, prelude::*, px,
+    Anchor, ClickEvent, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, Role,
+    SharedString, Styled, Window, deferred, div, prelude::*, px,
 };
 use routedock_core::i18n::tr;
 use serde_json::{Value, json};
-use web_time::Instant;
 
 use super::{BlockMenu, CanvasPage, act};
 use crate::{
-    canvas::geom::P,
-    theme::{ColorRoles, color::contrast_ratio, shape, typescale},
+    canvas::{
+        geom::P,
+        glide::{BATCH, Knot, Player, REST, Recorder},
+    },
+    theme::{ColorRoles, Theme, color::contrast_ratio, shape, typescale},
     ui::{StyledExt, chip::FilterChip, focus_ring, icon::Icon, menu::MenuEntry, motion},
 };
 
 const COLORS: [u32; 9] = [0x4f8ef7, 0xe8912d, 0x57ab5a, 0xe26ba5, 0x39c5bb, 0xb76de0, 0xd9b92f, 0xe5534b, 0x7c6cf2];
-/// between two places told to the core
-const EVERY: Duration = Duration::from_millis(50);
-/// how fast a pointer drawn here gets to where it is (seconds to a third of the way left)
-const GLIDE: f32 = 0.06;
 /// how long one that left is still seen; a finger only comes to press, so its place stays a little
 const FADE: f32 = 0.2;
 const FADE_TOUCH: f32 = 0.9;
@@ -41,23 +39,21 @@ struct Person {
     pc: bool,
     held: bool,
     color: Hsla,
-    /// where the pointer was last, and since when it is not there any more
-    at: Option<P>,
-    left: Option<Instant>,
+    way: Player,
+    /// when the pointer left (`People::now`)
+    left: Option<f64>,
     touch: bool,
-    /// where it is drawn now
-    shown: P,
 }
 
 impl Person {
     /// how much of its pointer is seen
-    fn seen(&self) -> f32 {
+    fn seen(&self, now: f64) -> f32 {
         let over = if self.touch { FADE_TOUCH } else { FADE };
-        match (self.at, self.left) {
-            (None, _) => 0.0,
-            (_, None) => 1.0,
-            (_, Some(t)) => (1.0 - t.elapsed().as_secs_f32() / over).clamp(0.0, 1.0),
-        }
+        self.left.map_or(1.0, |t| (1.0 - (now - t) as f32 / over).clamp(0.0, 1.0))
+    }
+
+    fn shown(&self, still: bool) -> Option<P> {
+        if still { self.way.end() } else { self.way.at() }
     }
 
     fn on_color(&self) -> Hsla {
@@ -66,40 +62,29 @@ impl Person {
     }
 }
 
+#[derive(Default)]
 pub(super) struct People {
     others: Vec<Person>,
     /// this is the PC's window: it may hold them off and put them out
     may: bool,
     /// what the core was told last: whether the canvas is open here
     here: Option<bool>,
-    /// this pointer's place and whether it is a finger, and what the core has of it
-    want: (Option<P>, bool),
-    told: (Option<P>, bool),
+    /// this pointer's place, whether it is a finger, and whether the core has it on the canvas
+    mine: Option<P>,
+    touch: bool,
+    told: bool,
+    way: Recorder,
+    /// since when it moves without the core knowing, and when it moved last
+    since: Option<f64>,
+    moved: f64,
     waiting: bool,
     /// the pointer is on the window
     hovered: bool,
     follow: Option<u64>,
     open: bool,
     over: Option<u64>,
-    stepped: Instant,
-}
-
-impl Default for People {
-    fn default() -> Self {
-        Self {
-            others: vec![],
-            may: false,
-            here: None,
-            want: (None, false),
-            told: (None, false),
-            waiting: false,
-            hovered: false,
-            follow: None,
-            open: false,
-            over: None,
-            stepped: Instant::now(),
-        }
-    }
+    /// what `now` counts from
+    start: Option<web_time::Instant>,
 }
 
 /// Whether a finger moves the pointer, and is on the screen now.
@@ -120,7 +105,8 @@ impl CanvasPage {
         if on {
             // (it may still have this window there, and then would not say who else is)
             self.send(json!({"cmd": "pointer", "canvas": false}));
-            self.tell_pointer(self.people.want);
+            self.send(json!({"cmd": "pointer", "canvas": true, "k": null}));
+            self.people.told = false;
         } else {
             self.send(json!({"cmd": "pointer", "canvas": false}));
             (self.people.others, self.people.follow) = (vec![], None);
@@ -134,8 +120,17 @@ impl CanvasPage {
     }
 
     pub(super) fn pointer_out(&mut self, cx: &mut Context<Self>) {
-        self.people.want.0 = None;
-        self.tell_soon(cx);
+        self.people.mine = None;
+        if !self.people.told || !self.told_to_somebody() {
+            return;
+        }
+        // (up to where it went out)
+        let now = self.now(cx);
+        self.tell_way(now, true);
+        self.people.way = Recorder::default();
+        self.people.told = false;
+        let touch = self.people.touch;
+        self.send(json!({"cmd": "pointer", "canvas": true, "k": null, "touch": touch}));
     }
 
     /// Windows and Linux say that the pointer left the window only by this, not by an event.
@@ -145,10 +140,10 @@ impl CanvasPage {
         }
     }
 
-    fn tell_pointer(&mut self, (at, touch): (Option<P>, bool)) {
-        self.people.told = (at, touch);
-        let at = at.map(|p| [p.0, p.1].map(|v| (f64::from(v) * 10.0).round() / 10.0));
-        self.send(json!({"cmd": "pointer", "canvas": true, "at": at, "touch": touch}));
+    /// The time by which pointers are told and shown (the executor's: a test turns it on).
+    fn now(&mut self, cx: &Context<Self>) -> f64 {
+        let now = cx.background_executor().now();
+        now.duration_since(*self.people.start.get_or_insert(now)).as_secs_f64()
     }
 
     /// This pointer is at `s` (canvas pixels).
@@ -160,25 +155,90 @@ impl CanvasPage {
         if touch && down && !inside {
             return;
         }
-        self.people.want = (inside.then(|| self.view.to_world(s)), touch);
-        self.tell_soon(cx);
-    }
-
-    fn tell_soon(&mut self, cx: &mut Context<Self>) {
-        let p = &self.people;
-        if p.waiting || p.want == p.told || p.others.is_empty() || p.here != Some(true) {
+        if !inside {
+            return self.pointer_out(cx);
+        }
+        let at = self.view.to_world(s);
+        if self.people.mine == Some(at) && self.people.touch == touch {
             return;
         }
-        self.tell_pointer(self.people.want);
+        (self.people.mine, self.people.touch) = (Some(at), touch);
+        if !self.told_to_somebody() {
+            return;
+        }
+        let now = self.now(cx);
+        let p = &mut self.people;
+        p.way.add(now, at);
+        p.moved = now;
+        p.since.get_or_insert(now);
+        if p.told {
+            self.tell_later(cx);
+        } else {
+            // (where it comes in is shown at once)
+            self.tell_way(now, false);
+        }
+    }
+
+    fn told_to_somebody(&self) -> bool {
+        self.people.here == Some(true) && !self.people.others.is_empty()
+    }
+
+    /// Sends how it moved since the last time. `still`: it rests.
+    fn tell_way(&mut self, now: f64, still: bool) {
+        let tol = 1.0 / self.view.zoom;
+        let p = &mut self.people;
+        p.since = None;
+        let knots = p.way.take(still, tol);
+        if knots.is_empty() {
+            return;
+        }
+        p.told = true;
+        let ms = |t: f64| (t * 1000.0).round();
+        let tenth = |v: f32| (f64::from(v) * 10.0).round() / 10.0;
+        let one = |k: &Knot| {
+            json!([ms(now) - ms(k.t), tenth(k.at.0), tenth(k.at.1), f64::from(k.v.0).round(), f64::from(k.v.1).round()])
+        };
+        let k: Vec<Value> = knots.iter().map(one).collect();
+        let touch = p.touch;
+        self.send(json!({"cmd": "pointer", "canvas": true, "t": ms(now) as u64, "k": k, "touch": touch}));
+    }
+
+    /// While it moves, every `BATCH`; once it rests, right away.
+    fn tell_later(&mut self, cx: &mut Context<Self>) {
+        let p = &self.people;
+        if p.waiting || !p.way.waits() && !p.way.moves() {
+            return;
+        }
+        let rests = p.moved + REST;
+        let due = p.since.map_or(rests, |s| rests.min(s + BATCH));
+        let wait = Duration::from_secs_f64((due - self.now(cx)).max(0.001));
         self.people.waiting = true;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(EVERY).await;
+            cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |t, cx| {
                 t.people.waiting = false;
-                t.tell_soon(cx);
+                if !t.told_to_somebody() {
+                    return;
+                }
+                let now = t.now(cx);
+                let still = now >= t.people.moved + REST;
+                if still || t.people.since.is_some_and(|s| now >= s + BATCH) {
+                    t.tell_way(now, still);
+                }
+                t.tell_later(cx);
             });
         })
         .detach();
+    }
+
+    /// Starts over with where this pointer is now.
+    fn tell_place(&mut self, cx: &mut Context<Self>) {
+        self.people.way = Recorder::default();
+        if let Some(at) = self.people.mine.filter(|_| self.told_to_somebody()) {
+            let now = self.now(cx);
+            self.people.way.add(now, at);
+            self.tell_way(now, true);
+        }
     }
 
     /// Who is here (ev "people").
@@ -187,6 +247,7 @@ impl CanvasPage {
             return;
         }
         let mut old = std::mem::take(&mut self.people.others);
+        let alone = old.is_empty();
         let list = v["list"].as_array().into_iter().flatten().filter(|p| p["id"] != v["me"]);
         self.people.others = list
             .filter_map(|p| {
@@ -201,10 +262,9 @@ impl CanvasPage {
                     pc,
                     held: p["held"] == true,
                     color: gpui::rgb(color).into(),
-                    at: was.as_ref().and_then(|w| w.at),
                     left: was.as_ref().and_then(|w| w.left),
                     touch: was.as_ref().is_some_and(|w| w.touch),
-                    shown: was.as_ref().map_or((0.0, 0.0), |w| w.shown),
+                    way: was.map(|w| w.way).unwrap_or_default(),
                 })
             })
             .collect();
@@ -216,54 +276,64 @@ impl CanvasPage {
             self.people.open = false;
         }
         // (nobody was there to be told where this pointer is)
-        self.tell_soon(cx);
+        if alone {
+            self.tell_place(cx);
+        }
         cx.notify();
     }
 
     /// Somebody's pointer moved, or left (ev "pointer").
     pub fn core_pointer(&mut self, v: &Value, cx: &mut Context<Self>) {
+        let now = self.now(cx);
         let Some(p) = self.people.others.iter_mut().find(|p| Some(p.id) == v["id"].as_u64()) else { return };
-        let at = v["at"][0].as_f64().zip(v["at"][1].as_f64()).map(|(x, y)| (x as f32, y as f32));
-        match at {
-            Some(at) => {
-                // (one that comes back is there at once)
-                if p.at.is_none() || p.left.is_some() {
-                    p.shown = at;
-                }
-                (p.at, p.left, p.touch) = (Some(at), None, v["touch"] == true);
+        let sent = v["t"].as_f64().unwrap_or(0.0);
+        let knot = |k: &Value| {
+            let n = |i: usize| k[i].as_f64().unwrap_or(0.0);
+            Knot { t: (sent - n(0)) / 1000.0, at: (n(1) as f32, n(2) as f32), v: (n(3) as f32, n(4) as f32) }
+        };
+        let knots: Vec<Knot> = v["k"].as_array().into_iter().flatten().map(knot).collect();
+        if knots.is_empty() {
+            // (what is still to be shown of it first)
+            p.way.step(now);
+            p.left = p.left.or(Some(now + p.way.left()));
+        } else {
+            // (one that comes back is there at once)
+            if p.left.take().is_some() {
+                p.way = Player::default();
             }
-            None => p.left = p.left.or(Some(Instant::now())),
+            p.touch = v["touch"] == true;
+            p.way.hear(now, sent / 1000.0, &knots);
         }
-        cx.notify();
+        if self.people.follow.is_some() {
+            cx.notify();
+        }
     }
 
-    /// Moves the pointers on by a frame, and the view with the one it follows. Whether any still moves.
-    pub(super) fn step_people(&mut self, still: bool) -> bool {
-        let dt = self.people.stepped.elapsed().as_secs_f32().min(0.1);
-        self.people.stepped = Instant::now();
-        let part = if still { 1.0 } else { 1.0 - (-dt / GLIDE).exp() };
-        let near = 0.3 / self.view.zoom;
+    /// Moves the pointers on to now. Whether any still moves.
+    fn step_people(&mut self, cx: &Context<Self>) -> bool {
+        let (now, small) = (self.now(cx), 0.3 / self.view.zoom);
         let mut moving = false;
         for p in &mut self.people.others {
-            let Some(at) = p.at else { continue };
-            let by = (at.0 - p.shown.0, at.1 - p.shown.1);
-            if by.0.abs() + by.1.abs() <= near {
-                p.shown = at;
-            } else {
-                p.shown = (p.shown.0 + by.0 * part, p.shown.1 + by.1 * part);
-                moving |= !still;
-            }
-            moving |= p.left.is_some() && p.seen() > 0.0;
-        }
-        let followed = self.people.others.iter().find(|p| Some(p.id) == self.people.follow && p.at.is_some());
-        if let Some(at) = followed.map(|p| p.shown) {
-            self.bring_to(at);
+            p.way.step(now);
+            moving |= p.way.moves(small) || p.left.is_some() && p.way.at().is_some() && p.seen(now) > 0.0;
         }
         moving
     }
 
+    /// Moves the view with the pointer it follows. Whether that still moves.
+    pub(super) fn step_followed(&mut self, cx: &Context<Self>) -> bool {
+        let Some(id) = self.people.follow else { return false };
+        let moving = self.step_people(cx);
+        let still = cx.reduce_motion();
+        let at = self.people.others.iter().find(|p| p.id == id).and_then(|p| p.shown(still));
+        if let Some(at) = at {
+            self.bring_to(at);
+        }
+        moving && !still
+    }
+
     fn bring_to(&mut self, (x, y): P) {
-        self.center(&crate::canvas::geom::Rect::new(x, y, 0.0, 0.0));
+        self.aim((x, y));
     }
 
     /// The user moves the view: it follows nobody any more.
@@ -277,7 +347,7 @@ impl CanvasPage {
 
     fn go_to_person(&mut self, id: u64) {
         self.follow_none();
-        if let Some(at) = self.people.others.iter().find(|p| p.id == id).and_then(|p| p.at) {
+        if let Some(at) = self.people.others.iter().find(|p| p.id == id).and_then(|p| p.way.end()) {
             self.bring_to(at);
         }
     }
@@ -299,7 +369,7 @@ impl CanvasPage {
             });
             MenuEntry::item(tr(label), run).icon(icon)
         };
-        let (nowhere, held) = (p.at.is_none(), p.held);
+        let (nowhere, held) = (p.way.end().is_none(), p.held);
         let mut out = vec![
             MenuEntry::caption(p.name.clone()),
             item("Go to the pointer", "arrow_selector_tool", Box::new(move |p| p.go_to_person(id))).disabled(nowhere),
@@ -318,16 +388,15 @@ impl CanvasPage {
         out
     }
 
-    /// The others' pointers, over the board.
-    pub(super) fn pointers(&self, c: &ColorRoles) -> Vec<impl IntoElement + use<>> {
+    fn pointers(&self, c: &ColorRoles, now: f64, still: bool) -> Vec<impl IntoElement + use<>> {
         let (w, h) = self.size();
         let edge = c.surface_container_lowest;
-        let on_screen = |p: &&Person| {
-            let s = self.view.to_screen(p.shown);
-            p.seen() > 0.0 && (-POINTER..w + POINTER).contains(&s.0) && (-POINTER..h + POINTER).contains(&s.1)
+        let on_screen = |p: &Person| {
+            let s = self.view.to_screen(p.shown(still)?);
+            let on = (-POINTER..w + POINTER).contains(&s.0) && (-POINTER..h + POINTER).contains(&s.1);
+            (on && p.seen(now) > 0.0).then_some(s)
         };
-        let one = |p: &Person| {
-            let s = self.view.to_screen(p.shown);
+        let one = |p: &Person, s: P| {
             // (where the symbol's tip is, of its 24)
             let (icon, tip) = if p.touch { ("pan_tool_alt", (8.0, 2.0)) } else { ("arrow_selector_tool", (6.0, 3.0)) };
             let draw = |x: f32, y: f32, color: Hsla| {
@@ -339,7 +408,7 @@ impl CanvasPage {
                 .top(px(s.1 - tip.1))
                 // (room for the tag, which is cut to its parent's width)
                 .w(px(200.))
-                .opacity(p.seen())
+                .opacity(p.seen(now))
                 // (set off from blocks of its own colour)
                 .children([(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)].map(|(x, y)| draw(x, y, edge)))
                 .child(draw(0.0, 0.0, p.color))
@@ -360,7 +429,7 @@ impl CanvasPage {
                         .child(p.name.clone()),
                 )
         };
-        self.people.others.iter().filter(on_screen).map(one).collect()
+        self.people.others.iter().filter_map(|p| Some(one(p, on_screen(p)?))).collect()
     }
 
     /// The circles, under the canvas's size.
@@ -517,17 +586,71 @@ impl CanvasPage {
     }
 }
 
+/// The others' pointers over the canvas, and its middle while the view moves. A view of its own: while they move, the
+/// board is not drawn again.
+pub struct Pointers {
+    canvas: Entity<CanvasPage>,
+    /// the middle of the view, and when it last was another
+    middle: Option<P>,
+    moved: f64,
+}
+
+/// The middle shows this long after the view stops, then fades.
+const STAY: f64 = 0.6;
+
+impl Pointers {
+    pub fn new(canvas: Entity<CanvasPage>) -> Self {
+        Self { canvas, middle: None, moved: f64::NEG_INFINITY }
+    }
+
+    /// How much of the middle's mark shows.
+    fn mark(&mut self, middle: P, now: f64) -> f32 {
+        if self.middle.replace(middle).is_some_and(|was| was != middle) {
+            self.moved = now;
+        }
+        (1.0 - (now - self.moved - STAY) as f32 / FADE).clamp(0.0, 1.0)
+    }
+}
+
+impl Render for Pointers {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (c, still) = (*Theme::colors(cx), cx.reduce_motion());
+        let (moving, all, now, middle, (w, h)) = self.canvas.clone().update(cx, |p, cx| {
+            let moving = p.step_people(cx);
+            let now = p.now(cx);
+            // (this view is over the dialogs too)
+            let shown = if p.asks() { vec![] } else { p.pointers(&c, now, still) };
+            (moving, shown, now, p.middle(), p.size())
+        });
+        let mark = self.mark(middle, now);
+        if moving || mark > 0.0 {
+            window.request_animation_frame();
+        }
+        let ring = (mark > 0.0).then(|| {
+            div()
+                .absolute()
+                .left(px(w / 2. - 5.))
+                .top(px(h / 2. - 5.))
+                .size(px(10.))
+                .rounded_full()
+                .border_2()
+                .border_color(c.primary)
+                .opacity(mark)
+        });
+        div().absolute().inset_0().overflow_hidden().children(ring).children(all)
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui::{Modifiers, TestAppContext, point, size};
 
     use super::*;
-    use crate::theme::Theme;
 
-    type Heard = Box<dyn FnMut() -> Vec<Value>>;
+    pub type Heard = Box<dyn FnMut() -> Vec<Value>>;
 
     /// A canvas 1000×800 with mina (a browser) and the PC on it, and what the core is told.
-    fn page(cx: &mut TestAppContext) -> (gpui::Entity<CanvasPage>, &mut gpui::VisualTestContext, Heard) {
+    pub fn page(cx: &mut TestAppContext) -> (gpui::Entity<CanvasPage>, &mut gpui::VisualTestContext, Heard) {
         cx.update(|cx| {
             let t = Theme::build(Default::default(), cx.window_appearance());
             cx.set_global(t);
@@ -565,27 +688,35 @@ mod tests {
     fn this_pointer_is_told_only_to_somebody(cx: &mut TestAppContext) {
         let (page, cx, mut said) = page(cx);
         let off = json!({"cmd": "pointer", "canvas": false});
-        assert_eq!(said(), [off.clone(), json!({"cmd": "pointer", "canvas": true, "at": null, "touch": false})]);
+        assert_eq!(said(), [off.clone(), json!({"cmd": "pointer", "canvas": true, "k": null})]);
         let to = |x: f32| point(px(x), px(700.));
         cx.simulate_mouse_move(to(300.), None, Modifiers::default());
         page.update(cx, |p, cx| p.core_people(&people(&[1]), cx));
         assert!(said().is_empty(), "nobody else is there");
-        // somebody comes: at once, then no more often than `EVERY`, and the last place in the end
+        // somebody comes: at once, then together every `BATCH`, and the last place as soon as it rests
         page.update(cx, |p, cx| p.core_people(&people(&[1, 3]), cx));
-        for x in [310., 320., 330.] {
-            cx.simulate_mouse_move(to(x), None, Modifiers::default());
+        let wait = |cx: &mut gpui::VisualTestContext, ms: u64| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        assert_eq!(said().len(), 1);
+        for i in 1..=30 {
+            wait(cx, 8);
+            cx.simulate_mouse_move(to(300. + 4. * i as f32), None, Modifiers::default());
         }
-        cx.executor().advance_clock(EVERY * 3);
-        cx.run_until_parked();
-        let all = said();
-        assert_eq!(all.len(), 2, "{all:?}");
-        let world = page.read_with(cx, |p, _| p.view.to_world((330., 700.)));
-        assert!((all[1]["at"][0].as_f64().unwrap() - f64::from(world.0)).abs() < 0.1, "{all:?}");
+        assert_eq!(said().len(), 2, "240 ms of moving");
+        wait(cx, 45);
+        let last = said();
+        assert_eq!(last.len(), 1);
+        let k = last[0]["k"].as_array().unwrap().last().unwrap().clone();
+        let world = page.read_with(cx, |p, _| p.view.to_world((420., 700.)));
+        assert!((k[1].as_f64().unwrap() - f64::from(world.0)).abs() < 0.1, "{k}");
+        assert_eq!((&k[3], &k[4]), (&json!(0.0), &json!(0.0)), "at rest");
+        wait(cx, 1000);
+        assert!(said().is_empty());
         // out of the window
         cx.simulate_event(gpui::MouseExitEvent { position: to(330.), ..Default::default() });
-        cx.executor().advance_clock(EVERY * 2);
-        cx.run_until_parked();
-        assert!(said().last().unwrap()["at"].is_null());
+        assert!(said().last().unwrap()["k"].is_null());
         page.update(cx, |p, _| p.be_here(false));
         assert_eq!(said(), [off]);
         page.read_with(cx, |p, _| assert!(p.people.others.is_empty()));
@@ -594,15 +725,16 @@ mod tests {
     #[gpui::test]
     fn a_circle_goes_to_its_pointer_and_its_menu_follows_it(cx: &mut TestAppContext) {
         let (page, cx, mut said) = page(cx);
-        let moved = |at: Value| json!({"ev": "pointer", "id": 3, "at": at, "touch": false});
+        let moved =
+            |t: u64, x: f32, y: f32| json!({"ev": "pointer", "id": 3, "t": t, "k": [[0, x, y, 0, 0]], "touch": false});
         page.update(cx, |p, cx| {
             p.core_people(&people(&[1, 3, 2]), cx);
-            p.core_pointer(&moved(json!([5000, 4000])), cx);
+            p.core_pointer(&moved(1000, 5000., 4000.), cx);
         });
         cx.run_until_parked();
         let seen = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
-            page.read_with(cx, |p, _| p.view.to_screen(p.people.others[0].at.unwrap()))
+            page.read_with(cx, |p, _| p.view.to_screen(p.people.others[0].way.end().unwrap()))
         };
         // (the PC's lies on a part of the first)
         let (a, b) = (cx.debug_bounds("person-0").unwrap(), cx.debug_bounds("person-1").unwrap());
@@ -619,7 +751,7 @@ mod tests {
         // followed: the view goes along until it is moved here
         page.update(cx, |p, cx| {
             p.follow(3);
-            p.core_pointer(&moved(json!([-900, 70])), cx);
+            p.core_pointer(&moved(2000, -900., 70.), cx);
         });
         let s = seen(cx);
         assert!((s.0 - 500.).abs() < 1. && (s.1 - 400.).abs() < 1., "{s:?}");

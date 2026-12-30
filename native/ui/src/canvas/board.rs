@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use routedock_core::i18n::tr;
 
 use super::bends::Bent;
+use super::chunk;
 use super::geom::{P, Rect, Route, Shape, Stretch, View};
 use super::groups::{Group, GroupOp, HEAD as HEADER, STANDIN};
 
@@ -690,26 +691,27 @@ impl Board {
 
     pub fn drag(&mut self, s: P, view: &mut View) {
         let w = view.to_world(s);
+        let picked = self.picked_rect();
         match &mut self.gesture {
             Gesture::Pan { last } => {
                 view.pan = (view.pan.0 + s.0 - last.0, view.pan.1 + s.1 - last.1);
                 *last = s;
             }
             Gesture::Move { last, moved } => {
-                let mut by = (w.0 - last.0, w.1 - last.1);
-                if self.snap {
-                    // (the top left of all that moves: the blocks keep their places among each other)
-                    let picked = || self.nodes.iter().filter(|n| self.selected.contains(&n.id));
-                    let at = (picked().map(|n| n.x).reduce(f32::min), picked().map(|n| n.y).reduce(f32::min));
-                    if let (Some(x), Some(y)) = at {
-                        let to = on_grid((x + by.0, y + by.1));
-                        by = (to.0 - x, to.1 - y);
+                let asked = (w.0 - last.0, w.1 - last.1);
+                let mut by = asked;
+                if let Some(r) = &picked {
+                    if self.snap {
+                        // (the top left of all that moves: the blocks keep their places among each other)
+                        let to = on_grid((r.x + by.0, r.y + by.1));
+                        by = (to.0 - r.x, to.1 - r.y);
                     }
-                    if by == (0.0, 0.0) {
-                        return;
-                    }
+                    by = chunk::held(r, by);
                 }
-                // (what the grid held back is made up for once the pointer is far enough)
+                if by == (0.0, 0.0) && (self.snap || by != asked) {
+                    return;
+                }
+                // (what the grid or the border held back is made up for once the pointer is far enough)
                 *last = (last.0 + by.0, last.1 + by.1);
                 if !*moved {
                     *moved = true;
@@ -896,6 +898,12 @@ impl Board {
         }
     }
 
+    /// the box around the selected blocks
+    fn picked_rect(&self) -> Option<Rect> {
+        let picked = self.nodes.iter().filter(|n| self.selected.contains(&n.id));
+        picked.map(Node::rect).reduce(|a, b| a.union(&b))
+    }
+
     fn move_selected(&mut self, dx: f32, dy: f32) {
         for n in self.nodes.iter_mut().filter(|n| self.selected.contains(&n.id)) {
             n.x += dx;
@@ -910,7 +918,8 @@ impl Board {
         if self.nudge_bend(dx, dy) {
             return;
         }
-        if !self.selected.is_empty() {
+        let (dx, dy) = self.picked_rect().map_or((0.0, 0.0), |r| chunk::held(&r, (dx, dy)));
+        if (dx, dy) != (0.0, 0.0) {
             self.save();
             self.move_selected(dx, dy);
             self.moved();
@@ -1008,6 +1017,7 @@ impl Board {
 
     /// Adds a block with its top-left at `at` (world), as one undo step, and selects it.
     pub fn add_at(&mut self, kind: Kind, at: P) -> u32 {
+        let at = chunk::inside(at);
         self.save();
         self.edits.push(Edit::Add { kind, at });
         let id = match kind {
@@ -1245,6 +1255,27 @@ mod tests {
         b.release((from.0 + 50.0, from.1 + 25.0), &v, NO);
         assert!(b.undo());
         assert_eq!(b.node(card).unwrap().x, 5.0);
+    }
+
+    #[test]
+    fn blocks_stop_at_the_border_together() {
+        let (mut b, a, _, _) = board();
+        b.selected = b.nodes.iter().map(|n| n.id).collect();
+        let before: Vec<P> = b.nodes.iter().map(|n| (n.x, n.y)).collect();
+        let r = b.node(a).unwrap().rect();
+        let mut v = View { pan: (0.0, 0.0), zoom: 1.0 };
+        b.gesture = Gesture::Move { last: (r.x, r.y), moved: false };
+        b.drag((r.x + chunk::BORDER * 2.0, r.y), &mut v);
+        let all = b.picked_rect().unwrap();
+        assert!((all.x + all.w - chunk::BORDER).abs() < 0.2, "{all:?}");
+        let by = b.nodes[0].x - before[0].0;
+        for (n, was) in b.nodes.iter().zip(&before) {
+            assert!((n.x - was.0 - by).abs() < 0.2 && n.y == was.1);
+        }
+        // the arrow keys too, and nothing to undo for what did not move
+        let (x, steps) = (b.nodes[0].x, b.undo.len());
+        b.nudge(GRID, 0.0);
+        assert!((b.nodes[0].x - x).abs() < 0.2 && b.undo.len() <= steps + 1);
     }
 
     #[test]

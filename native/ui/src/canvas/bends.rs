@@ -3,6 +3,7 @@
 
 use super::{
     board::{Board, Edit, End, Hit, Link, Pin, Side, on_grid},
+    chunk,
     geom::{P, Rect, Route, STUB, Shape, Stretch, View, apart},
 };
 
@@ -186,7 +187,7 @@ impl Board {
             );
         }
         if let Some(p) = self.points_mut(id).get_mut(i) {
-            *p = at;
+            *p = chunk::inside(at);
         }
     }
 
@@ -195,7 +196,7 @@ impl Board {
         let Some((id, i)) = self.bend() else { return false };
         self.save();
         let p = &mut self.points_mut(id)[i];
-        *p = (p.0 + dx, p.1 + dy);
+        *p = chunk::inside((p.0 + dx, p.1 + dy));
         self.bend_moved(id);
         true
     }

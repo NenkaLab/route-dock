@@ -20,6 +20,9 @@ pub mod colors;
 #[path = "../../core/src/theme.rs"]
 pub mod theme;
 
+#[path = "../../core/src/zones.rs"]
+pub mod zones;
+
 /// what `colors` asks of the board: there is none here
 pub mod graph {
     use serde_json::{Map, Value};

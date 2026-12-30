@@ -134,6 +134,7 @@ impl CanvasPage {
         cx: &mut Context<Self>,
     ) {
         self.close_find(window, cx);
+        self.close_zoning(window, cx);
         if !self.inspecting() {
             let fields = ["Site or address", "Port", "Program (optional)", "Client address (optional)"]
                 .map(|l| cx.new(|cx| TextField::new(tr(l), cx)));
@@ -440,6 +441,9 @@ impl CanvasPage {
     pub fn bars(&self) -> f32 {
         if let Some(top) = self.dock_top() {
             return self.size().1 - top;
+        }
+        if let Some(top) = self.zone_bar() {
+            return top;
         }
         if self.finder.as_ref().is_some_and(|f| !f.closing) { super::find::TOP } else { BELOW - 16.0 }
     }
