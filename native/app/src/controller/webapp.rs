@@ -133,6 +133,14 @@ fn right_of(list: &[(&str, Right)], cmd: &str) -> Option<Right> {
     list.iter().find(|(c, _)| *c == cmd).map(|(_, r)| *r)
 }
 
+/// The right that command `v` takes.
+fn right_for(v: &Value) -> Option<Right> {
+    match text(&v["cmd"]) {
+        "node_action" => action_right(text(&v["action"])),
+        cmd => right_of(&FREE, cmd).or(right_of(&CHANGES, cmd)),
+    }
+}
+
 /// A block's menu: what runs, and what changes the board.
 const RUNS: [&str; 7] = ["edit", "toggle", "restart", "latency", "speed", "exit_ip", "fill"];
 const EDITS: [&str; 8] =
@@ -140,7 +148,7 @@ const EDITS: [&str; 8] =
 const EDITS_OF: [&str; 4] = ["lane.add.", "lane.del.", "lane.mode.", "member."];
 
 /// What is sent to a browser that signed in, and the right it takes; what is not here is not sent.
-const SENT: [(&str, Right); 35] = [
+const SENT: [(&str, Right); 37] = [
     ("hello", Right::See),
     ("graph", Right::See),
     ("card", Right::See),
@@ -176,6 +184,8 @@ const SENT: [(&str, Right); 35] = [
     ("wizard", Right::Edit),
     ("wizard_info", Right::Edit),
     ("about", Right::Settings),
+    ("people", Right::See),
+    ("pointer", Right::See),
 ];
 
 /// Fields of the editor a browser does not have: files of this PC.
@@ -206,8 +216,8 @@ const PARTS: [&str; 16] = [
 ];
 
 /// Settings a page is drawn with: anybody who signed in has them.
-const LOOKS: [&str; 7] =
-    ["language", "theme", "theme_color", "canvas_minimap", "flow_fins", "log_font_size", "tech_terms"];
+const LOOKS: [&str; 8] =
+    ["language", "theme", "theme_color", "canvas_minimap", "canvas_snap", "flow_fins", "log_font_size", "tech_terms"];
 
 /// Settings the admin sees and changes in a browser. No folders, programs, addresses, passwords, nor anything of the
 /// lock or the web app.
@@ -1239,6 +1249,7 @@ impl Controller {
         let all: Vec<u64> = self.clients.iter().filter(|(_, c)| of(c)).map(|(n, _)| *n).collect();
         for n in all {
             self.drop_draft(n);
+            self.person_gone(n);
             if let Some(c) = self.clients.get_mut(&n) {
                 c.ready = false;
                 if let Line::Web(w) = &mut c.line {
@@ -1326,6 +1337,7 @@ impl Controller {
             "web_joined" if !signed_in => return self.web_joined(n, v),
             "web_forgot" if !signed_in => return self.web_forgot(n, text(&v["user"])),
             _ if !signed_in => return self.web_locked(n),
+            "pointer" => return self.pointer(n, v),
             // (everything again, in them)
             "web_words" => {
                 if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
@@ -1351,10 +1363,7 @@ impl Controller {
             return;
         }
         let action = v["action"].as_str().unwrap_or("");
-        let right = match cmd {
-            "node_action" => action_right(action),
-            _ => right_of(&FREE, cmd).or(right_of(&CHANGES, cmd)),
-        };
+        let right = right_for(v);
         let free = right_of(&FREE, cmd).is_some() || cmd == "node_action" && RUNS.contains(&action);
         let change = right_of(&CHANGES, cmd).is_some() && (cmd != "node_action" || menu_allows(action));
         if !(free || change) || names_pc(v) || matches!(cmd, "undo" | "redo") && self.undo_moves_pc(cmd == "redo") {
@@ -1366,6 +1375,9 @@ impl Controller {
         if !temp && right.is_none_or(|r| !self.web_may(n, r)) {
             self.web_tell(n, json!({"ev": "error", "message": tr("Your account may not do this")}));
             return self.web_refused(n);
+        }
+        if self.web_held_off(n, v) {
+            return;
         }
         if cmd.starts_with("edit_") && cmd != "edit_open" && cmd != "edit_close" {
             if !self.drafts.contains_key(&n) {
@@ -1410,8 +1422,54 @@ impl Controller {
         self.web_session(n).and_then(|s| s.grace).is_some_and(|t| Instant::now() < t)
     }
 
+    /// What the PC goes by to hold somebody's changes off: the account, so that signing in again changes nothing.
+    pub(super) fn holder(&self, n: u64) -> Option<String> {
+        let key = self.web(n)?.session.as_ref()?;
+        let s = self.webapp.sessions.get(key)?;
+        Some(if s.temp.is_some() { format!("temp {}", s.id) } else { s.account.clone() })
+    }
+
+    /// What the others on the canvas call it ("": this PC's window).
+    pub(super) fn web_name(&self, n: u64) -> String {
+        let session = self.web(n).and_then(|w| self.webapp.sessions.get(w.session.as_ref()?));
+        let name = self.web_account(n).map(|a| &a.name).filter(|name| !name.is_empty());
+        name.or(session.map(|s| if s.temp.is_some() { &s.called } else { &s.user })).cloned().unwrap_or_default()
+    }
+
+    /// Whether `v` is not done as its changes are held off; it is told so.
+    fn web_held_off(&mut self, n: u64, v: &Value) -> bool {
+        if !self.is_held(n) || people::only_looks(text(&v["cmd"]), right_for(v)) {
+            return false;
+        }
+        self.web_tell(n, json!({"ev": "error", "message": tr("The PC has locked your editing")}));
+        self.web_refused(n);
+        true
+    }
+
+    /// What browsers `all` were about to change is dropped with it.
+    pub(super) fn web_hold_told(&mut self, all: &[u64], on: bool) {
+        let said = tr(if on { "The PC has locked your editing" } else { "You can edit again" });
+        for &n in all {
+            if let Some(w) = self.web_mut(n) {
+                w.waiting.clear();
+            }
+            self.web_tell(n, json!({"ev": "info", "message": said}));
+        }
+    }
+
+    pub(super) fn web_put_out(&mut self, n: u64) {
+        if let Some(key) = self.web(n).and_then(|w| w.session.clone()) {
+            self.web_app_sign_out(&key);
+            self.send_settings();
+        }
+    }
+
     /// Runs what was allowed.
     fn web_do(&mut self, n: u64, v: &Value) {
+        // (held since it asked)
+        if self.web_held_off(n, v) {
+            return;
+        }
         if let Some(w) = self.web_mut(n) {
             w.acting = true;
         }

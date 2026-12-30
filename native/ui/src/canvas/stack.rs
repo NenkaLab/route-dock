@@ -78,7 +78,10 @@ impl Board {
     ///
     /// On the box is what comes from a block in the group, or from a loose one lying on the box, up to where the line
     /// leaves the box: where it comes back it passes behind. A link between two blocks of the group is the group's
-    /// own, all of it on the box: it moves with the box, so what is behind could never be reached.
+    /// own, all of it on the box: it moves with the box, so what is behind could never be reached. One to a block that
+    /// the box covers may never cross its edge: it is behind from the start, or it would end in the middle of the box.
+    /// So is a straight one that runs back across the box: it would lie over all of the group. (Not one with points:
+    /// those on the box could not be taken any more.)
     pub fn link_behind(&self, l: &Link, line: &Route, g: usize, view: &View, above: &HashSet<u32>) -> Option<Stretch> {
         let end = line.end();
         let members = &self.groups[g].members;
@@ -98,19 +101,43 @@ impl Board {
         // (each from its own end: to halfway through where it is out of the box, so nothing shows at the edge, but not
         // on from the rim back into the middle)
         let (mut from, mut to) = (0.0, end);
+        // (whether the stretch `s` from the pin at `e` never shows on the box)
+        let dives = |e: usize, s: &Stretch| {
+            if *s == (0.0..=end) {
+                return self.is_under(ends[1 - e], g);
+            }
+            let Some(part) = line.part(s).filter(|_| l.points.is_empty()) else { return false };
+            let (first, last) = (part.pieces()[0].p0, part.pieces()[part.pieces().len() - 1].p3);
+            last.0 < first.0
+        };
         if on[0]
             && let Some(s) = outer.first().filter(|s| *s.start() == 0.0)
         {
             let out = (s.end() + outer.get(1).map_or(end, |next| *next.start())) / 2.0;
-            from = inner.get(1).map_or(out, |back| out.min(*back.start()));
+            from = match inner.get(1) {
+                Some(back) => out.min(*back.start()),
+                None if dives(0, s) => 0.0,
+                None => out,
+            };
         }
         if on[1]
             && let Some(s) = outer.last().filter(|s| *s.end() == end)
         {
             let out = (s.start() + outer.iter().rev().nth(1).map_or(0.0, |before| *before.end())) / 2.0;
-            to = inner.iter().rev().nth(1).map_or(out, |back| out.max(*back.end()));
+            to = match inner.iter().rev().nth(1) {
+                Some(back) => out.max(*back.end()),
+                None if dives(1, s) => end,
+                None => out,
+            };
         }
         (from < to).then_some(from..=to)
+    }
+
+    /// whether block `id` is lower in the stack than open group `g`
+    fn is_under(&self, id: u32, g: usize) -> bool {
+        let top = |members: &[u32]| self.nodes.iter().rposition(|n| members.contains(&n.id));
+        let own = self.groups.iter().find(|o| !o.collapsed && o.members.contains(&id));
+        top(own.map_or(&[id], |o| &o.members)) < top(&self.groups[g].members)
     }
 }
 
@@ -240,6 +267,60 @@ mod tests {
         assert_eq!(b.hit(at, 1.0), Hit::Empty);
         b.collapse(0, "2");
         assert!(matches!(b.hit(at, 1.0), Hit::Bend { point: 2, .. }));
+    }
+
+    #[test]
+    fn a_link_to_a_block_under_the_box_is_behind_it() {
+        for shape in Shape::ALL {
+            for out in [true, false] {
+                let (mut b, [ga, gb, c, _]) = board();
+                b.shape = shape;
+                // (ga's output or gb's input, with c between them)
+                let id = if out { b.connect((ga, 0), (c, 0)) } else { b.connect((c, 0), (gb, 0)) }.unwrap();
+                let l = b.link(id).unwrap();
+                let line = b.line(l).unwrap();
+                let at = line.pieces()[0].at(0.5);
+                assert!(b.group_rect(0).unwrap().contains(at));
+                // c over the box: the link is on it
+                assert_eq!(behind(&b, 0, &[c]), None, "{shape:?} {out}");
+                // the group over c
+                b.selected = [ga].into();
+                b.raise_selected();
+                assert_eq!(behind(&b, 0, &[]), Some(0.0..=line.end()), "{shape:?} {out}");
+                // c in a group of its own, over this one: the link shows between them
+                b.groups.push(Group::new("h", "H", None, vec![c], false));
+                b.selected = [c].into();
+                b.raise_selected();
+                assert_eq!(behind(&b, 0, &[]), None, "{shape:?} {out}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_straight_link_back_across_the_box_is_behind_it() {
+        let (mut b, [ga, gb, _, d]) = board();
+        b.shape = Shape::Straight;
+        let to = |b: &mut Board, out: bool, at: P| {
+            let n = b.nodes.iter_mut().find(|n| n.id == d).unwrap();
+            (n.x, n.y) = at;
+            b.links.clear();
+            if out { b.connect((gb, 0), (d, 0)) } else { b.connect((d, 0), (ga, 0)) }.unwrap();
+            let end = b.line(&b.links[0]).unwrap().end();
+            (behind(b, 0, &[]).unwrap(), end)
+        };
+        for (out, back, ahead) in [(true, -900.0, 1600.0), (false, 1600.0, -900.0)] {
+            for y in [-500.0, 100.0, 600.0] {
+                let (gone, end) = to(&mut b, out, (back, y));
+                assert_eq!(gone, 0.0..=end, "{out} {y}");
+                // (the other way it is on the box as far as the edge)
+                let (gone, end) = to(&mut b, out, (ahead, y));
+                assert!(if out { *gone.start() > 0.0 } else { *gone.end() < end }, "{out} {y}: {gone:?}");
+            }
+        }
+        // by a point on the box: that can still be taken
+        to(&mut b, true, (-900.0, 100.0));
+        b.links[0].points = vec![(500.0, 120.0)];
+        assert!(*behind(&b, 0, &[]).unwrap().start() > 0.0);
     }
 
     #[test]

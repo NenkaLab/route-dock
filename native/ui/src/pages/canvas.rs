@@ -14,6 +14,7 @@ mod inspect;
 mod lines;
 mod notes;
 mod paint;
+mod people;
 mod prefabs;
 mod rules;
 mod snippets;
@@ -27,9 +28,9 @@ use web_time::Instant;
 
 use gpui::{
     Anchor, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, Hsla, IntoElement, KeyBinding, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, PathBuilder, Pixels, Render, Role, ScrollEvent, SharedString, Styled, Subscription,
-    WeakEntity, Window, actions, anchored, canvas, deferred, div, point, prelude::*, px,
+    HitboxBehavior, Hsla, IntoElement, KeyBinding, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render, Role, ScrollEvent, SharedString, Styled,
+    Subscription, WeakEntity, Window, actions, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 
 use routedock_core::i18n::tr;
@@ -97,9 +98,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// grid spacing in world units
-const GRID: f32 = 24.0;
-use board::NEAR;
+use board::{GRID, NEAR};
 use canvas::lines::Colored;
 use inspect::What;
 /// below this the blocks are plain painted boxes
@@ -166,6 +165,10 @@ pub struct CanvasPage {
     fit_new: bool,
     /// the notes on the user's board, and the minimap
     notes: notes::Notes,
+    /// what is dragged keeps to the grid
+    snap: bool,
+    /// the others who have this canvas open
+    people: people::People,
     /// whole boards kept under a name (with the core only)
     profiles: Option<Entity<super::profiles::ProfilesView>>,
 }
@@ -209,6 +212,8 @@ impl CanvasPage {
             fitted: false,
             fit_new: false,
             notes: notes::Notes::default(),
+            snap: false,
+            people: Default::default(),
             profiles: None,
         }
     }
@@ -464,6 +469,7 @@ impl CanvasPage {
 
     /// The whole board into the part of the canvas that nothing covers.
     fn fit(&mut self) {
+        self.follow_none();
         if let Some(b) = self.board.bounds() {
             self.view = View::fit(&b, self.open_part(), 48.0);
         }
@@ -485,6 +491,7 @@ impl CanvasPage {
     pub fn go_to(&mut self, key: &str) -> bool {
         let Some(n) = self.board.shown_as(key) else { return false };
         let (id, r) = (n.id, n.rect());
+        self.follow_none();
         self.center(&r);
         self.board.selected = [id].into();
         self.board.selected_links.clear();
@@ -754,6 +761,8 @@ impl CanvasPage {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_none();
+        self.pointer_at(self.local(e.position), cx);
         window.focus(&self.focus, cx);
         let looking = self.inspecting();
         if e.button != MouseButton::Middle && !looking {
@@ -825,6 +834,7 @@ impl CanvasPage {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let s = self.local(e.position);
+        self.pointer_at(s, cx);
         // (a note held by its strip, or the minimap)
         if self.notes_pointer_moved(s, e.pressed_button == Some(MouseButton::Left)) {
             cx.notify();
@@ -840,6 +850,7 @@ impl CanvasPage {
                 }
             } else {
                 self.board.hold_alt(e.modifiers.alt);
+                self.board.snap = self.snap;
                 self.board.drag(s, &mut self.view);
             }
             cx.notify();
@@ -873,7 +884,9 @@ impl CanvasPage {
     fn scroll(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         // the wheel zooms at the cursor; a pixel of scroll = 0.25%
         let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
+        self.follow_none();
         self.view.zoom_at((dy * 0.0025).exp(), self.local(e.position));
+        self.pointer_at(self.local(e.position), cx);
         cx.notify();
     }
 
@@ -1352,7 +1365,7 @@ impl CanvasPage {
                                     .text_color(k.title)
                                     .child(text("title", &n.title, true)),
                             )
-                            .when(near, |d| {
+                            .when(near && !n.detail.is_empty(), |d| {
                                 d.child(
                                     div()
                                         .zoomed_type(typescale::BODY_SMALL, z)
@@ -1573,11 +1586,13 @@ impl Render for CanvasPage {
         }
         let tints = self.tints(cx);
         let stack = self.board.stack();
+        self.hovered_window(window.is_window_hovered(), cx);
+        let people = self.step_people(cx.reduce_motion());
         let scene = self.scene(&c, &tints, &stack, Theme::get(cx).dark, cx.reduce_motion());
         let (w, h) = self.size();
         let screen = Rect::new(0.0, 0.0, w, h);
         let speeds = Speeds { passing: self.flow.passing(&self.board), font: Look::get(cx).mono() };
-        let animate = scene.flowing;
+        let animate = scene.flowing || people;
         let (ground, levels, top) = scene.painters();
         let sheet = |paint: paint::Painter| {
             canvas(|_, _, _| (), move |b, (), window, cx| paint(b, window, cx)).absolute().inset_0().size_full()
@@ -1654,7 +1669,12 @@ impl Render for CanvasPage {
                     if animate {
                         window.request_animation_frame();
                     }
-                    let (pd, pm, pu, ps) = (page.clone(), page.clone(), page.clone(), page.clone());
+                    let (pd, pm, pu, ps, px) = (page.clone(), page.clone(), page.clone(), page.clone(), page.clone());
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            px.update(cx, |p, cx| p.pointer_out(cx));
+                        }
+                    });
                     let (hd, hs) = (hitbox.clone(), hitbox);
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble && hd.is_hovered(window) {
@@ -1744,6 +1764,7 @@ impl Render for CanvasPage {
                 cx.notify();
             }))
             .on_action(cx.listener(|t, _: &Cancel, window, cx| {
+                t.follow_none();
                 if t.board.gesture == Gesture::Idle && t.inspecting() {
                     t.close_inspect(window, cx);
                 } else if t.board.gesture == Gesture::Idle {
@@ -1792,6 +1813,7 @@ impl Render for CanvasPage {
             .children(board)
             .child(sheet(top))
             .children(self.inspect_marks(&c))
+            .children(self.pointers(&c))
             .children(self.minimap_view(&c, &tints, cx))
             .child(
                 div()
@@ -1808,6 +1830,7 @@ impl Render for CanvasPage {
                     .text_color(c.on_surface_variant)
                     .child(crate::ui::cut("canvas-info", info)),
             )
+            .children(self.people_bar(&c, window, cx))
             .children((!self.inspecting()).then(|| self.toolbar(window, cx)))
             .children(self.focus_frame(&c, window))
             .children(self.regroup_hint(&c))
@@ -1999,11 +2022,11 @@ mod tests {
                 cx.run_until_parked();
             };
             frames(cx);
-            // (on its name: right of the kind's icon)
+            // (on its name: right of the kind's icon, in the middle as there is no detail)
             let at = page.read_with(cx, |p, _| {
                 let r = p.view.rect_to_screen(&p.board.nodes[0].rect());
                 let z = p.view.zoom;
-                p.bounds.unwrap().origin + point(px(r.x + 80. * z), px(r.y + 20. * z))
+                p.bounds.unwrap().origin + point(px(r.x + 80. * z), px(r.y + board::HEAD / 2. * z))
             });
             cx.simulate_mouse_move(at, None, Default::default());
             frames(cx);

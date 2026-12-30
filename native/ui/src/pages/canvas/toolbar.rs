@@ -28,7 +28,7 @@ enum Fold {
 }
 
 impl Fold {
-    /// For a canvas `width` wide (the whole toolbar and its FAB are 679, and 358 with the menu).
+    /// For a canvas `width` wide (the whole toolbar and its FAB are 578, and 358 with the menu).
     fn of(width: f32) -> Self {
         match width {
             w if w < 390.0 => Self::Narrow,
@@ -104,6 +104,9 @@ impl CanvasPage {
                         .on_click(does(|t, _| t.toggle_minimap())),
                 )
                 .child(
+                    b("c-snap", "grid_4x4", "Snap to grid").selected(self.snap).on_click(does(|t, _| t.toggle_snap())),
+                )
+                .child(
                     b("c-inspect", "alt_route", "Inspection mode")
                         .disabled(!self.on_core())
                         .on_click(cx.listener(|t, _: &ClickEvent, window, cx| t.inspect_selected(window, cx))),
@@ -170,6 +173,7 @@ impl CanvasPage {
             MenuEntry::Separator,
             item("Traffic flow", "monitoring", |p| p.traffic = !p.traffic).checked(self.traffic),
             item("Minimap", "minimap", |p| p.toggle_minimap()).checked(self.notes.minimap),
+            item("Snap to grid", "grid_4x4", |p| p.toggle_snap()).checked(self.snap),
             MenuEntry::item(tr("Inspection mode"), move |window: &mut Window, cx: &mut gpui::App| {
                 let _ = inspect.update(cx, |p, cx| p.inspect_selected(window, cx));
             })
@@ -177,7 +181,7 @@ impl CanvasPage {
             .disabled(!self.on_core()),
         ];
         // (with "Inspection mode")
-        out.splice(6..6, self.look_entries(cx));
+        out.splice(7..7, self.look_entries(cx));
         out
     }
 }

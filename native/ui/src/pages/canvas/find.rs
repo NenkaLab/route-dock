@@ -104,6 +104,7 @@ impl CanvasPage {
         let Some(r) = self.board.node(id).map(Node::rect) else { return };
         self.board.selected = [id].into();
         self.board.selected_links.clear();
+        self.follow_none();
         // (near enough to be read)
         self.view.zoom = self.view.zoom.max(NEAR);
         let ((w, h), z) = (self.size(), self.view.zoom);

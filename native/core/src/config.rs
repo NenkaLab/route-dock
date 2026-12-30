@@ -120,7 +120,7 @@ pub fn global_defaults() -> Map<String, Value> {
         // measure the exits every few minutes and say when one stops or starts answering again
         "watch_exits": false, "watch_minutes": 5,
         // a subscription for other devices (subserve.rs): on, its port, the secret in its address
-        "canvas_minimap": false,
+        "canvas_minimap": false, "canvas_snap": false,
         // the first-run guide was answered (shown while the board is empty and this is false)
         "welcome_done": false,
         // the profile the board was last loaded from or saved as ("" = none; profiles.rs)

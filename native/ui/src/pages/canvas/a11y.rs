@@ -43,6 +43,7 @@ impl CanvasPage {
         let (w, h) = self.size();
         let s = self.view.rect_to_screen(&r);
         if s.x < MARGIN || s.y < MARGIN || s.x + s.w > w - MARGIN || s.y + s.h > h - MARGIN {
+            self.follow_none();
             self.center(&r);
         }
         cx.notify();

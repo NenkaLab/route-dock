@@ -50,6 +50,7 @@ The large switch on **Home** covers every card. When it is off, running cards re
 - **Group blocks** puts the selected blocks in a named box that folds into one block. Hold Alt while dragging to move a block into or out of the box.
 - **Pass-through** collects many lines in one box, and a **Wireless pair** links two distant blocks without a line.
 - **Note** puts text on the canvas, and **Minimap** shows the whole board in a corner.
+- With **Snap to grid** on, blocks, line points and notes keep to the grid as you drag them.
 
 ## Reuse blocks
 
@@ -211,6 +212,7 @@ The web app is RouteDock's window in a browser. It needs the app lock and a web 
 - To reach it from the internet, choose **Open port** in the **Router port** row and use the address shown. The router needs UPnP and a public address. The port closes when RouteDock quits.
 - **Certificate for other devices** shows the sign-in page only to devices with a file made here.
 - **My account** in the browser changes the password and adds a two-step code or a passkey. Passkeys need a domain and a trusted certificate.
+- People who have the canvas open see each other's pointers. Click a circle at the top left to go to that pointer, or right-click it to follow it. The PC's window can also **Lock editing** for somebody, on all devices of that account, or **Sign them out**.
 - Saved passwords and keys are never sent to the browser.
 
 # Automation

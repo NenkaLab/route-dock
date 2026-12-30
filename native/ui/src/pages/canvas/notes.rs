@@ -17,7 +17,7 @@ use serde_json::json;
 use super::{CanvasPage, FAR, groups, map_color};
 use crate::{
     canvas::{
-        board::Node,
+        board::{Node, on_grid},
         geom::{P, Rect},
         notes::{self, MAP_H, MAP_W, Map, NOTE_H, NOTE_W, Note},
         stack::Layer,
@@ -136,16 +136,27 @@ impl CanvasPage {
         false
     }
 
+    /// How far (world px) a note at `at` goes when it is dragged by `by` on screen.
+    fn note_by(&self, at: P, by: P) -> P {
+        let by = (by.0 / self.view.zoom, by.1 / self.view.zoom);
+        if !self.snap {
+            return by;
+        }
+        let to = on_grid((at.0 + by.0, at.1 + by.1));
+        (to.0 - at.0, to.1 - at.1)
+    }
+
     /// The button came up: a moved note goes where it was let go. Whether a note or the minimap was held.
     pub(super) fn notes_pointer_up(&mut self, s: P) -> bool {
         let held = self.notes.map_held;
         self.notes.map_held = false;
         let Some((id, from, _)) = self.notes.drag.take() else { return held };
-        let z = self.view.zoom;
-        let by = ((s.0 - from.0) / z, (s.1 - from.1) / z);
-        if by.0.abs() + by.1.abs() < 1.0 {
+        let by = (s.0 - from.0, s.1 - from.1);
+        if by.0.abs() + by.1.abs() < self.view.zoom {
             return true;
         }
+        let Some(at) = self.notes.list.iter().find(|n| n.id == id).map(|n| (n.x, n.y)) else { return true };
+        let by = self.note_by(at, by);
         if let Some(n) = self.notes.list.iter_mut().find(|n| n.id == id) {
             n.x += by.0;
             n.y += by.1;
@@ -170,7 +181,10 @@ impl CanvasPage {
         let mut out = Vec::new();
         for n in &self.notes.list {
             let by = match &self.notes.drag {
-                Some((id, _, by)) if *id == n.id => *by,
+                Some((id, _, by)) if *id == n.id && *by != (0.0, 0.0) => {
+                    let by = self.note_by((n.x, n.y), *by);
+                    (by.0 * z, by.1 * z)
+                }
                 _ => (0.0, 0.0),
             };
             let (x, y) = (n.x + NOTE_W / 2.0 + by.0 / z, n.y + NOTE_H / 2.0 + by.1 / z);
@@ -289,6 +303,7 @@ impl CanvasPage {
     /// Brings the world point under screen point `s` on the minimap to the middle of the view.
     fn map_look(&mut self, s: P) {
         let Some(m) = self.map() else { return };
+        self.follow_none();
         let o = self.map_corner();
         let p = (s.0 - o.0, s.1 - o.1);
         let p = (p.0.clamp(0.0, MAP_W), p.1.clamp(0.0, MAP_H));
@@ -306,6 +321,18 @@ impl CanvasPage {
         let on = self.notes.minimap;
         if self.core.is_some() && self.from_core {
             self.core.as_ref().inspect(|c| c.send(&json!({"cmd": "canvas_minimap", "on": on})));
+        }
+    }
+
+    pub fn set_snap(&mut self, on: bool) {
+        self.snap = on;
+    }
+
+    pub(super) fn toggle_snap(&mut self) {
+        self.snap = !self.snap;
+        if self.core.is_some() && self.from_core {
+            let on = self.snap;
+            self.core.as_ref().inspect(|c| c.send(&json!({"cmd": "canvas_snap", "on": on})));
         }
     }
 

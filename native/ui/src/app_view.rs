@@ -339,6 +339,12 @@ impl AppView {
                 cx.notify();
             });
         }
+        if let Some(on) = v["values"]["canvas_snap"].as_bool() {
+            self.canvas.update(cx, |p, cx| {
+                p.set_snap(on);
+                cx.notify();
+            });
+        }
     }
 
     /// The user closes the window (the core closing it, or Ctrl+Q, is not that): its place is kept, and the whole app
@@ -807,6 +813,8 @@ impl AppView {
                     cx.notify();
                 });
             }
+            "people" => self.canvas.update(cx, |p, cx| p.core_people(v, cx)),
+            "pointer" => self.canvas.update(cx, |p, cx| p.core_pointer(v, cx)),
             "snippets" => self.canvas.update(cx, |p, _| p.core_snippets(&v["list"])),
             "prefabs" => self.canvas.update(cx, |p, _| p.core_prefabs(&v["list"])),
             "rule_test" | "link_check" => self.canvas.update(cx, |p, cx| p.inspect_answer(v, cx)),
@@ -1137,6 +1145,8 @@ impl Render for AppView {
         self.apply_editor_in(window, cx);
         let c = *Theme::colors(cx);
         let hidden = self.awaiting_core || self.lock.read(cx).locked();
+        let on_canvas = !hidden && self.page == CANVAS_PAGE;
+        self.canvas.update(cx, |p, _| p.be_here(on_canvas));
         let width = f32::from(window.viewport_size().width);
         let class = SizeClass::of(width);
         let nav_kind = class.nav();
@@ -1449,10 +1459,14 @@ fn connect_core(
                                 p.core_add_menu(&v["add_menu"]);
                                 p.core_latency(&v["latency"]);
                                 p.core_steps(&v);
+                                p.people_again();
                             }
                             // (the minimap as the user left it)
                             if let Some(on) = v["settings"]["values"]["canvas_minimap"].as_bool() {
                                 p.set_minimap(on);
+                            }
+                            if let Some(on) = v["settings"]["values"]["canvas_snap"].as_bool() {
+                                p.set_snap(on);
                             }
                             cx.notify();
                         })

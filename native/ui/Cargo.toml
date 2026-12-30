@@ -49,7 +49,7 @@ gpui_platform_web = { version = "0.3", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["CompositionEvent", "Crypto", "CryptoKey", "CryptoKeyPair", "Document", "Element", "Event", "EventTarget", "HtmlTextAreaElement",
-    "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Location", "MessageEvent", "Navigator", "NodeList", "Performance", "Response", "Storage", "StorageEvent", "SubtleCrypto", "WebSocket", "Window",
+    "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "Location", "MessageEvent", "Navigator", "NodeList", "Performance", "PointerEvent", "Response", "Storage", "StorageEvent", "SubtleCrypto", "WebSocket", "Window",
     "console"] }
 
 [target.'cfg(windows)'.dependencies]

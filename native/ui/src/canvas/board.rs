@@ -15,6 +15,15 @@ use super::bends::Bent;
 use super::geom::{P, Rect, Route, Shape, Stretch, View};
 use super::groups::{Group, GroupOp, HEAD as HEADER, STANDIN};
 
+/// between the grid's dots (world units)
+pub const GRID: f32 = 24.0;
+
+/// The dot of the grid nearest to `p`.
+pub fn on_grid(p: P) -> P {
+    let near = |v: f32| (v / GRID).round() * GRID;
+    (near(p.0), near(p.1))
+}
+
 pub const NODE_W: f32 = 240.0;
 pub const HEAD: f32 = 64.0;
 pub const LANE: f32 = 32.0;
@@ -417,6 +426,8 @@ pub struct Board {
     /// the group whose header was pressed last (drawn selected; its menu)
     pub selected_group: Option<usize>,
     pub(super) alt: bool,
+    /// what is dragged keeps to the grid
+    pub snap: bool,
     /// the open groups' boxes as they were when the blocks being moved were picked up
     pub(super) homes: Option<Vec<Option<Rect>>>,
 }
@@ -442,6 +453,7 @@ impl Default for Board {
             selected_group: None,
             alt: false,
             homes: None,
+            snap: false,
         }
     }
 }
@@ -684,14 +696,27 @@ impl Board {
                 *last = s;
             }
             Gesture::Move { last, moved } => {
-                let (dx, dy) = (w.0 - last.0, w.1 - last.1);
-                *last = w;
+                let mut by = (w.0 - last.0, w.1 - last.1);
+                if self.snap {
+                    // (the top left of all that moves: the blocks keep their places among each other)
+                    let picked = || self.nodes.iter().filter(|n| self.selected.contains(&n.id));
+                    let at = (picked().map(|n| n.x).reduce(f32::min), picked().map(|n| n.y).reduce(f32::min));
+                    if let (Some(x), Some(y)) = at {
+                        let to = on_grid((x + by.0, y + by.1));
+                        by = (to.0 - x, to.1 - y);
+                    }
+                    if by == (0.0, 0.0) {
+                        return;
+                    }
+                }
+                // (what the grid held back is made up for once the pointer is far enough)
+                *last = (last.0 + by.0, last.1 + by.1);
                 if !*moved {
                     *moved = true;
                     self.homes = Some(self.boxes());
                     self.save();
                 }
-                self.move_selected(dx, dy);
+                self.move_selected(by.0, by.1);
             }
             Gesture::Wire { from, .. } => {
                 let from = *from;
@@ -1196,6 +1221,30 @@ mod tests {
         b.connect((card, 0), (out, 0));
         assert_eq!(b.links.len(), 1, "the card's output now leads to the outbound only");
         assert_eq!(b.links[0].to, (out, 0));
+    }
+
+    #[test]
+    fn blocks_dragged_with_the_grid_on_stay_on_it_together() {
+        let (mut b, card, r, _) = board();
+        b.nodes[0].x = 5.0;
+        b.snap = true;
+        b.selected = [card, r].into();
+        let mut v = View { pan: (30.0, -10.0), zoom: 0.5 };
+        let at = |x: f32, y: f32| V.to_screen((x, y));
+        let from = v.to_screen(at(125.0, 30.0));
+        b.press(from, &v, Button::Left, NO);
+        // (small steps add up)
+        for i in 1..=50 {
+            b.drag((from.0 + i as f32, from.1 + i as f32 * 0.5), &mut v);
+            let n = b.node(card).unwrap();
+            assert_eq!((n.x, n.y), on_grid((n.x, n.y)), "{i}");
+            assert_eq!(b.node(r).unwrap().x - n.x, 395.0);
+        }
+        // (100 and 50 to the right and down)
+        assert_eq!((b.node(card).unwrap().x, b.node(card).unwrap().y), (96.0, 48.0));
+        b.release((from.0 + 50.0, from.1 + 25.0), &v, NO);
+        assert!(b.undo());
+        assert_eq!(b.node(card).unwrap().x, 5.0);
     }
 
     #[test]
