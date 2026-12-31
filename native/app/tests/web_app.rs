@@ -1134,6 +1134,23 @@ fn a_certificate_with_records_by_hand_is_only_reminded_of() {
     let v = app.values();
     assert_eq!((&v["web_ui_acme_challenge"], &v["web_ui_acme_records"]), (&json!(2), &json!([])));
     assert_eq!(v["web_ui_acme_status"], "", "nothing is asked for by itself");
+
+    // a service's key is kept sealed and not told, and another service's is not sent to it
+    let key = routedock_core::util::random_hex(12);
+    app.set(&[
+        ("web_ui_acme_dns", json!(1)),
+        ("web_ui_acme_route53_secret", json!(key)),
+        ("web_ui_acme_desec_token", json!(key)),
+        ("web_ui_acme_challenge", json!(1)),
+    ]);
+    let v = app.values();
+    let kept = ["web_ui_acme_cf_token", "web_ui_acme_route53_secret", "web_ui_acme_desec_token"];
+    assert_eq!(v["web_ui_acme_kept"], json!(kept));
+    let file = std::fs::read_to_string(app.home.join("config.json")).unwrap();
+    assert!(!v.to_string().contains(&key) && !file.contains(&key));
+    app.confirmed(json!({"cmd": "web_ui_acme_issue"}), &USER);
+    let said = app.pc_expect(is("error"))["message"].clone();
+    assert_eq!(said, "Amazon Route 53: enter the Access key ID");
     app.end();
 }
 

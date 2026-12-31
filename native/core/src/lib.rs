@@ -13,6 +13,7 @@ pub mod colors;
 pub mod config;
 pub mod dashcert;
 pub mod dns;
+pub mod dnsservices;
 pub mod edit;
 pub mod firewall;
 pub mod form;

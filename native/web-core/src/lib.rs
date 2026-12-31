@@ -20,6 +20,9 @@ pub mod colors;
 #[path = "../../core/src/theme.rs"]
 pub mod theme;
 
+#[path = "../../core/src/dnsservices.rs"]
+pub mod dnsservices;
+
 #[path = "../../core/src/zones.rs"]
 pub mod zones;
 

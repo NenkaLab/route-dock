@@ -2,8 +2,10 @@
 //! are those of the web dashboard, which had them first.)
 
 use super::*;
+use routedock_core::acme::dns::Api;
 use routedock_core::acme::{Challenge, Order, Step, Txt, UnboundedSender, days_left, domains, due, unbounded_channel};
 use routedock_core::dashcert::{self, CertInfo};
+use routedock_core::dnsservices::{SERVICES, service as service_of};
 use routedock_core::wipe::Wiped;
 
 /// how often the Let's Encrypt certificate's date is looked at; after a failed renewal, when to try again
@@ -102,7 +104,11 @@ impl Controller {
         }
         m.insert("web_ui_tls".into(), json!(index(&config::WEB_TLS, &g["web_ui_tls"])));
         m.insert("web_ui_acme_challenge".into(), json!(index(&config::ACME_CHECKS, &g["web_ui_acme_challenge"])));
-        m.insert("web_ui_acme_cf_set".into(), json!(!g["web_ui_acme_cf_token"].as_str().unwrap_or("").is_empty()));
+        let service = SERVICES.iter().position(|s| g["web_ui_acme_dns"] == s.code);
+        m.insert("web_ui_acme_dns".into(), json!(service.unwrap_or(0)));
+        let keys = SERVICES.iter().flat_map(|s| s.keys()).map(|(k, _)| k);
+        let kept: Vec<&str> = keys.filter(|k| g[*k].as_str().is_some_and(|v| !v.is_empty())).collect();
+        m.insert("web_ui_acme_kept".into(), json!(kept));
         let shown = self.web_app_cert_info();
         let mut cert = shown.map(cert_text).unwrap_or_default();
         if let Some(h3) = self.web_app_h3() {
@@ -149,11 +155,16 @@ impl Controller {
             g.insert(k.into(), json!(vals[k] == json!(true)));
         }
         g.insert("web_ui_acme_challenge".into(), json!(challenge));
-        // (a token typed in replaces the saved one, sealed to this user; an empty field keeps it)
-        let token = Wiped::from(text("web_ui_acme_cf_token"));
-        if !token.is_empty() {
-            let sealed = routedock_core::secret::protect(&token).map_err(|e| format!("{e:?}"))?;
-            g.insert("web_ui_acme_cf_token".into(), json!(sealed));
+        let service = vals["web_ui_acme_dns"].as_u64().unwrap_or(0) as usize;
+        let service = SERVICES.get(service).unwrap_or(&SERVICES[0]);
+        g.insert("web_ui_acme_dns".into(), json!(service.code));
+        // (a key typed in replaces the saved one, sealed to this user; an empty field keeps it)
+        for (k, _) in SERVICES.iter().flat_map(|s| s.keys()) {
+            let key = Wiped::from(text(k));
+            if !key.is_empty() {
+                let sealed = routedock_core::secret::protect(&key).map_err(|e| format!("{e:?}"))?;
+                g.insert(k.into(), json!(sealed));
+            }
         }
         Ok(())
     }
@@ -172,12 +183,17 @@ impl Controller {
             return Err(tr("Agree to Let's Encrypt's terms first"));
         }
         let challenge = if g["web_ui_acme_challenge"] == "dns" {
-            let sealed = g["web_ui_acme_cf_token"].as_str().unwrap_or("");
-            let token = routedock_core::secret::unprotect(sealed).unwrap_or_default();
-            if token.is_empty() {
-                return Err(tr("Enter the Cloudflare API token"));
-            }
-            Challenge::Cloudflare(token.into())
+            let service = g["web_ui_acme_dns"].as_str().and_then(service_of);
+            let service = service.unwrap_or(&SERVICES[0]);
+            let key = |(k, label): (&str, &str)| {
+                let key = routedock_core::secret::unprotect(g[k].as_str().unwrap_or("")).unwrap_or_default();
+                let missing = || tr("{service}: enter the {key}");
+                (!key.is_empty())
+                    .then(|| Wiped::from(key))
+                    .ok_or_else(|| missing().replace("{service}", service.name).replace("{key}", &tr(label)))
+            };
+            let id = service.id.map(key).transpose()?.unwrap_or_default();
+            Challenge::Dns(Api::new(service.code, id, key(service.secret)?))
         } else if g["web_ui_acme_challenge"] == "manual" {
             Challenge::ByHand
         } else {

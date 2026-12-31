@@ -1178,7 +1178,7 @@ fn fake_settings(lang: &str) -> Value {
         "sub_serve": false, "sub_serve_port": 8891, "sub_serve_url": "", "web_app_remote": false, "web_ui_tls": 0,
         "web_ui_cert_names": "", "web_ui_cert_days": 825, "web_ui_cert_file": "", "web_ui_key_file": "",
         "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": 0,
-        "web_ui_acme_cf_set": false, "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true,
+        "web_ui_acme_dns": 0, "web_ui_acme_kept": [], "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true,
         "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false, "web_ui_acme_status": "", "web_ui_acme_records": [],
         "web_ui_cert": ""});
     for (k, v) in remote.as_object().unwrap() {
@@ -1186,7 +1186,7 @@ fn fake_settings(lang: &str) -> Value {
     }
     // (--https: the web app for other devices, with Let's Encrypt, all of it set; --by-hand: with DNS records of the user's)
     if std::env::args().any(|a| a == "--https") {
-        for k in ["web_app_remote", "web_ui_acme_tos", "web_ui_acme_cf_set"] {
+        for k in ["web_app_remote", "web_ui_acme_tos"] {
             all["values"][k] = json!(true);
         }
         all["values"]["web_ui_tls"] = json!(3);
@@ -1200,12 +1200,14 @@ fn fake_settings(lang: &str) -> Value {
 /// The remote access part of a save (controller/https.rs `https_save`): nothing is opened, the address is made up, a
 /// token is forgotten at once.
 fn fake_remote_save(values: &mut Value) {
-    let token = values["web_ui_acme_cf_token"].as_str().is_some_and(|t| !t.is_empty());
     let map = values.as_object_mut().unwrap();
-    map.remove("web_ui_acme_cf_token");
-    if token {
-        values["web_ui_acme_cf_set"] = json!(true);
+    let mut kept = map.get("web_ui_acme_kept").and_then(Value::as_array).cloned().unwrap_or_default();
+    for (k, _) in routedock_core::dnsservices::SERVICES.iter().flat_map(|s| s.keys()) {
+        if map.remove(k).is_some_and(|t| t != json!("")) && !kept.contains(&json!(k)) {
+            kept.push(json!(k));
+        }
     }
+    values["web_ui_acme_kept"] = json!(kept);
     fake_addresses(values, 1);
 }
 
