@@ -1111,6 +1111,33 @@ fn router() -> Maps {
 }
 
 #[test]
+fn a_certificate_with_records_by_hand_is_only_reminded_of() {
+    let mut app = App::start("by-hand");
+    app.lock();
+    app.web_on();
+    let (cert, key) = routedock_core::dashcert::make_self_signed(&["a.example".into()], 10).unwrap();
+    let (c, k) = routedock_core::dashcert::own_paths(&app.home.join("certs"), "acme");
+    std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+    std::fs::write(&c, &cert).unwrap();
+    routedock_core::tls::write_key(&k, &key).unwrap();
+    app.set(&[
+        ("web_app_remote", json!(true)),
+        ("web_ui_tls", json!(3)),
+        ("web_ui_acme_challenge", json!(2)),
+        ("web_ui_acme_auto_renew", json!(true)),
+        ("web_ui_acme_renew_days", json!(30)),
+        ("web_ui_acme_tos", json!(true)),
+    ]);
+    app.pc_expect(|v| {
+        v["ev"] == "info" && v["message"].as_str().is_some_and(|m| m.contains("the certificate runs out"))
+    });
+    let v = app.values();
+    assert_eq!((&v["web_ui_acme_challenge"], &v["web_ui_acme_records"]), (&json!(2), &json!([])));
+    assert_eq!(v["web_ui_acme_status"], "", "nothing is asked for by itself");
+    app.end();
+}
+
+#[test]
 fn other_devices_need_https_and_its_certificate() {
     let lan = routedock_core::wg::local_lan_ip();
     if lan.starts_with("127.") {

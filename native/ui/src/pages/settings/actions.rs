@@ -119,6 +119,8 @@ impl SettingsPage {
             Do::CheckUpdate => self.send(json!({"cmd": "update_check"})),
             Do::ShowUpdate => self.show_update(cx),
             Do::GetCert => self.send(json!({"cmd": "web_ui_acme_issue"})),
+            Do::CheckCert => self.send(json!({"cmd": "web_ui_acme_check"})),
+            Do::CancelCert => self.send(json!({"cmd": "web_ui_acme_cancel"})),
             Do::ReadCert => self.send(json!({"cmd": "web_ui_cert_read", "path": self.settings.cert_to_read()})),
             Do::WebAppOff => self.send(json!({"cmd": "web_app", "on": false})),
             Do::WebAppSignOut => self.send(json!({"cmd": "web_app_sign_out"})),

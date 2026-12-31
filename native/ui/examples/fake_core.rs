@@ -1179,17 +1179,19 @@ fn fake_settings(lang: &str) -> Value {
         "web_ui_cert_names": "", "web_ui_cert_days": 825, "web_ui_cert_file": "", "web_ui_key_file": "",
         "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": 0,
         "web_ui_acme_cf_set": false, "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true,
-        "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false, "web_ui_acme_status": "", "web_ui_cert": ""});
+        "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false, "web_ui_acme_status": "", "web_ui_acme_records": [],
+        "web_ui_cert": ""});
     for (k, v) in remote.as_object().unwrap() {
         all["values"][k] = v.clone();
     }
-    // (--https: the web app for other devices, with Let's Encrypt, all of it set)
+    // (--https: the web app for other devices, with Let's Encrypt, all of it set; --by-hand: with DNS records of the user's)
     if std::env::args().any(|a| a == "--https") {
         for k in ["web_app_remote", "web_ui_acme_tos", "web_ui_acme_cf_set"] {
             all["values"][k] = json!(true);
         }
         all["values"]["web_ui_tls"] = json!(3);
-        all["values"]["web_ui_acme_challenge"] = json!(1);
+        let by_hand = std::env::args().any(|a| a == "--by-hand");
+        all["values"]["web_ui_acme_challenge"] = json!(if by_hand { 2 } else { 1 });
         fake_addresses(&mut all["values"], 1);
     }
     all
@@ -1236,6 +1238,22 @@ fn fake_remote(cmd: &str, v: &Value, settings: &mut Value, send: &(impl Fn(Value
         "web_ui_cert_read" => {
             send(json!({"ev": "web_cert", "text": format!("example.com · until 2027-03-01 (68 days) {}", v["path"])}));
             return;
+        }
+        "web_ui_acme_issue" if values["web_ui_acme_challenge"] == json!(2) => {
+            values["web_ui_acme_status"] =
+                json!(routedock_core::i18n::tr("Add the TXT records below to the domain's DNS, then press Check"));
+            values["web_ui_acme_records"] = json!([
+                {"name": "_acme-challenge.example.com", "value": "gfj9Xq-Rg85nM_made_up_value_one_ZKmPqRsTuVw"},
+                {"name": "_acme-challenge.example.com", "value": "Lb3Qz-Vt02pK_made_up_value_two_XyNoWaBcDeF"}]);
+        }
+        "web_ui_acme_check" => {
+            let said = routedock_core::i18n::tr(
+                "{n} of the DNS records cannot be seen yet. It can take from minutes to an hour: check again later",
+            );
+            values["web_ui_acme_status"] = json!(said.replace("{n}", "1"));
+        }
+        "web_ui_acme_cancel" => {
+            (values["web_ui_acme_status"], values["web_ui_acme_records"]) = (json!(""), json!([]));
         }
         "web_ui_acme_issue" => {
             let send = send.clone();

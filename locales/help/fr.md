@@ -207,7 +207,7 @@ L'application web est la fenêtre de RouteDock dans un navigateur. Elle demande 
 
 4. Pour l'ouvrir sur un téléphone ou un autre PC, choisissez un certificat sous **HTTPS** et activez **Autres appareils**.
 
-- Avec un certificat auto-signé, le navigateur avertit à la première visite. Avec un domaine, Let's Encrypt fournit un certificat reconnu et le renouvelle.
+- Avec un certificat auto-signé, le navigateur avertit à la première visite. Avec un domaine, Let's Encrypt fournit un certificat reconnu et le renouvelle. Si vous ajoutez les enregistrements DNS manuellement, un rappel de renouvellement s'affiche à la place.
 - **Appareils enregistrés uniquement** fait attendre un nouvel appareil jusqu'à votre accord.
 - **Uniquement les appareils connectés à une carte** n'accepte que les appareils déjà connectés à une carte de ce PC.
 - Sous Windows, la ligne **Pare-feu Windows** indique si les autres appareils sont autorisés. Vous pouvez y accorder ou retirer l'autorisation.

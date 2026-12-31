@@ -207,7 +207,7 @@ The web app is RouteDock's window in a browser. It needs the app lock and a web 
 
 4. To open it from a phone or another PC, choose a certificate under **HTTPS** and turn on **Other devices**.
 
-- With a self-signed certificate, browsers warn at the first visit. With a domain, Let's Encrypt gets a trusted certificate and renews it.
+- With a self-signed certificate, browsers warn at the first visit. With a domain, Let's Encrypt gets a trusted certificate and renews it. If you add the DNS records by hand, it reminds you to renew instead.
 - **Only registered devices** makes a new device wait until you approve it.
 - **Only devices connected to a card** accepts only devices already connected to a card on this PC.
 - On Windows, the **Windows Firewall** row shows whether other devices are let in, and allows them or stops allowing them.
