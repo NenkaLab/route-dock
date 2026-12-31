@@ -660,6 +660,7 @@ impl Controller {
         }
         let old = std::mem::replace(&mut self.glob, config::validate_global(&Value::Object(global)));
         self.renew_lost_addresses();
+        self.acme_saved();
         *self.shared_glob.locked() = self.glob.clone();
         self.graph = g;
         self.prefabs_catch_up();

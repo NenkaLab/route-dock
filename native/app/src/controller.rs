@@ -2001,6 +2001,7 @@ impl Controller {
         let to_file = self.glob["log_to_file"] == json!(true);
         self.apply_file_logging(to_file);
         self.apply_subserve();
+        self.acme_saved();
         self.apply_webapp();
         let mut pending = vec![];
         if self.glob["ui_scale"] != old["ui_scale"] {

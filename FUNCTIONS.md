@@ -239,7 +239,7 @@ Block의 거부 방식:
 - 비밀번호는 서버로 보내지 않습니다(OPAQUE). 계정마다 2단계 코드와 패스키를 추가합니다.
 - 가입 신청, 기기 등록, 임시 승인(30분, 1시간, 4시간), 기기 인증서(`.p12`, 1년)를 선택해서 켭니다.
 - 앱 잠금의 자동 잠금 시간(꺼져 있으면 30분) 동안 쓰지 않거나 12시간이 지나면 로그아웃됩니다.
-- 인증서: 자체 서명, 파일(PEM), Let's Encrypt(HTTP 또는 Cloudflare DNS).
+- 인증서: 자체 서명, 파일(PEM), Let's Encrypt(HTTP, DNS 서비스 API 또는 직접 등록하는 DNS. API: Cloudflare·Route 53·deSEC·DigitalOcean·DuckDNS·Gandi·Hetzner·Porkbun. 직접 등록은 자동 갱신 대신 만료 전 알림).
 - 웹에서는 저장된 비밀번호 보기, 루틴 편집, 앱 잠금과 웹 앱 설정, 이 PC의 파일 접근, 업데이트를 할 수 없습니다.
 
 설계와 보안 규칙은 [docs/design/web-app.md](docs/design/web-app.md)에 있습니다.

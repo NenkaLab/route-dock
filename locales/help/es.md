@@ -207,7 +207,7 @@ La aplicación web es la ventana de RouteDock en un navegador. Necesita el bloqu
 
 4. Para abrirla desde un teléfono u otro PC, elige un certificado en **HTTPS** y activa **Otros dispositivos**.
 
-- Con un certificado autofirmado, el navegador avisa en la primera visita. Con un dominio, Let's Encrypt obtiene un certificado de confianza y lo renueva.
+- Con un certificado autofirmado, el navegador avisa en la primera visita. Con un dominio, Let's Encrypt obtiene un certificado de confianza y lo renueva. Si añades los registros DNS de forma manual, en su lugar te avisa para renovarlo.
 - **Solo dispositivos registrados** hace esperar a un dispositivo nuevo hasta que lo apruebes.
 - **Solo dispositivos conectados a una tarjeta** acepta únicamente dispositivos ya conectados a una tarjeta de este PC.
 - En Windows, la fila **Firewall de Windows** muestra si otros dispositivos tienen permitido el acceso. Ahí lo permites o dejas de permitirlo.

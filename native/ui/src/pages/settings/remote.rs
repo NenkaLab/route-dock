@@ -45,6 +45,21 @@ impl SettingsPage {
             .actions([Some(copy), qr, Some(new)].into_iter().flatten())
     }
 
+    pub(super) fn copied(&self, row: Row, n: usize, cx: &Context<Self>) -> ListItem {
+        let label = format!("{}: {}", tr("Copy"), row.label);
+        let text = row.desc.clone();
+        let copy = IconButton::new(format!("copy-{}-{n}", row.key), "content_copy", label).on_click(cx.listener(
+            move |_, _, _, cx| {
+                cx.emit(Tell(json!({"ev": "show_text", "text": text})));
+            },
+        ));
+        ListItem::new(format!("set-{}-{n}", row.key), row.label)
+            .mark(self.find.mark(row.key))
+            .wrap()
+            .supporting(row.desc)
+            .actions([copy])
+    }
+
     /// A browser that is signed in to the web app.
     pub(super) fn browser(&self, row: Row, id: String, cx: &Context<Self>) -> ListItem {
         let out = IconButton::new(format!("out-{id}"), "logout", format!("{}: {}", tr("Sign out"), row.label));

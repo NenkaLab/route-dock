@@ -1,18 +1,19 @@
 //! Settings > Remote access: the web app (its address, HTTPS, accounts, devices) and the subscription other devices
 //! read, as rows. What the core keeps of a token is only that there is one.
 
-use routedock_core::{i18n::tr, log::local_minute};
+use routedock_core::{dnsservices::SERVICES, i18n::tr, log::local_minute};
 use serde_json::{Value, json};
 
 use super::{Do, Kind, Row, Section, Settings};
-
-/// The values typed in to be kept by the core and never sent back.
-pub const SECRETS: [&str; 1] = ["web_ui_acme_cf_token"];
 
 /// "web_ui_tls": where the certificate comes from
 const SELF_SIGNED: u64 = 1;
 const FILES: u64 = 2;
 const LETS_ENCRYPT: u64 = 3;
+
+/// "web_ui_acme_challenge"
+const DNS_API: u64 = 1;
+const BY_HAND: u64 = 2;
 
 /// An address with a secret in it, and what makes a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,26 +272,49 @@ impl Settings {
                     row(
                         "web_ui_acme_challenge",
                         "How Let's Encrypt checks the domain",
-                        "HTTP: Let's Encrypt connects to port 80 of this PC (forward port 80 on the router). DNS: a TXT record in the domain's Cloudflare zone, no port to open",
-                        Kind::Choice(["HTTP (port 80)", "DNS (Cloudflare)"].map(tr).to_vec()),
+                        "HTTP: Let's Encrypt connects to port 80 of this PC (forward port 80 on the router). DNS: a TXT record in the domain's zone, no port to open. By hand, you add new ones for every renewal",
+                        Kind::Choice(["HTTP (port 80)", "DNS (API)", "DNS (by hand)"].map(tr).to_vec()),
                     ),
                 ]);
-                if self.value("web_ui_acme_challenge") == &json!(1) {
-                    let mut token = row(
-                        "web_ui_acme_cf_token",
-                        "Cloudflare API token",
-                        "A token that may edit the zone's DNS (Zone.DNS: Edit). It is kept encrypted for this user account",
-                        Kind::Secret,
-                    );
-                    if self.core["values"]["web_ui_acme_cf_set"] == json!(true) {
-                        token.desc = format!("{} · {}", tr("Saved (type to replace)"), token.desc);
+                if self.value("web_ui_acme_challenge") == &json!(DNS_API) {
+                    let names = SERVICES.iter().map(|s| s.name.to_string()).collect();
+                    rows.push(row(
+                        "web_ui_acme_dns",
+                        "DNS service",
+                        "The service that has the domain's DNS",
+                        Kind::Choice(names),
+                    ));
+                    let at = self.value("web_ui_acme_dns").as_u64().unwrap_or(0) as usize;
+                    let service = SERVICES.get(at).unwrap_or(&SERVICES[0]);
+                    let kept = &self.core["values"]["web_ui_acme_kept"];
+                    for (key, label) in service.keys() {
+                        let mut key = row(key, label, "", Kind::Secret);
+                        // (said once, under the last)
+                        if key.key == service.secret.0 {
+                            key.desc = format!(
+                                "{} · {}",
+                                tr(service.about),
+                                tr("It is kept encrypted for this user account")
+                            );
+                        }
+                        if kept.as_array().is_some_and(|k| k.contains(&json!(key.key))) {
+                            let saved = tr("Saved (type to replace)");
+                            key.desc = if key.desc.is_empty() { saved } else { format!("{saved} · {}", key.desc) };
+                        }
+                        rows.push(key);
                     }
-                    rows.push(token);
                 }
                 let mut get = row("web_ui_acme_get", "Get certificate now", "", Kind::Do(Do::GetCert));
                 // (it asks for what the core has, not for what is typed here)
                 get.enabled = !self.changed() && on("web_ui_acme_tos");
                 get.desc = if self.changed() { tr("Apply the settings first") } else { told("web_ui_acme_status") };
+                let by_hand = self.value("web_ui_acme_challenge") == &json!(BY_HAND);
+                let records = self.core["values"]["web_ui_acme_records"].as_array().map_or(&[][..], Vec::as_slice);
+                if !records.is_empty() {
+                    // (for the certificate already asked for, whatever is typed here since)
+                    get = row("web_ui_acme_get", "Add the DNS records", "", Kind::Do(Do::CheckCert));
+                    get.desc = told("web_ui_acme_status");
+                }
                 rows.extend([
                     row(
                         "web_ui_acme_tos",
@@ -299,15 +323,36 @@ impl Settings {
                         Kind::Switch,
                     ),
                     get,
+                ]);
+                for (i, r) in records.iter().enumerate() {
+                    let text = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                    if i == 0 || records[i - 1]["name"] != r["name"] {
+                        rows.push(Row { desc: text("name"), ..row("web_ui_acme_txt_name", "TXT name", "", Kind::Copy(i)) });
+                    }
+                    rows.push(Row { desc: text("value"), ..row("web_ui_acme_txt_value", "TXT value", "", Kind::Copy(i)) });
+                }
+                if !records.is_empty() {
+                    rows.push(row("web_ui_acme_cancel", "Stop getting the certificate", "", Kind::Do(Do::CancelCert)));
+                }
+                rows.extend([
                     row(
                         "web_ui_acme_staging",
                         "Test service",
                         "Let's Encrypt's staging service: for trying the setup; browsers do not trust its certificates",
                         Kind::Switch,
                     ),
-                    row("web_ui_acme_auto_renew", "Renew automatically", "", Kind::Switch),
                 ]);
-                if on("web_ui_acme_auto_renew") {
+                if by_hand {
+                    rows.push(row(
+                        "web_ui_acme_renew_days",
+                        "Renewal reminder (days)",
+                        "Reminds you once a day when the certificate runs out within this many days",
+                        Kind::Number { min: 1, max: 60 },
+                    ));
+                } else {
+                    rows.push(row("web_ui_acme_auto_renew", "Renew automatically", "", Kind::Switch));
+                }
+                if !by_hand && on("web_ui_acme_auto_renew") {
                     let mut days = row(
                         "web_ui_acme_renew_days",
                         "Days",
@@ -340,7 +385,7 @@ impl Settings {
 
     /// Whether `key` is typed in only, and never sent back by the core.
     pub fn is_secret(key: &str) -> bool {
-        SECRETS.contains(&key)
+        SERVICES.iter().flat_map(|s| s.keys()).any(|(k, _)| k == key)
     }
 
     /// The save was sent: once the core has it, what was typed as a secret goes.
@@ -452,6 +497,24 @@ mod tests {
     }
 
     #[test]
+    fn each_dns_service_has_its_own_key() {
+        let mut told = core();
+        (told["values"]["web_ui_tls"], told["values"]["web_ui_acme_challenge"]) = (json!(LETS_ENCRYPT), json!(DNS_API));
+        told["values"]["web_ui_acme_kept"] = json!(["web_ui_acme_cf_token"]);
+        let mut s = from_core();
+        s.read(&told);
+        let saved = tr("Saved (type to replace)");
+        for (i, service) in SERVICES.iter().enumerate() {
+            s.set("web_ui_acme_dns", json!(i));
+            let rows = s.https();
+            let secrets: Vec<_> = rows.iter().filter(|r| r.kind == Kind::Secret).collect();
+            assert!(secrets.iter().map(|r| r.key).eq(service.keys().map(|(k, _)| k)), "{}", service.name);
+            assert!(secrets.iter().all(|r| Settings::is_secret(r.key)));
+            assert_eq!(secrets.iter().any(|r| r.desc.starts_with(&saved)), i == 0, "{}", service.name);
+        }
+    }
+
+    #[test]
     fn a_certificate_is_asked_for_with_what_is_saved() {
         let mut s = from_core();
         s.set("web_ui_tls", json!(LETS_ENCRYPT));
@@ -464,6 +527,26 @@ mod tests {
         assert!(!has(&s, "web_ui_acme_cf_token"));
         s.set("web_ui_acme_challenge", json!(1));
         assert!(has(&s, "web_ui_acme_cf_token"));
+    }
+
+    #[test]
+    fn records_to_add_by_hand_are_shown_until_they_are_found() {
+        let mut told = core();
+        (told["values"]["web_ui_tls"], told["values"]["web_ui_acme_challenge"]) = (json!(LETS_ENCRYPT), json!(BY_HAND));
+        let mut s = from_core();
+        s.read(&told);
+        let kind = |s: &Settings| s.row(Tab::Remote, "web_ui_acme_get").unwrap().kind;
+        assert!(!has(&s, "web_ui_acme_cf_token") && !has(&s, "web_ui_acme_auto_renew"));
+        assert!(has(&s, "web_ui_acme_renew_days") && !has(&s, "web_ui_acme_txt_name"));
+        assert_eq!(kind(&s), Kind::Do(Do::GetCert));
+        let name = "_acme-challenge.a.example";
+        told["values"]["web_ui_acme_records"] = json!([{"name": name, "value": "v1"}, {"name": name, "value": "v2"}]);
+        s.read(&told);
+        assert_eq!(kind(&s), Kind::Do(Do::CheckCert));
+        assert!(has(&s, "web_ui_acme_cancel"));
+        let rows = s.https();
+        let of = |k: &str| rows.iter().filter(|r| r.key == k).map(|r| r.desc.as_str()).collect::<Vec<_>>();
+        assert_eq!((of("web_ui_acme_txt_name"), of("web_ui_acme_txt_value")), (vec![name], vec!["v1", "v2"]));
     }
 
     #[test]

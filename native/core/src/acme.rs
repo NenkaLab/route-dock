@@ -1,6 +1,7 @@
 //! A Let's Encrypt certificate for the web app (`instant-acme`): the domain must point at this PC.
 //! HTTP-01 answers Let's Encrypt on port 80 for the moment it checks (the router must forward port 80 here);
-//! DNS-01 puts a TXT record in the domain's Cloudflare zone with an API token, so no port has to be open.
+//! DNS-01 needs a TXT record in the domain's zone and no open port: put there over the API of the service that has
+//! it (dns.rs), or by the user.
 
 use crate::dashcert::{self, Pem};
 use crate::i18n::tr;
@@ -14,15 +15,35 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+pub use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+pub mod dns;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Challenge {
     Http,
-    /// a Cloudflare API token that may edit the zone's DNS
-    Cloudflare(Wiped),
+    Dns(dns::Api),
+    /// the user adds the TXT records, wherever the domain's DNS is
+    ByHand,
 }
 
-#[derive(Clone, Debug)]
+/// A TXT record Let's Encrypt looks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Txt {
+    pub name: String,
+    pub value: String,
+}
+
+/// What [`issue`] tells while it is at it.
+pub enum Step {
+    Doing(String),
+    /// the user is to add these; `issue` waits for a word on its `checks`
+    Add(Vec<Txt>),
+    /// they are there: too late to cancel
+    Seen,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Order {
     /// the names, the first one the main one ("*.example.com" needs DNS-01)
     pub domains: Vec<String>,
@@ -40,25 +61,34 @@ pub fn domains(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The certificate in `dir` runs out within `days` (or there is none)
-pub fn due(dir: &Path, days: u32) -> bool {
+/// How long the certificate in `dir` still lasts
+pub fn days_left(dir: &Path) -> Option<i64> {
     let (c, _) = dashcert::own_paths(dir, "acme");
-    std::fs::read_to_string(c)
-        .ok()
-        .and_then(|p| dashcert::info_pem(&p).ok())
-        .is_none_or(|i| i.days_left() <= days as i64)
+    let pem = std::fs::read_to_string(c).ok()?;
+    dashcert::info_pem(&pem).ok().map(|i| i.days_left())
 }
 
-/// Gets a certificate and saves it in `dir` (where [`dashcert::load`] reads it); `progress` hears each step
-pub fn issue(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> Result<Pem, String> {
+/// The certificate in `dir` runs out within `days` (or there is none)
+pub fn due(dir: &Path, days: u32) -> bool {
+    days_left(dir).is_none_or(|left| left <= days as i64)
+}
+
+/// Gets a certificate and saves it in `dir` (where [`dashcert::load`] reads it); `progress` hears each step.
+/// With [`Challenge::ByHand`], each message on `checks` says that the records are there; its sender gone cancels.
+pub fn issue(
+    order: &Order,
+    dir: &Path,
+    progress: &(dyn Fn(Step) + Sync),
+    checks: UnboundedReceiver<()>,
+) -> Result<Pem, String> {
     if order.domains.is_empty() {
         return Err(tr("Enter the domain that points at this PC"));
     }
     if order.domains.iter().any(|d| d.starts_with("*.")) && order.challenge == Challenge::Http {
-        return Err(tr("A wildcard domain needs the DNS check (Cloudflare)"));
+        return Err(tr("A wildcard domain needs the DNS check"));
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let pem = rt.block_on(run(order, dir, progress))?;
+    let pem = rt.block_on(run(order, dir, progress, checks))?;
     let (c, k) = dashcert::own_paths(dir, "acme");
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     crate::tls::write_key(&k, &pem.key).map_err(|e| e.to_string())?;
@@ -97,7 +127,13 @@ async fn account(order: &Order, dir: &Path) -> Result<Account, String> {
     Ok(a)
 }
 
-async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> Result<Pem, String> {
+async fn run(
+    order: &Order,
+    dir: &Path,
+    tell: &(dyn Fn(Step) + Sync),
+    mut checks: UnboundedReceiver<()>,
+) -> Result<Pem, String> {
+    let progress = |s: String| tell(Step::Doing(s));
     progress(tr("Let's Encrypt: signing in"));
     let account = account(order, dir).await?;
     let ids: Vec<Identifier> = order.domains.iter().map(|d| Identifier::Dns(d.clone())).collect();
@@ -105,10 +141,15 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
     // HTTP-01: the answers port 80 gives while Let's Encrypt checks; DNS-01: the records to take away after
     let answers: Arc<Mutex<HashMap<String, String>>> = Arc::default();
     let mut http80 = None;
-    let mut records: Vec<(String, String)> = vec![];
+    let mut records: Vec<dns::Added> = vec![];
+    let (mut by_hand, mut added): (Vec<Txt>, Vec<Txt>) = Default::default();
     let result = async {
-        let mut auths = o.authorizations();
-        while let Some(a) = auths.next().await {
+        for n in 0.. {
+            let mut auths = o.authorizations();
+            for _ in 0..n {
+                auths.next().await;
+            }
+            let Some(a) = auths.next().await else { break };
             let mut a = a.map_err(err)?;
             match a.status {
                 AuthorizationStatus::Pending => {}
@@ -133,21 +174,67 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
                         .insert(ch.token.clone(), ch.key_authorization().as_str().to_string());
                     ch.set_ready().await.map_err(err)?;
                 }
-                Challenge::Cloudflare(token) => {
+                Challenge::Dns(api) => {
                     let mut ch =
                         a.challenge(ChallengeType::Dns01).ok_or_else(|| tr("Let's Encrypt offers no DNS check"))?;
                     let value = ch.key_authorization().dns_value();
-                    let record = format!("_acme-challenge.{name}");
-                    progress(tr("Let's Encrypt: adding the DNS record {name}").replace("{name}", &record));
-                    let (t, r, v) = (token.clone(), record.clone(), value.clone());
-                    let (zone, id) =
-                        tokio::task::spawn_blocking(move || cloudflare_add(&t, &r, &v)).await.map_err(err)??;
-                    records.push((zone, id));
-                    progress(tr("Let's Encrypt: waiting for the DNS record to show"));
-                    let (r, v) = (record.clone(), value.clone());
-                    tokio::task::spawn_blocking(move || wait_txt(&r, &v, Duration::from_secs(180)))
-                        .await
-                        .map_err(err)??;
+                    let txt = Txt { name: format!("_acme-challenge.{name}"), value };
+                    if api.one_value() && !records.is_empty() {
+                        // (Let's Encrypt may keep the value before this one for as long)
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
+                    progress(tr("Let's Encrypt: adding the DNS record {name}").replace("{name}", &txt.name));
+                    let (to, new) = (api.clone(), txt.clone());
+                    records.push(tokio::task::spawn_blocking(move || to.add(&new)).await.map_err(err)??);
+                    if !api.one_value() {
+                        added.push(txt);
+                    } else {
+                        progress(tr("Let's Encrypt: waiting for the DNS record to show"));
+                        tokio::task::spawn_blocking(move || wait_txt(&[txt], SHOWN_WITHIN)).await.map_err(err)?;
+                        ch.set_ready().await.map_err(err)?;
+                        // (the next name's value would take this one's place before it was checked)
+                        let mut auths = o.authorizations();
+                        for _ in 0..n {
+                            auths.next().await;
+                        }
+                        if let Some(Ok(mut a)) = auths.next().await {
+                            let start = Instant::now();
+                            while start.elapsed() < CHECKED_WITHIN
+                                && a.refresh().await.map_err(err)?.status == AuthorizationStatus::Pending
+                            {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                            }
+                        }
+                    }
+                }
+                Challenge::ByHand => {
+                    let ch =
+                        a.challenge(ChallengeType::Dns01).ok_or_else(|| tr("Let's Encrypt offers no DNS check"))?;
+                    let value = ch.key_authorization().dns_value();
+                    by_hand.push(Txt { name: format!("_acme-challenge.{name}"), value });
+                }
+            }
+        }
+        // (all of them before the first check: "example.com" and "*.example.com" have two values under one name, and
+        // Let's Encrypt may keep the answer it got for the first)
+        if !by_hand.is_empty() {
+            by_hand.sort_by(|a, b| a.name.cmp(&b.name));
+            tell(Step::Add(by_hand.clone()));
+            wait_by_hand(&by_hand, &mut checks, &progress, txt_seen).await?;
+            tell(Step::Seen);
+        }
+        let together = !by_hand.is_empty() || !added.is_empty();
+        if !added.is_empty() {
+            progress(tr("Let's Encrypt: waiting for the DNS record to show"));
+            tokio::task::spawn_blocking(move || wait_txt(&added, SHOWN_WITHIN)).await.map_err(err)?;
+        }
+        if together {
+            let mut auths = o.authorizations();
+            while let Some(a) = auths.next().await {
+                let mut a = a.map_err(err)?;
+                if a.status == AuthorizationStatus::Pending
+                    && let Some(mut ch) = a.challenge(ChallengeType::Dns01)
+                {
                     ch.set_ready().await.map_err(err)?;
                 }
             }
@@ -155,13 +242,17 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
         progress(tr("Let's Encrypt: checking"));
         let status = o.poll_ready(&RetryPolicy::default()).await.map_err(err)?;
         if status != OrderStatus::Ready {
-            let why = o
-                .authorizations()
-                .next()
-                .await
-                .and_then(Result::ok)
-                .and_then(|a| a.challenges.iter().find_map(|c| c.error.as_ref().map(|e| format!("{e:?}"))))
-                .unwrap_or_else(|| format!("{status:?}"));
+            let mut why = None;
+            let mut auths = o.authorizations();
+            while let Some(Ok(mut a)) = auths.next().await {
+                // (what is kept of it is from before the check)
+                let now = a.refresh().await.map_err(err)?;
+                why = now.challenges.iter().find_map(|c| c.error.as_ref().map(|e| e.to_string()));
+                if why.is_some() {
+                    break;
+                }
+            }
+            let why = why.unwrap_or_else(|| format!("{status:?}"));
             return Err(tr("Let's Encrypt could not check the domain: {why}").replace("{why}", &why));
         }
         progress(tr("Let's Encrypt: getting the certificate"));
@@ -176,13 +267,41 @@ async fn run(order: &Order, dir: &Path, progress: &(dyn Fn(String) + Sync)) -> R
     if let Some(h) = http80 {
         h.abort();
     }
-    if let Challenge::Cloudflare(token) = &order.challenge {
-        for (zone, id) in records {
-            let t = token.clone();
-            let _ = tokio::task::spawn_blocking(move || cloudflare_delete(&t, &zone, &id)).await;
+    if let Challenge::Dns(api) = &order.challenge {
+        for r in records {
+            let api = api.clone();
+            let _ = tokio::task::spawn_blocking(move || api.remove(&r)).await;
         }
     }
     result
+}
+
+/// Until every record is `seen` after the user said so. Err: cancelled.
+async fn wait_by_hand(
+    records: &[Txt],
+    checks: &mut UnboundedReceiver<()>,
+    progress: &(dyn Fn(String) + Sync),
+    seen: fn(&Txt) -> bool,
+) -> Result<(), String> {
+    progress(tr("Add the TXT records below to the domain's DNS, then press Check"));
+    loop {
+        checks.recv().await.ok_or_else(|| tr("Cancelled"))?;
+        progress(tr("Looking for the DNS records"));
+        let all = records.to_vec();
+        let missing =
+            tokio::task::spawn_blocking(move || all.iter().filter(|r| !seen(r)).count()).await.map_err(err)?;
+        // (pressed again, or cancelled, meanwhile)
+        while checks.try_recv().is_ok() {}
+        if checks.is_closed() {
+            return Err(tr("Cancelled"));
+        }
+        if missing == 0 {
+            return Ok(());
+        }
+        let said =
+            tr("{n} of the DNS records cannot be seen yet. It can take from minutes to an hour: check again later");
+        progress(said.replace("{n}", &missing.to_string()));
+    }
 }
 
 /// port 80 answers `/.well-known/acme-challenge/<token>` until the task is stopped
@@ -216,79 +335,21 @@ async fn serve_http01(answers: Arc<Mutex<HashMap<String, String>>>) -> Result<to
     }))
 }
 
-const CF: &str = "https://api.cloudflare.com/client/v4";
-
-fn cf_agent() -> ureq::Agent {
+fn agent() -> ureq::Agent {
     crate::http::agent(crate::paths::APP_ID, Some(Duration::from_secs(20)))
 }
 
-/// the result of a Cloudflare call, or its error messages
-fn cf_result(v: &Value) -> Result<&Value, String> {
-    if v["success"] == json!(true) {
-        return Ok(&v["result"]);
-    }
-    let msgs: Vec<String> =
-        v["errors"].as_array().into_iter().flatten().filter_map(|e| e["message"].as_str().map(String::from)).collect();
-    Err(format!("Cloudflare: {}", if msgs.is_empty() { tr("the call failed") } else { msgs.join("; ") }))
-}
+const RESOLVERS: [&str; 2] = ["https://cloudflare-dns.com/dns-query", "https://dns.google/resolve"];
 
-fn cf_call(token: &str, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let agent = cf_agent();
-    let url = format!("{CF}{path}");
-    let auth = format!("Bearer {}", token.trim());
-    let r = match (method, body) {
-        ("POST", Some(b)) => agent
-            .post(&url)
-            .header("Authorization", &auth)
-            .header("Content-Type", "application/json")
-            .send(b.to_string()),
-        ("DELETE", _) => agent.delete(&url).header("Authorization", &auth).call(),
-        _ => agent.get(&url).header("Authorization", &auth).call(),
-    };
-    // (Cloudflare explains a refusal in the body: read it whatever the status)
-    match r {
-        Ok(mut resp) => serde_json::from_str(&resp.body_mut().read_to_string().map_err(err)?).map_err(err),
-        Err(ureq::Error::StatusCode(c)) => Err(format!("Cloudflare: HTTP {c}")),
-        Err(e) => Err(format!("Cloudflare: {e}")),
-    }
-}
-
-/// the zones to try for a name: example.co.uk, then co.uk… (the longest that exists is the domain's zone)
-fn zone_candidates(record: &str) -> Vec<String> {
-    let name = record.trim_start_matches("_acme-challenge.").trim_start_matches("*.");
-    let parts: Vec<&str> = name.split('.').collect();
-    (0..parts.len().saturating_sub(1)).map(|i| parts[i..].join(".")).collect()
-}
-
-fn first_id(v: &Value) -> Option<String> {
-    v.as_array()?.first()?["id"].as_str().map(String::from)
-}
-
-/// adds the TXT record: (zone id, record id)
-fn cloudflare_add(token: &str, record: &str, value: &str) -> Result<(String, String), String> {
-    let mut zone = None;
-    for z in zone_candidates(record) {
-        let v = cf_call(token, "GET", &format!("/zones?name={z}"), None)?;
-        if let Some(id) = first_id(cf_result(&v)?) {
-            zone = Some(id);
-            break;
-        }
-    }
-    let zone = zone.ok_or_else(|| tr("Cloudflare: no zone of this token holds the domain"))?;
-    let body = json!({"type": "TXT", "name": record, "content": value, "ttl": 60, "comment": "RouteDock ACME"});
-    let v = cf_call(token, "POST", &format!("/zones/{zone}/dns_records"), Some(body))?;
-    let id = cf_result(&v)?["id"].as_str().map(String::from).ok_or_else(|| tr("Cloudflare: no record id"))?;
-    Ok((zone, id))
-}
-
-fn cloudflare_delete(token: &str, zone: &str, id: &str) -> Result<(), String> {
-    cf_call(token, "DELETE", &format!("/zones/{zone}/dns_records/{id}"), None).and_then(|v| cf_result(&v).map(|_| ()))
+/// (a resolver that was asked too early keeps "not there" for up to an hour: the other may not have been)
+fn txt_seen(r: &Txt) -> bool {
+    RESOLVERS.iter().any(|at| txt_values(at, &r.name).contains(&r.value))
 }
 
 /// the TXT values a public resolver gives for `name` (DNS over HTTPS, JSON)
-fn txt_values(name: &str) -> Vec<String> {
-    let url = format!("https://cloudflare-dns.com/dns-query?name={name}&type=TXT");
-    let Ok(mut r) = cf_agent().get(&url).header("Accept", "application/dns-json").call() else { return vec![] };
+fn txt_values(resolver: &str, name: &str) -> Vec<String> {
+    let url = format!("{resolver}?name={name}&type=TXT");
+    let Ok(mut r) = agent().get(&url).header("Accept", "application/dns-json").call() else { return vec![] };
     let v: Value = r.body_mut().read_to_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     v["Answer"]
         .as_array()
@@ -298,17 +359,22 @@ fn txt_values(name: &str) -> Vec<String> {
         .collect()
 }
 
-fn wait_txt(name: &str, value: &str, limit: Duration) -> Result<(), String> {
+/// how long a record that was added may take to show, and Let's Encrypt to check it
+const SHOWN_WITHIN: Duration = Duration::from_secs(300);
+const CHECKED_WITHIN: Duration = Duration::from_secs(120);
+
+/// Until the records show, or for `limit`: the service took it, and Let's Encrypt asks the domain's own servers, which
+/// have it before a resolver that still keeps "not there".
+fn wait_txt(records: &[Txt], limit: Duration) {
     let start = Instant::now();
     while start.elapsed() < limit {
-        if txt_values(name).iter().any(|v| v == value) {
-            // (other resolvers may be a moment behind)
-            std::thread::sleep(Duration::from_secs(5));
-            return Ok(());
-        }
+        let seen = records.iter().all(txt_seen);
+        // (other resolvers may be a moment behind)
         std::thread::sleep(Duration::from_secs(5));
+        if seen {
+            return;
+        }
     }
-    Err(tr("The DNS record did not show in time"))
 }
 
 #[cfg(test)]
@@ -316,28 +382,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_zones_and_cloudflare_answers() {
+    fn names() {
         assert_eq!(domains(" pd.example.com, *.lan.example.com. "), ["pd.example.com", "*.lan.example.com"]);
-        assert_eq!(
-            zone_candidates("_acme-challenge.a.b.example.co.uk"),
-            ["a.b.example.co.uk", "b.example.co.uk", "example.co.uk", "co.uk"]
-        );
-        assert_eq!(zone_candidates("_acme-challenge.example.com"), ["example.com"]);
-        let ok = json!({"success": true, "result": [{"id": "z1"}]});
-        assert_eq!(first_id(cf_result(&ok).unwrap()).as_deref(), Some("z1"));
-        let bad = json!({"success": false, "errors": [{"code": 9109, "message": "Invalid access token"}]});
-        assert_eq!(cf_result(&bad).unwrap_err(), "Cloudflare: Invalid access token");
-        assert_eq!(first_id(&json!([])), None);
     }
 
     #[test]
     fn refuses_what_cannot_work() {
         let dir = std::env::temp_dir();
         let o = Order { domains: vec![], email: String::new(), challenge: Challenge::Http, staging: true };
-        assert!(issue(&o, &dir, &|_| {}).is_err());
+        let none = || tokio::sync::mpsc::unbounded_channel().1;
+        assert!(issue(&o, &dir, &|_| {}, none()).is_err());
         let o = Order { domains: vec!["*.x.example".into()], ..o };
-        assert!(issue(&o, &dir, &|_| {}).unwrap_err().contains("DNS"));
+        assert!(issue(&o, &dir, &|_| {}, none()).unwrap_err().contains("DNS"));
         assert!(due(&dir.join("routedock-no-such-dir"), 30));
+    }
+
+    #[test]
+    fn by_hand_waits_until_the_records_are_seen_or_it_is_cancelled() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let records = ["a", "b"].map(|v| Txt { name: "_acme-challenge.x.example".into(), value: v.into() });
+        let wait = |presses: usize, stay: bool, seen: fn(&Txt) -> bool| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            (0..presses).for_each(|_| tx.send(()).unwrap());
+            let keep = stay.then_some(tx);
+            let said = Mutex::new(vec![]);
+            let progress = |s: String| said.lock().unwrap().push(s);
+            let limit = Duration::from_secs(2);
+            let r = rt.block_on(async {
+                tokio::time::timeout(limit, wait_by_hand(&records, &mut rx, &progress, seen)).await
+            });
+            drop(keep);
+            (r.ok(), said.into_inner().unwrap())
+        };
+        assert_eq!(wait(1, true, |_| true).0, Some(Ok(())));
+        // one of two is not enough, and it goes on waiting
+        let (r, said) = wait(1, true, |r| r.value == "a");
+        assert!(r.is_none() && said.last().unwrap().contains('1'), "{said:?}");
+        // cancelled: before a check, and while one runs
+        assert!(matches!(wait(0, false, |_| true).0, Some(Err(_))));
+        assert!(matches!(wait(1, false, |_| true).0, Some(Err(_))));
     }
 
     /// the HTTP-01 answerer (port 80 may be taken or not allowed: then only that is checked)

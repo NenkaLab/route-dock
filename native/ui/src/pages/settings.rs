@@ -600,6 +600,10 @@ impl SettingsPage {
                 items.push(self.address(row, which, cx));
                 continue;
             }
+            if let Kind::Copy(n) = row.kind {
+                items.push(self.copied(row, n, cx));
+                continue;
+            }
             if let Kind::Browser(id) = &row.kind {
                 let id = id.clone();
                 items.push(self.browser(row, id, cx));
@@ -978,6 +982,7 @@ mod tests {
         let (page, cx) = page(cx);
         page.update(cx, |p, cx| {
             let core = json!({"values": {"web_app_remote": true, "web_app_url_far": "https://x/", "web_ui_tls": 3, "sub_serve": true,
+                "web_ui_acme_challenge": 2, "web_ui_acme_records": [{"name": "_acme-challenge.example.com", "value": "gfj9Xq-Rg85nM"}],
                 "sub_serve_url": "http://192.168.100.200:12345/a-long-secret", "sub_serve_port": 2, "log_to_file": true,
                 "log_backup": true, "log_backup_dir": "C:/Backups/RouteDock", "backup_auto": true}});
             p.core_settings(&core, cx);

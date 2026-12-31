@@ -1,6 +1,7 @@
 //! Settings file: defaults, the lenient type check every field goes through, global settings validation and reading
 //! `config.json` (v3: `{"version", "global", "graph"}`).
 
+use crate::dnsservices::{SERVICES, service};
 use crate::net::{is_ip_literal, split_host_port, valid_domain};
 use crate::secret::{self, Undecryptable};
 use serde_json::{Map, Value, json};
@@ -45,6 +46,8 @@ pub const INBOUND_TYPES: [&str; 17] = [
     "dns",
 ];
 
+/// how Let's Encrypt checks the domain (acme.rs)
+pub const ACME_CHECKS: [&str; 3] = ["http", "dns", "manual"];
 /// where the web app's certificate comes from (dashcert.rs)
 pub const WEB_TLS: [&str; 4] = ["off", "self", "files", "acme"];
 
@@ -131,10 +134,14 @@ pub fn global_defaults() -> Map<String, Value> {
         // (true: the web dashboard was on in a version that had one, and the user was not told yet that it is gone)
         "web_ui": false,
         // the web app's HTTPS (dashcert.rs): off, self (self-signed: names, days), files (a certificate and key the user picked)
-        // or acme (Let's Encrypt, acme.rs: domains, e-mail, http or dns check, the Cloudflare token sealed to this
-        // user, the test service, renewing some days before it runs out, the terms agreed)
+        // or acme (Let's Encrypt, acme.rs: domains, e-mail, http, dns or manual (the user adds the DNS records) check, the
+        // DNS service with its key sealed to this user (dnsservices.rs), the test service, renewing some days before it runs out, the terms agreed)
         "web_ui_tls": "off", "web_ui_cert_names": "", "web_ui_cert_days": 825, "web_ui_cert_file": "", "web_ui_key_file": "",
-        "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": "http", "web_ui_acme_cf_token": "",
+        "web_ui_acme_domain": "", "web_ui_acme_email": "", "web_ui_acme_challenge": "http", "web_ui_acme_dns": "cloudflare",
+        "web_ui_acme_cf_token": "", "web_ui_acme_route53_id": "", "web_ui_acme_route53_secret": "",
+        "web_ui_acme_desec_token": "", "web_ui_acme_digitalocean_token": "", "web_ui_acme_duckdns_token": "",
+        "web_ui_acme_gandi_token": "", "web_ui_acme_hetzner_token": "", "web_ui_acme_porkbun_key": "",
+        "web_ui_acme_porkbun_secret": "",
         "web_ui_acme_staging": false, "web_ui_acme_auto_renew": true, "web_ui_acme_renew_days": 30, "web_ui_acme_tos": false,
         // the web app (webapp.rs): off, on, or stopped (the app lock it needs went away: only this PC turns it on again),
         // its secret path, and its port unless it is given its own
@@ -394,8 +401,11 @@ pub fn validate_global(raw: &Value) -> Map<String, Value> {
     if !WEB_TLS.contains(&s(&g, "web_ui_tls").as_str()) {
         g.insert("web_ui_tls".into(), json!("off"));
     }
-    if !["http", "dns"].contains(&s(&g, "web_ui_acme_challenge").as_str()) {
+    if !ACME_CHECKS.contains(&s(&g, "web_ui_acme_challenge").as_str()) {
         g.insert("web_ui_acme_challenge".into(), json!("http"));
+    }
+    if service(&s(&g, "web_ui_acme_dns")).is_none() {
+        g.insert("web_ui_acme_dns".into(), json!(SERVICES[0].code));
     }
     for (k, lo, hi, def) in [("web_ui_cert_days", 1, 3650, 825), ("web_ui_acme_renew_days", 1, 60, 30)] {
         g.insert(k.into(), json!(g[k].as_i64().unwrap_or(def).clamp(lo, hi)));

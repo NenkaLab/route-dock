@@ -207,7 +207,7 @@ Die Web-App ist das RouteDock-Fenster im Browser. Sie braucht die App-Sperre und
 
 4. Für Handys und andere PCs wählen Sie unter **HTTPS** ein Zertifikat und aktivieren **Andere Geräte**.
 
-- Bei einem selbstsignierten Zertifikat warnt der Browser beim ersten Besuch. Mit einer Domain holt Let's Encrypt ein vertrauenswürdiges Zertifikat und erneuert es.
+- Bei einem selbstsignierten Zertifikat warnt der Browser beim ersten Besuch. Mit einer Domain holt Let's Encrypt ein vertrauenswürdiges Zertifikat und erneuert es. Wenn Sie die DNS-Einträge manuell hinzufügen, werden Sie stattdessen an die Erneuerung erinnert.
 - **Nur registrierte Geräte** lässt ein neues Gerät warten, bis Sie es zulassen.
 - **Nur mit einer Karte verbundene Geräte** nimmt nur Geräte an, die schon mit einer Karte dieses PCs verbunden sind.
 - Unter Windows zeigt die Zeile **Windows-Firewall**, ob andere Geräte zugelassen sind. Dort erlauben Sie den Zugriff oder heben die Erlaubnis auf.

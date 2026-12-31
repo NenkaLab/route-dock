@@ -119,6 +119,8 @@ pub enum Kind {
     File,
     /// an address the core made, shown with what can be done with it
     Address(remote::Address),
+    /// a text to copy; the number tells apart those of one key
+    Copy(usize),
     /// a browser signed in to the web app: its id
     Browser(String),
     /// an account of the web app, or somebody who asks for one: its id
@@ -156,6 +158,9 @@ pub enum Do {
     CheckUpdate,
     ShowUpdate,
     GetCert,
+    /// the DNS records are added: have them looked for, or give up
+    CheckCert,
+    CancelCert,
     ReadCert,
     /// the web app that stopped by itself: its page goes too
     WebAppOff,
@@ -184,6 +189,8 @@ impl Do {
             Do::MakeCert => "Make",
             Do::WebAppOff => "Turn off",
             Do::GetCert => "Get certificate now",
+            Do::CheckCert => "Check",
+            Do::CancelCert => "Cancel",
             Do::ReadCert => "Read certificate",
         }
     }
@@ -200,6 +207,8 @@ impl Do {
             Do::WebAppOff => "power_settings_new",
             Do::RouterPort { .. } => "swap_horiz",
             Do::GetCert | Do::Firewall { .. } => "shield",
+            Do::CheckCert => "check",
+            Do::CancelCert => "close",
             Do::ReadCert => "description",
         }
     }
