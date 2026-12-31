@@ -3,7 +3,7 @@
 
 use super::Txt;
 use crate::i18n::tr;
-use crate::wipe::Wiped;
+use crate::wipe::{Message, Wiped};
 use serde_json::{Value, json};
 
 /// (deSEC and Porkbun take no less than theirs)
@@ -43,7 +43,9 @@ impl Answer {
     }
 
     fn ok(&self) -> bool {
-        (200..300).contains(&self.status)
+        let v = self.json();
+        // (Cloudflare and Porkbun can say no with a 200)
+        (200..300).contains(&self.status) && v["success"] != false && v["status"] != "ERROR"
     }
 
     /// what the service says is wrong
@@ -134,7 +136,7 @@ impl Api {
         if body.is_some() {
             headers.push(("Content-Type", "application/json"));
         }
-        self.send(method, base, path, &headers, body.map(Value::to_string))
+        self.send(method, base, path, &headers, body.map(|b| Wiped::of(format_args!("{b}"))))
     }
 
     fn send(
@@ -143,7 +145,7 @@ impl Api {
         base: &str,
         path: &str,
         headers: &[(&str, &str)],
-        body: Option<String>,
+        body: Option<Wiped>,
     ) -> Result<Answer, String> {
         // (an address can hold the key: it is in no message)
         let fail = |e: String| format!("{}: {e}", self.name());
@@ -155,7 +157,7 @@ impl Api {
         let agent = super::agent();
         let sent = match body {
             Some(b) => {
-                let req = req.body(b).map_err(|e| fail(e.to_string()))?;
+                let req = req.body(b.as_str()).map_err(|e| fail(e.to_string()))?;
                 agent.run(agent.configure_request(req).http_status_as_error(false).build())
             }
             None => {
@@ -212,9 +214,9 @@ impl Api {
         })
     }
 
-    fn porkbun(&self, mut body: Value) -> Value {
+    fn porkbun(&self, mut body: Value) -> Message {
         (body["apikey"], body["secretapikey"]) = (json!(self.id.trim()), json!(self.secret.trim()));
-        body
+        body.into()
     }
 
     pub fn add(&self, txt: &Txt) -> Result<Added, String> {
@@ -237,14 +239,20 @@ impl Api {
             "hetzner" => {
                 let zone = self.zone_named(&txt.name)?;
                 let path = format!("/zones/{zone}/rrsets/{}/TXT/actions/add_records", within(&txt.name, &zone));
-                self.done("POST", &path, Some(&json!({"ttl": TTL, "records": [{"value": quoted(&txt.value)}]})))?;
+                let mut body = json!({"ttl": TTL, "records": [{"value": quoted(&txt.value)}]});
+                if !self.call("POST", &path, Some(&body))?.ok() {
+                    // (it takes no other TTL than the one of records that are there)
+                    body["ttl"] = Value::Null;
+                    self.done("POST", &path, Some(&body))?;
+                }
                 (zone, String::new())
             }
             "gandi" | "desec" => {
                 let zone = self.zone_named(&txt.name)?;
-                let mut values = self.values(&zone, &txt.name)?.unwrap_or_default();
+                let ours = if self.service == "gandi" { TTL_GANDI } else { TTL_DESEC };
+                let (ttl, mut values) = self.values(&zone, &txt.name)?.unwrap_or((ours.into(), vec![]));
                 values.push(quoted(&txt.value));
-                self.set_values(&zone, &txt.name, &values)?;
+                self.set_values(&zone, &txt.name, &ttl, &values)?;
                 (zone, String::new())
             }
             _ => {
@@ -277,9 +285,9 @@ impl Api {
                 self.done("POST", &path, Some(&json!({"records": [{"value": quoted(&txt.value)}]}))).map(drop)
             }
             "gandi" | "desec" => {
-                let Some(mut values) = self.values(zone, &txt.name)? else { return Ok(()) };
+                let Some((ttl, mut values)) = self.values(zone, &txt.name)? else { return Ok(()) };
                 values.retain(|v| !same(v, &txt.value));
-                self.set_values(zone, &txt.name, &values)
+                self.set_values(zone, &txt.name, &ttl, &values)
             }
             _ => self.done("DELETE", &format!("/zones/{zone}/dns_records/{id}"), None).map(drop),
         }
@@ -289,8 +297,8 @@ impl Api {
         id_of(v).ok_or_else(|| tr("{service}: no record id").replace("{service}", self.name()))
     }
 
-    /// Gandi and deSEC keep a name's values as one. None: there are none.
-    fn values(&self, zone: &str, name: &str) -> Result<Option<Vec<String>>, String> {
+    /// Gandi and deSEC keep a name's values as one, with one TTL. None: there are none.
+    fn values(&self, zone: &str, name: &str) -> Result<Option<(Value, Vec<String>)>, String> {
         let (path, key) = self.values_at(zone, name);
         let a = self.call("GET", &path, None)?;
         if a.status == 404 {
@@ -300,8 +308,9 @@ impl Api {
             return Err(self.said(&a));
         }
         let v = a.json();
+        let ttl = v[if self.service == "gandi" { "rrset_ttl" } else { "ttl" }].clone();
         let list = v[key].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from));
-        Ok(Some(list.collect()))
+        Ok(Some((ttl, list.collect())))
     }
 
     fn values_at(&self, zone: &str, name: &str) -> (String, &'static str) {
@@ -312,17 +321,17 @@ impl Api {
         }
     }
 
-    fn set_values(&self, zone: &str, name: &str, values: &[String]) -> Result<(), String> {
+    fn set_values(&self, zone: &str, name: &str, ttl: &Value, values: &[String]) -> Result<(), String> {
         let path = self.values_at(zone, name).0;
         if values.is_empty() {
             return self.done("DELETE", &path, None).map(drop);
         }
         if self.service == "gandi" {
-            let body = json!({"rrset_ttl": TTL_GANDI, "rrset_values": values});
+            let body = json!({"rrset_ttl": ttl, "rrset_values": values});
             return self.done("PUT", &path, Some(&body)).map(drop);
         }
         // (deSEC: a PUT of the list makes what is not there and replaces what is)
-        let body = json!([{"subname": within(name, zone), "type": "TXT", "ttl": TTL_DESEC, "records": values}]);
+        let body = json!([{"subname": within(name, zone), "type": "TXT", "ttl": ttl, "records": values}]);
         self.done("PUT", &format!("/domains/{zone}/rrsets/"), Some(&body)).map(drop)
     }
 
@@ -374,7 +383,7 @@ impl Api {
             headers.push(("Content-Type", "application/xml"));
         }
         let whole = if query.is_empty() { path.clone() } else { format!("{path}?{query}") };
-        self.send(method, &format!("https://{HOST}"), &whole, &headers, body)
+        self.send(method, &format!("https://{HOST}"), &whole, &headers, body.map(Wiped::from))
     }
 
     fn route53_add(&self, txt: &Txt) -> Result<String, String> {
@@ -388,9 +397,9 @@ impl Api {
             });
             Ok((a, found))
         })?;
-        let mut values = self.route53_values(&zone, &txt.name)?.map(|(_, v)| v).unwrap_or_default();
+        let (ttl, mut values) = self.route53_values(&zone, &txt.name)?.unwrap_or((TTL, vec![]));
         values.push(quoted(&txt.value));
-        self.route53_change(&zone, "UPSERT", &txt.name, TTL, &values)?;
+        self.route53_change(&zone, "UPSERT", &txt.name, ttl, &values)?;
         Ok(zone)
     }
 
@@ -560,8 +569,8 @@ mod tests {
 
     #[test]
     fn what_was_under_the_name_stays() {
-        let had = r#"{"rrset_values": ["\"old\""]}"#;
-        let both = r#"{"rrset_values": ["\"old\"", "\"new\""]}"#;
+        let had = r#"{"rrset_ttl": 900, "rrset_values": ["\"old\""]}"#;
+        let both = r#"{"rrset_ttl": 900, "rrset_values": ["\"old\"", "\"new\""]}"#;
         let answers = [(200, "{}"), (200, had), (201, "{}"), (200, both), (201, "{}")];
         let (api, asked) = service("gandi", &answers);
         api.remove(&api.add(&txt()).unwrap()).unwrap();
@@ -569,20 +578,24 @@ mod tests {
         assert!(asked[2].starts_with("PUT /domains/www.example.com/records/_acme-challenge/TXT "));
         assert!(asked[2].contains(r#"["\"old\"","\"new\""]"#), "{}", asked[2]);
         assert!(asked[4].contains(r#"["\"old\""]"#), "{}", asked[4]);
+        assert!([2, 4].iter().all(|i| asked[*i].contains("\"rrset_ttl\":900")), "its own TTL stays");
 
-        let (api, asked) =
-            service("desec", &[(200, "{}"), (404, "{}"), (200, "[]"), (200, r#"{"records": ["\"new\""]}"#), (204, "")]);
+        let (api, asked) = service(
+            "desec",
+            &[(200, "{}"), (404, "{}"), (200, "[]"), (200, r#"{"ttl": 3600, "records": ["\"new\""]}"#), (204, "")],
+        );
         api.remove(&api.add(&txt()).unwrap()).unwrap();
         let asked = asked.lock().unwrap();
         assert!(asked[2].starts_with("PUT /domains/www.example.com/rrsets/ ["));
         assert_eq!(asked[4], "DELETE /domains/www.example.com/rrsets/_acme-challenge/TXT/");
 
-        let (api, asked) = service("hetzner", &[(200, "{}"), (201, "{}"), (201, "{}")]);
+        let (api, asked) = service("hetzner", &[(200, "{}"), (409, "{}"), (201, "{}"), (201, "{}")]);
         api.remove(&api.add(&txt()).unwrap()).unwrap();
         let path = "POST /zones/www.example.com/rrsets/_acme-challenge/TXT/actions";
         let asked = asked.lock().unwrap();
         assert!(asked[1].starts_with(&format!("{path}/add_records ")), "{}", asked[1]);
-        assert!(asked[2].starts_with(&format!("{path}/remove_records ")), "{}", asked[2]);
+        assert!(asked[2].contains(r#""ttl":null"#), "again with the TTL that is there: {}", asked[2]);
+        assert!(asked[3].starts_with(&format!("{path}/remove_records ")), "{}", asked[3]);
     }
 
     #[test]
@@ -607,6 +620,7 @@ mod tests {
         let asked = asked.lock().unwrap().clone();
         assert!(asked[2].starts_with("POST /2013-04-01/hostedzone/ZOUT/rrset "));
         assert!(asked[2].contains("UPSERT") && asked[2].contains("\"old\"") && asked[2].contains("\"new\""));
+        assert!(asked[2].contains("<TTL>120</TTL>"), "{}", asked[2]);
         assert!(asked[4].contains("UPSERT") && !asked[4].contains("\"new\""));
 
         let (api, asked) = service("route53", &[(200, &alone), (200, "")]);
@@ -642,6 +656,7 @@ mod tests {
             ("desec", 401, r#"{"detail": "Invalid token."}"#, "Invalid token."),
             ("route53", 403, "<Error><Message>not authorized</Message></Error>", "not authorized"),
             ("digitalocean", 500, "oops", "HTTP 500"),
+            ("porkbun", 200, r#"{"status": "ERROR", "message": "Invalid API key."}"#, "Invalid API key."),
         ] {
             let (api, _) = service(of, &[(status, text), (status, text)]);
             let e = api.add(&txt()).unwrap_err();

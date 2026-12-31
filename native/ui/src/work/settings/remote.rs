@@ -292,7 +292,7 @@ impl Settings {
                         // (said once, under the last)
                         if key.key == service.secret.0 {
                             key.desc = format!(
-                                "{}. {}",
+                                "{} · {}",
                                 tr(service.about),
                                 tr("It is kept encrypted for this user account")
                             );

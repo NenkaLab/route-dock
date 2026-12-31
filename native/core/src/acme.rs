@@ -142,7 +142,7 @@ async fn run(
     let answers: Arc<Mutex<HashMap<String, String>>> = Arc::default();
     let mut http80 = None;
     let mut records: Vec<dns::Added> = vec![];
-    let mut by_hand: Vec<Txt> = vec![];
+    let (mut by_hand, mut added): (Vec<Txt>, Vec<Txt>) = Default::default();
     let result = async {
         for n in 0.. {
             let mut auths = o.authorizations();
@@ -179,13 +179,19 @@ async fn run(
                         a.challenge(ChallengeType::Dns01).ok_or_else(|| tr("Let's Encrypt offers no DNS check"))?;
                     let value = ch.key_authorization().dns_value();
                     let txt = Txt { name: format!("_acme-challenge.{name}"), value };
+                    if api.one_value() && !records.is_empty() {
+                        // (Let's Encrypt may keep the value before this one for as long)
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                    }
                     progress(tr("Let's Encrypt: adding the DNS record {name}").replace("{name}", &txt.name));
                     let (to, new) = (api.clone(), txt.clone());
                     records.push(tokio::task::spawn_blocking(move || to.add(&new)).await.map_err(err)??);
-                    progress(tr("Let's Encrypt: waiting for the DNS record to show"));
-                    tokio::task::spawn_blocking(move || wait_txt(&txt, SHOWN_WITHIN)).await.map_err(err)?;
-                    ch.set_ready().await.map_err(err)?;
-                    if api.one_value() {
+                    if !api.one_value() {
+                        added.push(txt);
+                    } else {
+                        progress(tr("Let's Encrypt: waiting for the DNS record to show"));
+                        tokio::task::spawn_blocking(move || wait_txt(&[txt], SHOWN_WITHIN)).await.map_err(err)?;
+                        ch.set_ready().await.map_err(err)?;
                         // (the next name's value would take this one's place before it was checked)
                         let mut auths = o.authorizations();
                         for _ in 0..n {
@@ -209,12 +215,20 @@ async fn run(
                 }
             }
         }
-        // (all of them at once: "example.com" and "*.example.com" have two values under one name)
+        // (all of them before the first check: "example.com" and "*.example.com" have two values under one name, and
+        // Let's Encrypt may keep the answer it got for the first)
         if !by_hand.is_empty() {
             by_hand.sort_by(|a, b| a.name.cmp(&b.name));
             tell(Step::Add(by_hand.clone()));
             wait_by_hand(&by_hand, &mut checks, &progress, txt_seen).await?;
             tell(Step::Seen);
+        }
+        let together = !by_hand.is_empty() || !added.is_empty();
+        if !added.is_empty() {
+            progress(tr("Let's Encrypt: waiting for the DNS record to show"));
+            tokio::task::spawn_blocking(move || wait_txt(&added, SHOWN_WITHIN)).await.map_err(err)?;
+        }
+        if together {
             let mut auths = o.authorizations();
             while let Some(a) = auths.next().await {
                 let mut a = a.map_err(err)?;
@@ -349,12 +363,12 @@ fn txt_values(resolver: &str, name: &str) -> Vec<String> {
 const SHOWN_WITHIN: Duration = Duration::from_secs(300);
 const CHECKED_WITHIN: Duration = Duration::from_secs(120);
 
-/// Until the record shows, or for `limit`: the service took it, and Let's Encrypt asks the domain's own servers, which
+/// Until the records show, or for `limit`: the service took it, and Let's Encrypt asks the domain's own servers, which
 /// have it before a resolver that still keeps "not there".
-fn wait_txt(txt: &Txt, limit: Duration) {
+fn wait_txt(records: &[Txt], limit: Duration) {
     let start = Instant::now();
     while start.elapsed() < limit {
-        let seen = txt_seen(txt);
+        let seen = records.iter().all(txt_seen);
         // (other resolvers may be a moment behind)
         std::thread::sleep(Duration::from_secs(5));
         if seen {
